@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { calculate, paymentInput } from '@checkoff/contracts';
 
-import { paymentDecision } from './sales.js';
+import { paymentDecision } from './payment.js';
 
 describe('encaissement', () => {
   it.each([

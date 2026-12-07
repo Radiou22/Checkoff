@@ -1,0 +1,100 @@
+import 'reflect-metadata';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import type { TestService } from '@checkoff/service/testing';
+import { errorCode, startTestService } from '@checkoff/service/testing';
+import { resetDatabase, testEnvironment } from '@checkoff/testing';
+
+import { PaymentModule } from './payment.js';
+
+interface Attempt {
+  accepted: boolean;
+  changeCents: number;
+  id: string;
+}
+
+let payment: TestService;
+let db: pg.Pool;
+
+/** Une vente existe côté caisse : payment_attempts la référence par clé étrangère. */
+async function newSale(): Promise<string> {
+  const {
+    rows: [sale],
+  } = await db.query<{ id: string }>(
+    `INSERT INTO sales (cashier_id) SELECT id FROM accounts LIMIT 1 RETURNING id`,
+  );
+  if (!sale) throw new Error('Vente non créée.');
+  return sale.id;
+}
+
+function pay(saleId: string, tenderedCents: number, method = 'cash', amountCents = 780) {
+  return payment.request('/internal/payments', {
+    body: { amountCents, method, saleId, tenderedCents },
+    method: 'POST',
+  });
+}
+
+beforeAll(async () => {
+  Object.assign(process.env, testEnvironment);
+  db = new pg.Pool({ connectionString: await resetDatabase('payment'), max: 2 });
+  await db.query(
+    `INSERT INTO accounts (username, role, salt, password_hash)
+     VALUES ('caisse', 'cashier', '\\x00', '\\x00')`,
+  );
+  payment = await startTestService(PaymentModule);
+});
+
+afterAll(async () => {
+  await payment.close();
+  await db.end();
+});
+
+describe('service payment', () => {
+  it('accepte un paiement en espèces et rejoue la même réponse pour la même vente', async () => {
+    expect((await payment.request('/health', { token: null })).status).toBe(200);
+    const saleId = await newSale();
+    const first = (await (await pay(saleId, 1000)).json()) as Attempt;
+    expect(first).toMatchObject({ accepted: true, amountCents: 780, changeCents: 220 });
+    const replay = (await (await pay(saleId, 1000)).json()) as Attempt;
+    expect(replay.id).toBe(first.id);
+    expect(await errorCode(await pay(saleId, 780, 'card'))).toBe('payment_attempt_conflict');
+    expect(await errorCode(await pay(saleId, 1000, 'cash', 900))).toBe('payment_attempt_conflict');
+  });
+
+  it('enregistre un refus sans bloquer une nouvelle tentative', async () => {
+    const saleId = await newSale();
+    const declined = (await (await pay(saleId, 500)).json()) as Attempt;
+    expect(declined).toMatchObject({ accepted: false, changeCents: 0 });
+    const accepted = (await (await pay(saleId, 780, 'card')).json()) as Attempt;
+    expect(accepted.accepted).toBe(true);
+    expect(accepted.id).not.toBe(declined.id);
+  });
+
+  it('annule un paiement accepté, ce qui permet de payer à nouveau la vente', async () => {
+    const saleId = await newSale();
+    const first = (await (await pay(saleId, 780, 'card')).json()) as Attempt;
+    const voided = await payment.request(`/internal/payments/${first.id}/void`, {
+      method: 'POST',
+    });
+    expect(voided.status).toBe(204);
+    const second = (await (await pay(saleId, 1000)).json()) as Attempt;
+    expect(second).toMatchObject({ accepted: true, changeCents: 220 });
+    expect(second.id).not.toBe(first.id);
+    const { rows } = await db.query<{ voided: boolean }>(
+      'SELECT voided_at IS NOT NULL AS voided FROM payment_attempts WHERE sale_id=$1 ORDER BY processed_at',
+      [saleId],
+    );
+    expect(rows.map(({ voided }) => voided)).toEqual([true, false]);
+  });
+
+  it('refuse une demande invalide ou sans secret interne', async () => {
+    const invalid = await payment.request('/internal/payments', {
+      body: { method: 'cheque' },
+      method: 'POST',
+    });
+    expect(await errorCode(invalid)).toBe('invalid_input');
+    const anonymous = await payment.request('/internal/payments', { method: 'POST', token: null });
+    expect(await errorCode(anonymous)).toBe('internal_auth_required');
+  });
+});
