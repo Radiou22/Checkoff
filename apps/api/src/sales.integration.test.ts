@@ -1,0 +1,248 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import type { Delivery, Sale } from '@checkoff/contracts';
+
+import type { TestApi } from './testing.js';
+import { errorCode, startApi } from './testing.js';
+
+const apples = '3760123456789';
+const bread = '3760123456796';
+let api: TestApi;
+let admin: string;
+let cashier: string;
+
+async function newSale(token = cashier): Promise<Sale> {
+  const response = await api.request('/api/checkouts', { method: 'POST', token });
+  expect(response.status).toBe(201);
+  return (await response.json()) as Sale;
+}
+
+async function setLine(sale: Sale, gencod: string, quantity: number, token = cashier) {
+  return api.request(`/api/checkouts/${sale.id}/lines/${gencod}`, {
+    body: { quantity },
+    method: 'PUT',
+    token,
+  });
+}
+
+async function pay(sale: Sale, tenderedCents: number, method = 'cash', token = cashier) {
+  return api.request(`/api/checkouts/${sale.id}/finalize`, {
+    body: { method, tenderedCents },
+    method: 'POST',
+    token,
+  });
+}
+
+beforeAll(async () => {
+  api = await startApi('sales', 3);
+  admin = await api.login();
+  await api.request('/api/users', {
+    body: { password: 'caissier-password', username: 'caissier' },
+    method: 'POST',
+    token: admin,
+  });
+  cashier = await api.login('caissier', 'caissier-password');
+});
+
+afterAll(async () => {
+  await api.close();
+});
+
+describe('panier', () => {
+  it('ajoute, modifie et retire des lignes en recalculant les totaux', async () => {
+    const sale = await newSale();
+    expect(sale).toMatchObject({ lines: [], status: 'open' });
+
+    await setLine(sale, apples, 2);
+    const updated = (await (await setLine(sale, bread, 1)).json()) as Sale;
+    expect(updated.totals).toMatchObject({ itemCount: 3, totalCents: 870 });
+
+    const removed = await api.request(`/api/checkouts/${sale.id}/lines/${bread}`, {
+      method: 'DELETE',
+      token: cashier,
+    });
+    expect(((await removed.json()) as Sale).totals.totalCents).toBe(480);
+    expect(await errorCode(await setLine(sale, '00000000', 1))).toBe('article_not_found');
+  });
+
+  it('isole les ventes de chaque caissier mais les montre à l’administrateur', async () => {
+    const sale = await newSale(admin);
+    const hidden = await api.request(`/api/checkouts/${sale.id}`, { token: cashier });
+    expect(await errorCode(hidden)).toBe('checkout_not_found');
+    const visible = await api.request(`/api/checkouts/${sale.id}`, { token: admin });
+    expect(visible.status).toBe(200);
+
+    const mine = (await (await api.request('/api/checkouts', { token: cashier })).json()) as {
+      items: { cashierId: string }[];
+    };
+    const all = (await (await api.request('/api/checkouts', { token: admin })).json()) as {
+      items: unknown[];
+    };
+    expect(all.items.length).toBeGreaterThan(mine.items.length);
+    expect(new Set(mine.items.map((item) => item.cashierId)).size).toBe(1);
+  });
+
+  it('associe puis retire une carte de fidélité', async () => {
+    await api.request('/api/loyalty-cards', {
+      body: { code: 'FIDELE', email: 'fidele@example.test' },
+      method: 'POST',
+      token: cashier,
+    });
+    const sale = await newSale();
+    const link = (code: null | string) =>
+      api.request(`/api/checkouts/${sale.id}/loyalty-card`, {
+        body: { code },
+        method: 'PUT',
+        token: cashier,
+      });
+    expect(await link('FIDELE').then((response) => response.json())).toMatchObject({
+      loyaltyCode: 'FIDELE',
+    });
+    expect(await errorCode(await link('INCONNUE'))).toBe('loyalty_card_not_found');
+    expect(await link(null).then((response) => response.json())).toMatchObject({
+      loyaltyCode: null,
+    });
+  });
+});
+
+describe('encaissement', () => {
+  it('refuse un panier vide et un montant insuffisant sans clôturer la vente', async () => {
+    const sale = await newSale();
+    expect(await errorCode(await pay(sale, 100))).toBe('empty_checkout');
+    await setLine(sale, apples, 1);
+    const declined = await pay(sale, 100);
+    expect(declined.status).toBe(422);
+    expect(await errorCode(declined)).toBe('payment_declined');
+    const card = await pay(sale, 300, 'card');
+    expect(await errorCode(card)).toBe('payment_declined');
+    const after = (await (
+      await api.request(`/api/checkouts/${sale.id}`, { token: cashier })
+    ).json()) as Sale;
+    expect(after.status).toBe('open');
+  });
+
+  it('encaisse en espèces, rend la monnaie, décrémente le stock et rejoue la même réponse', async () => {
+    const sale = await newSale();
+    await setLine(sale, bread, 2);
+    const paid = (await (await pay(sale, 1000)).json()) as Sale;
+    expect(paid).toMatchObject({ payment: { changeCents: 220 }, status: 'paid' });
+
+    const replay = (await (await pay(sale, 1000)).json()) as Sale;
+    expect(replay.paidAt).toBe(paid.paidAt);
+    expect(await errorCode(await pay(sale, 780, 'card'))).toBe('payment_attempt_conflict');
+
+    const stock = (await (await api.request(`/api/stock/${bread}`, { token: admin })).json()) as {
+      onHand: number;
+    };
+    expect(stock.onHand).toBe(28);
+    expect(await errorCode(await setLine(sale, apples, 1))).toBe('checkout_locked');
+    const metrics = await (await api.request('/metrics')).text();
+    expect(metrics).toMatch(/checkoff_sales_paid [1-9]/);
+  });
+
+  it('ne vend pas plus que le stock disponible', async () => {
+    await api.request(`/api/stock/${apples}`, { body: { onHand: 1 }, method: 'PUT', token: admin });
+    const sale = await newSale();
+    await setLine(sale, apples, 2);
+    expect(await errorCode(await pay(sale, 10_000))).toBe('insufficient_stock');
+  });
+
+  it('accepte un seul encaissement quand deux caisses vendent le dernier article', async () => {
+    await api.request(`/api/stock/${bread}`, { body: { onHand: 1 }, method: 'PUT', token: admin });
+    const first = await newSale();
+    const second = await newSale();
+    await setLine(first, bread, 1);
+    await setLine(second, bread, 1);
+    const results = await Promise.all([pay(first, 390, 'card'), pay(second, 390, 'card')]);
+    expect(
+      results.map((response) => response.status).toSorted((left, right) => left - right),
+    ).toEqual([200, 409]);
+  });
+});
+
+describe('justificatifs', () => {
+  let sale: Sale;
+
+  beforeAll(async () => {
+    await api.request(`/api/stock/${apples}`, {
+      body: { onHand: 10 },
+      method: 'PUT',
+      token: admin,
+    });
+    sale = await newSale();
+    await setLine(sale, apples, 1);
+  });
+
+  it('exige une vente payée pour la facture et les envois', async () => {
+    const invoice = await api.request(`/api/checkouts/${sale.id}/invoice`, {
+      body: { address: '1 rue de la Paix', name: 'Client' },
+      method: 'PUT',
+      token: cashier,
+    });
+    expect(await errorCode(invoice)).toBe('checkout_unpaid');
+    const email = await api.request(`/api/checkouts/${sale.id}/documents/ticket/email`, {
+      method: 'POST',
+      token: cashier,
+    });
+    expect(await errorCode(email)).toBe('checkout_unpaid');
+  });
+
+  it('émet une seule facture et rend le ticket PDF par le microservice receipt', async () => {
+    await pay(sale, 240, 'card');
+    const issue = (name: string) =>
+      api.request(`/api/checkouts/${sale.id}/invoice`, {
+        body: { address: '1 rue de la Paix', name },
+        method: 'PUT',
+        token: cashier,
+      });
+    const first = (await (await issue('Client')).json()) as { number: number };
+    const again = (await (await issue('Client')).json()) as { number: number };
+    expect(again.number).toBe(first.number);
+    expect(await errorCode(await issue('Autre client'))).toBe('invoice_exists');
+
+    const pdf = await api.request(`/api/checkouts/${sale.id}/documents/invoice`, {
+      token: cashier,
+    });
+    expect(pdf.headers.get('content-type')).toBe('application/pdf');
+    expect(await pdf.text()).toContain('%PDF');
+    expect(api.pdf.payloads.at(-1)).toMatchObject({ invoice: { name: 'Client' }, type: 'invoice' });
+  });
+
+  it('planifie l’envoi par mail seulement avec une carte de fidélité', async () => {
+    const path = `/api/checkouts/${sale.id}/documents/ticket/email`;
+    expect(await errorCode(await api.request(path, { method: 'POST', token: cashier }))).toBe(
+      'loyalty_card_required',
+    );
+    const paidWithCard = await newSale();
+    await api.request('/api/loyalty-cards', {
+      body: { code: 'ENVOI', email: 'envoi@example.test' },
+      method: 'POST',
+      token: cashier,
+    });
+    await api.request(`/api/checkouts/${paidWithCard.id}/loyalty-card`, {
+      body: { code: 'ENVOI' },
+      method: 'PUT',
+      token: cashier,
+    });
+    await setLine(paidWithCard, apples, 1);
+    await pay(paidWithCard, 240, 'card');
+
+    const emailPath = `/api/checkouts/${paidWithCard.id}/documents/ticket/email`;
+    const queued = await api.request(emailPath, { method: 'POST', token: cashier });
+    expect(queued.status).toBe(202);
+    const delivery = (await queued.json()) as Delivery;
+    expect(delivery).toMatchObject({ status: 'pending' });
+
+    const twice = (await (
+      await api.request(emailPath, { method: 'POST', token: cashier })
+    ).json()) as Delivery;
+    expect(twice.id).toBe(delivery.id);
+    const status = await api.request(emailPath, { token: cashier });
+    expect(await status.json()).toMatchObject({ id: delivery.id, status: 'pending' });
+
+    const invoicePath = `/api/checkouts/${paidWithCard.id}/documents/invoice/email`;
+    expect(
+      await errorCode(await api.request(invoicePath, { method: 'POST', token: cashier })),
+    ).toBe('invoice_not_found');
+  });
+});
