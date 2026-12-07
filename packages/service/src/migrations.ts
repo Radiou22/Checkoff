@@ -11,6 +11,8 @@ export const migrations = [
   '004-product-photos',
   '005-service-boundaries',
   '006-payment-references',
+  '007-article-deletion',
+  '008-card-payments',
 ];
 
 /**

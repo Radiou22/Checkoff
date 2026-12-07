@@ -67,6 +67,8 @@ it('gère la fiche magasin et conserve le logo et l’adresse du paiement sur le
       '004-product-photos',
       '005-service-boundaries',
       '006-payment-references',
+      '007-article-deletion',
+      '008-card-payments',
     ]);
   } finally {
     await db.onApplicationShutdown();

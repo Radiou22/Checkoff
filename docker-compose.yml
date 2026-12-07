@@ -44,6 +44,8 @@ services:
     restart: unless-stopped
     environment:
       CHECKOFF_DOMAIN: '${CHECKOFF_DOMAIN:-localhost}'
+      # Secret posé par la passerelle vers l'API et users après l'authentification.
+      INTERNAL_TOKEN: '${INTERNAL_TOKEN:?Renseigner INTERNAL_TOKEN}'
     ports:
       - '${CHECKOFF_BIND_ADDRESS:-127.0.0.1}:${CHECKOFF_HTTPS_PORT:-8443}:443'
     volumes:
@@ -51,6 +53,8 @@ services:
       - gateway-data:/data
     depends_on:
       api:
+        condition: service_healthy
+      users:
         condition: service_healthy
       front:
         condition: service_healthy
@@ -148,6 +152,10 @@ services:
     environment:
       INTERNAL_TOKEN: '${INTERNAL_TOKEN:?Renseigner INTERNAL_TOKEN}'
       STORE_TIME_ZONE: '${STORE_TIME_ZONE:-Europe/Paris}'
+      # Le service receipt rend les justificatifs et les envoie par SMTP.
+      SMTP_URL: '${SMTP_URL:-smtp://mailpit:1025}'
+      SMTP_REQUIRE_TLS: '${SMTP_REQUIRE_TLS:-0}'
+      MAIL_FROM: '${MAIL_FROM:-checkoff@example.test}'
     healthcheck: *http-health
 
   job-runner:
@@ -159,9 +167,6 @@ services:
       <<: *backend-env
       WORKER_MODE: '${WORKER_MODE:-both}'
       WORKER_CONCURRENCY: '${WORKER_CONCURRENCY:-2}'
-      SMTP_URL: '${SMTP_URL:-smtp://mailpit:1025}'
-      SMTP_REQUIRE_TLS: '${SMTP_REQUIRE_TLS:-0}'
-      MAIL_FROM: '${MAIL_FROM:-checkoff@example.test}'
     depends_on: *backend-dependencies
 
   postgres:

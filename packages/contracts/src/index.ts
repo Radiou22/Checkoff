@@ -123,7 +123,8 @@ export const payment = paymentInput.extend({
   amountCents: cents,
   changeCents: cents,
   processedAt: date,
-  reference: paymentReference,
+  /** Référence du prestataire pour la carte ; les espèces, réglées en caisse, n'en ont pas. */
+  reference: paymentReference.nullable(),
 });
 
 export const billingDetails = z.strictObject({ address: z.string().trim().min(1).max(240), name });
@@ -189,6 +190,13 @@ export const storeUpdate = storeIdentity.extend({ logo: storeLogo.nullable().opt
 
 export const receipt = z.object({ invoice: invoice.nullable(), sale, seller, type: documentType });
 
+/** Envoi d'un justificatif par mail, demandé par le job runner au service receipt. */
+export const receiptEmail = z.strictObject({
+  messageId: z.string().regex(/^<[\w.-]+@[\w.-]+>$/u),
+  receipt,
+  to: email,
+});
+
 export const delivery = z.object({
   attempts: z.int(),
   id: uuid,
@@ -206,12 +214,16 @@ export const queryCursor = <T extends z.ZodType>(cursor: T) =>
 
 // Contrats internes : échanges entre l'API (caisse) et ses microservices, jamais exposés au front.
 
+/**
+ * En-tête posé par la passerelle après vérification du jeton par le service users : l'acteur
+ * (compte et session) encodé en JSON base64url. L'API ne le lit qu'accompagné du secret interne.
+ */
+export const actorHeader = 'x-checkoff-actor';
+
 /** Utilisateur authentifié et session à laquelle appartient son jeton. */
 export const actor = user.extend({ sessionId: uuid });
 
 export const loginRequest = login.extend({ ip: z.string().min(1).max(64) });
-
-export const sessionCheck = z.strictObject({ token: z.string().min(1).max(4096) });
 
 export const sessionEnd = z.strictObject({ sessionId: uuid });
 
@@ -225,9 +237,19 @@ export const stockLines = z.strictObject({
 /** Contrôle avant paiement : une vente dont la sortie est déjà enregistrée est toujours servie. */
 export const stockCheck = stockLines.extend({ saleId: uuid });
 
-export const paymentRequest = paymentInput.extend({ amountCents: cents, saleId: uuid });
+/** Paiement par carte soumis au service payment, seul mode qu'il traite. */
+export const paymentRequest = z.strictObject({
+  amountCents: cents,
+  saleId: uuid,
+  tenderedCents: cents,
+});
 
-export const paymentAttempt = payment.extend({ accepted: z.boolean(), id: uuid });
+export const paymentAttempt = payment.extend({
+  accepted: z.boolean(),
+  id: uuid,
+  method: z.literal('card'),
+  reference: paymentReference,
+});
 
 export const errorEnvelope = z.object({
   error: z.object({ code: z.string(), message: z.string() }),

@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpCode,
   Injectable,
   Module,
@@ -11,6 +12,7 @@ import {
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { JwtModule, JwtService } from '@nestjs/jwt';
@@ -21,10 +23,10 @@ import { z } from 'zod';
 
 import type { Actor, User } from '@checkoff/contracts';
 import {
+  actorHeader,
   DomainError,
   loginRequest,
   queryCursor,
-  sessionCheck,
   userInput,
   userState,
   username as usernameSchema,
@@ -43,7 +45,6 @@ interface Identity {
 }
 
 class LoginDto extends createZodDto(loginRequest) {}
-class SessionCheckDto extends createZodDto(sessionCheck) {}
 class SessionParam extends createZodDto(z.object({ id: uuid })) {}
 class UserCursor extends createZodDto(queryCursor(usernameSchema)) {}
 class UserInputDto extends createZodDto(userInput) {}
@@ -232,10 +233,20 @@ class UsersController {
     return this.users.setActive(id, active);
   }
 
-  @HttpCode(200)
-  @Post('sessions/verify')
-  verify(@Body() { token }: SessionCheckDto) {
-    return this.users.verify(token);
+  /**
+   * Vérification déléguée par la passerelle (forward_auth de Caddy) : 200 avec l'acteur dans
+   * l'en-tête x-checkoff-actor, que Caddy recopie vers l'API ; sinon 401, renvoyée au client.
+   */
+  @Get('forward-auth')
+  async forwardAuth(
+    @Headers('authorization') authorization: string | undefined,
+    @Res({ passthrough: true }) response: { setHeader(name: string, value: string): void },
+  ) {
+    const token = /^Bearer ([\w.-]+)$/i.exec(authorization ?? '')?.[1];
+    if (!token) throw new DomainError(401, 'auth_required', 'Authentification requise.');
+    const actor = await this.users.verify(token);
+    response.setHeader(actorHeader, Buffer.from(JSON.stringify(actor)).toString('base64url'));
+    return actor;
   }
 }
 

@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Actor, User } from '@checkoff/contracts';
+import { actorHeader } from '@checkoff/contracts';
 import type { TestService } from '@checkoff/service/testing';
 import { errorCode, startTestService } from '@checkoff/service/testing';
 import { resetDatabase, resetRedis, testEnvironment } from '@checkoff/testing';
@@ -24,8 +25,11 @@ async function token(credentials = admin): Promise<string> {
   return ((await response.json()) as { token: string }).token;
 }
 
-function verify(value: string) {
-  return users.request('/internal/sessions/verify', { body: { token: value }, method: 'POST' });
+/** Vérification demandée par la passerelle (forward_auth), avec l'en-tête Authorization reçu. */
+function verify(value: string, scheme = 'Bearer') {
+  return users.request('/internal/forward-auth', {
+    headers: { authorization: `${scheme} ${value}` },
+  });
 }
 
 beforeAll(async () => {
@@ -52,8 +56,12 @@ describe('service users', () => {
 
   it('crée l’administrateur au démarrage, ouvre une session et vérifie son jeton', async () => {
     const value = await token();
-    const actor = (await (await verify(value)).json()) as Actor;
+    const checked = await verify(value);
+    const actor = (await checked.json()) as Actor;
     expect(actor).toMatchObject({ role: 'admin', username: admin.username });
+    const header = checked.headers.get(actorHeader) ?? '';
+    expect(JSON.parse(Buffer.from(header, 'base64url').toString('utf8'))).toEqual(actor);
+    expect(await errorCode(await verify(value, 'Basic'))).toBe('auth_required');
     expect(actor.sessionId).toMatch(/^[\da-f-]{36}$/u);
 
     const ended = await users.request(`/internal/sessions/${actor.sessionId}`, {

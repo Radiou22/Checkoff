@@ -1,8 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
-import type { ArticleCreate, PaymentInput, PricedArticle, User } from '@checkoff/contracts';
+import type { ArticleCreate, PricedArticle, User } from '@checkoff/contracts';
 import {
-  actor,
   article,
   articlePreview,
   importedArticle,
@@ -47,13 +46,6 @@ export class UsersClient {
   setActive(id: string, active: boolean) {
     return this.client.call(user, `/internal/users/${id}`, { body: { active }, method: 'PATCH' });
   }
-
-  verify(token: string) {
-    return this.client.call(actor, '/internal/sessions/verify', {
-      body: { token },
-      method: 'POST',
-    });
-  }
 }
 
 /** Base articles et fiches Open Food Facts. */
@@ -82,6 +74,10 @@ export class ArticlesClient {
 
   preview(gencod: string) {
     return this.client.call(articlePreview, `/internal/articles/${gencod}/preview`);
+  }
+
+  async remove(gencod: string): Promise<void> {
+    await this.client.send(`/internal/articles/${gencod}`, { method: 'DELETE' });
   }
 
   scan(gencod: string) {
@@ -128,14 +124,15 @@ export class StockClient {
   }
 }
 
-/** Paiement d'une vente, rejouable, et son annulation quand la vente ne peut pas aboutir. */
+/** Paiement par carte d'une vente, rejouable, et son annulation quand la vente ne peut pas aboutir. */
 @Injectable()
 export class PaymentClient {
   private readonly client = ServiceClient.fromEnv('payment', 'PAYMENT_URL');
 
-  pay(saleId: string, amountCents: number, input: PaymentInput) {
+  /** Paiement par carte, seul mode traité par le service payment. */
+  pay(saleId: string, amountCents: number, tenderedCents: number) {
     return this.client.call(paymentAttempt, '/internal/payments', {
-      body: { ...input, amountCents, saleId },
+      body: { amountCents, saleId, tenderedCents },
       method: 'POST',
     });
   }

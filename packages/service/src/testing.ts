@@ -15,6 +15,7 @@ export interface TestService {
 
 interface TestRequest {
   body?: unknown;
+  headers?: Record<string, string>;
   method?: string;
   token?: null | string;
 }
@@ -35,8 +36,11 @@ export async function startTestService(module: Type): Promise<TestService> {
 
   return {
     close: () => app.close(),
-    request: (path, { body, method = 'GET', token = process.env.INTERNAL_TOKEN } = {}) => {
-      const headers = new Headers();
+    request: (
+      path,
+      { body, headers: extra, method = 'GET', token = process.env.INTERNAL_TOKEN } = {},
+    ) => {
+      const headers = new Headers(extra);
       if (token) headers.set(internalHeader, token);
       if (body !== undefined) headers.set('content-type', 'application/json');
       return fetch(url + path, {

@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { testEnvironment } from '@checkoff/testing';
+
 import type { TestApi } from './testing.js';
 import { errorCode, startApi } from './testing.js';
 
@@ -62,6 +64,26 @@ describe('authentification et rôles', () => {
     expect(await errorCode(await api.request('/api/articles', { token: 'faux.jeton.jwt' }))).toBe(
       'invalid_session',
     );
+  });
+
+  it('ignore un acteur qui ne vient pas de la passerelle', async () => {
+    const forged = Buffer.from(
+      JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000000',
+        role: 'admin',
+        sessionId: '00000000-0000-4000-8000-000000000001',
+        username: 'pirate',
+      }),
+    ).toString('base64url');
+    const attempts: Record<string, string>[] = [
+      { 'x-checkoff-actor': forged },
+      { 'x-checkoff-actor': forged, 'x-checkoff-internal': 'x'.repeat(40) },
+      { 'x-checkoff-actor': 'pas-du-json', 'x-checkoff-internal': testEnvironment.INTERNAL_TOKEN },
+    ];
+    for (const headers of attempts) {
+      const direct = await fetch(`${api.url}/api/users`, { headers });
+      expect(await errorCode(direct)).toBe('auth_required');
+    }
   });
 
   it('refuse un mot de passe incorrect sans révéler si le compte existe', async () => {
