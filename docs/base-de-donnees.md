@@ -1,13 +1,15 @@
 # Base de données
 
-PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `005`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
+PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `006`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
 
 Chaque table appartient à un seul service, qui est le seul à la lire et à l’écrire (voir [Architecture](architecture.md)). La migration `005-service-boundaries.sql` a fixé ces frontières :
 
 - `sales.payment` reçoit une copie du paiement accepté au moment de l’encaissement : l’API ne lit plus `payment_attempts`, qui appartient au service payment. Les ventes déjà payées ont été complétées depuis leurs paiements.
 - `payment_attempts.voided_at` marque un paiement annulé par compensation. L’index `one_accepted_payment` ne compte plus que les paiements acceptés et non annulés.
 - `inventory` n’a plus de clé étrangère vers `catalog` : le service articles demande le stock initial avant de valider sa propre transaction. La création est idempotente, une ligne orpheline reste à zéro et sera réutilisée.
-- `stock_movements` enregistre une ligne par vente sortie du stock : rejouer la sortie ne décrémente pas deux fois.
+- `stock_movements` enregistre une ligne par vente sortie du stock : rejouer la sortie ne décrémente pas deux fois, et le contrôle de disponibilité d’une vente déjà sortie passe.
+
+La migration `006-payment-references.sql` ajoute `payment_attempts.reference` (unique, de la forme `PAY-` suivi de 12 caractères hexadécimaux). Les tentatives existantes reçoivent une référence dérivée de leur identifiant, et les ventes déjà payées la reçoivent dans `sales.payment`.
 
 ## Schéma
 
@@ -94,6 +96,7 @@ erDiagram
     boolean accepted
     timestamptz processed_at
     timestamptz voided_at "annulation"
+    text reference UK "PAY-…"
   }
   stock_movements {
     uuid sale_id PK "sortie de stock de la vente"
