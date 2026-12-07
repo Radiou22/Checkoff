@@ -7,6 +7,7 @@ import type { Receipt } from '@checkoff/contracts';
 import { calculate } from '@checkoff/contracts';
 import { internalToken, testEnvironment } from '@checkoff/testing';
 
+import { ticketTimestamp } from './formatting.js';
 import { configureReceipt, ReceiptModule } from './receipt.js';
 
 const saleId = '6e17c002-fd9d-4271-8204-a19aad5813bc';
@@ -73,6 +74,11 @@ afterAll(async () => {
 });
 
 describe('microservice receipt', () => {
+  it('affiche l’heure locale du ticket en hiver et en été', () => {
+    expect(ticketTimestamp('2026-01-15T23:30:00.000Z')).toBe('16/01/2026 00:30');
+    expect(ticketTimestamp('2026-07-14T12:15:00.000Z')).toBe('14/07/2026 14:15');
+  });
+
   it('se signale disponible', async () => {
     const response = await fetch(`${url}/health`);
     expect(await response.json()).toMatchObject({ service: 'receipt', status: 'ok' });

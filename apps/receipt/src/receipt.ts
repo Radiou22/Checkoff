@@ -18,10 +18,8 @@ import type { Receipt } from '@checkoff/contracts';
 import { receipt } from '@checkoff/contracts';
 import { instanceId, required } from '@checkoff/infra';
 
+import { money, percent } from './formatting.js';
 import { renderTicket } from './ticket.js';
-
-const money = (cents: number) => (cents / 100).toFixed(2).replace('.', ',') + ' EUR';
-const percent = (rate: number) => String(rate / 100).replace('.', ',') + ' %';
 
 export function render({ invoice, sale, seller, type }: Receipt): PDFKit.PDFDocument {
   if (type === 'ticket') return renderTicket({ invoice, sale, seller, type });

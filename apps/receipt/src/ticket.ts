@@ -2,17 +2,12 @@ import PDFDocument from 'pdfkit';
 
 import type { Receipt } from '@checkoff/contracts';
 
+import { money, percent, ticketTimestamp } from './formatting.js';
+
 const paperWidth = (80 * 72) / 25.4;
 const margin = 12;
 const contentWidth = paperWidth - 2 * margin;
 const maxPageHeight = 760;
-const money = (cents: number) => (cents / 100).toFixed(2).replace('.', ',') + ' EUR';
-const percent = (rate: number) => String(rate / 100).replace('.', ',') + ' %';
-const timestamp = new Intl.DateTimeFormat('fr-FR', {
-  dateStyle: 'short',
-  timeStyle: 'short',
-  timeZone: 'UTC',
-});
 
 interface Block {
   draw: (top: number) => void;
@@ -127,8 +122,7 @@ function header(
     rule(document),
     text(document, 'Ticket de caisse', { ...centered, bold: true, size: 11 }),
   );
-  if (sale.paidAt)
-    blocks.push(text(document, `${timestamp.format(new Date(sale.paidAt))} UTC`, centered));
+  if (sale.paidAt) blocks.push(text(document, ticketTimestamp(sale.paidAt), centered));
   blocks.push(text(document, sale.id, { ...centered, size: 8 }), rule(document));
 
   return stack(blocks);
