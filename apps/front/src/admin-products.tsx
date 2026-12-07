@@ -7,7 +7,7 @@ import { articleCreate, articleFields, gencod, gencodVariants } from '@checkoff/
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
 import { CameraScanner } from './camera-scanner.js';
-import { displayError, displayPrice, formText, tenderedCents } from './components.js';
+import { displayError, displayPrice, formText, ProductPhoto, tenderedCents } from './components.js';
 import { ManagementList } from './management-list.js';
 import { productCode } from './product-code.js';
 
@@ -236,6 +236,12 @@ export function ArticlesPage({
             </div>
             {current ? (
               <>
+                {current.imageUrl && (
+                  <figure className="article-photo">
+                    <ProductPhoto article={current} className="article-photo-frame" />
+                    <figcaption className="muted">Photo : Open Food Facts (CC BY-SA)</figcaption>
+                  </figure>
+                )}
                 <p className="muted">GENCOD {current.gencod}</p>
                 {selected.quantity && <p className="muted">{selected.quantity}</p>}
                 {current.source && (

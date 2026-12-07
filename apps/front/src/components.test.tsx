@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { PricedArticle, Sale } from '@checkoff/contracts';
+import type { Article, PricedArticle, Sale } from '@checkoff/contracts';
 import { calculate } from '@checkoff/contracts';
 
-import { Basket, Catalog, Keypad, LoginForm, tenderedCents } from './components.js';
+import { ArticleCard, Basket, Catalog, Keypad, LoginForm, tenderedCents } from './components.js';
 
 const apples: PricedArticle = {
   brand: 'Verger',
@@ -92,5 +92,42 @@ describe('interface caisse', () => {
     ['-5', null],
   ])('convertit la saisie espèces %s sans arrondi flottant', (input, expected) => {
     expect(tenderedCents(input)).toBe(expected);
+  });
+});
+
+describe('photo des articles', () => {
+  const photo =
+    'https://images.openfoodfacts.org/images/products/376/012/345/6789/front_fr.2.200.jpg';
+  const apple: Article = {
+    brand: 'Verger',
+    category: 'Fruits',
+    gencod: '3760123456789',
+    imageUrl: photo,
+    name: 'Pomme',
+    unitPriceCents: 80,
+    vatRateBps: 550,
+  };
+
+  it('montre la photo de l’article en caisse et revient au pictogramme si elle ne charge pas', () => {
+    const { container } = render(<Catalog choose={vi.fn()} disabled={false} items={[apple]} />);
+    const image = container.querySelector('.product-glyph img');
+    expect(image?.getAttribute('src')).toBe(photo);
+    expect(image?.getAttribute('referrerpolicy')).toBe('no-referrer');
+
+    if (image) fireEvent.error(image);
+    expect(container.querySelector('.product-glyph img')).toBeNull();
+    expect(container.querySelector('.product-glyph')?.textContent).toBe('🍎');
+  });
+
+  it('montre la photo de l’article sélectionné, ou le pictogramme sans photo', () => {
+    const { container, rerender } = render(<ArticleCard article={apple} />);
+    expect(container.querySelector('.article-visual img')?.getAttribute('src')).toBe(photo);
+
+    rerender(<ArticleCard article={{ ...apple, imageUrl: null }} />);
+    expect(container.querySelector('.article-visual img')).toBeNull();
+    expect(container.querySelector('.article-visual')?.textContent).toBe('🍎');
+
+    rerender(<ArticleCard article={null} />);
+    expect(container.querySelector('.article-visual')?.textContent).toBe('▦');
   });
 });
