@@ -16,11 +16,11 @@ flowchart LR
 | Application       | Responsabilité                                                                                                                           |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `apps/front`      | Caisse React et client HTTP typé.                                                                                                        |
-| `apps/api`        | Catalogue, inventaire, comptes, fidélité, panier, encaissement, émission des factures, API Swagger.                                      |
+| `apps/api`        | Catalogue, import Open Food Facts, inventaire, comptes, fidélité, panier, encaissement, émission des factures, API Swagger.              |
 | `apps/receipt`    | Rendu PDF à partir d’un instantané de vente et d’une facture facultative. Ce service interne valide la requête et son jeton avant rendu. |
 | `apps/job-runner` | Publication depuis PostgreSQL, traitement BullMQ, rendu et envoi SMTP.                                                                   |
 
-Les contrats Zod et les calculs en centimes sont dans `packages/contracts`. Les transactions PostgreSQL et les contrats de travail du runner sont dans `packages/infra`. Les configurations TypeScript strictes et ESLint flat sont partagées dans `packages/tsconfig` et `packages/eslint`.
+Les contrats Zod et les calculs en centimes sont dans `packages/contracts`. Les outils des tests d’intégration sont dans `packages/testing`. Les transactions PostgreSQL et les contrats de travail du runner sont dans `packages/infra`. Les configurations TypeScript strictes et ESLint flat sont partagées dans `packages/tsconfig` et `packages/eslint`.
 
 ## Données et concurrence
 
@@ -30,15 +30,16 @@ Les contrats Zod et les calculs en centimes sont dans `packages/contracts`. Les 
 - `invoices` associe un seul numéro de facture à une vente. `deliveries` associe un seul suivi à une vente et à un type de document. Sa clé étrangère de vente évite la duplication. Le retrait d’une carte supprime l’association avec les ventes et bloque les futurs envois.
 - Les comptes utilisent des mots de passe hachés avec scrypt et des JWT de huit heures. Chaque instance vérifie la session et le rôle en base. Une déconnexion ou désactivation révoque l’accès sur tous les réplicas. Les requêtes SQL utilisent des paramètres préparés.
 
-L’initialisation PostgreSQL est dans `infra/db/001-init.sql` et s’exécute lors de la création du volume. L’ancienne version SQLite a un schéma distinct. Les données SQLite éventuelles ne sont pas importées par cette initialisation.
+Le schéma détaillé, les index et les mécanismes de concurrence sont décrits dans [Base de données](base-de-donnees.md). L’initialisation PostgreSQL est dans `infra/db/001-init.sql` et s’exécute lors de la création du volume. L’ancienne version SQLite a un schéma distinct. Les données SQLite éventuelles ne sont pas importées par cette initialisation.
 
 ## Redis et traitements asynchrones
 
-| Clés                                   | Rôle                                                                                                                                                 |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `checkoff:login:<minute>:<ip-hash>`    | Compte de tentatives de connexion partagé entre toutes les instances, expirant après 65 secondes.                                                    |
-| `checkoff:catalog:<revision>:<gencod>` | Cache de fiche article, expirant après cinq minutes. La modification du catalogue incrémente la révision dans la même transaction SQL que l’article. |
-| `checkoff:queue:receipt-email:*`       | Clés BullMQ de la file d’envoi des tickets et factures. Redis persiste ces données via AOF.                                                          |
+| Clés                                   | Rôle                                                                                                                                                         |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `checkoff:login:<minute>:<ip-hash>`    | Compte de tentatives de connexion partagé entre toutes les instances, expirant après 65 secondes.                                                            |
+| `checkoff:catalog:<revision>:<gencod>` | Cache de fiche article, expirant après cinq minutes. La modification du catalogue incrémente la révision dans la même transaction SQL que l’article.         |
+| `checkoff:openfoodfacts:requests`      | Ensemble trié des lectures Open Food Facts de la dernière minute, partagé par les réplicas : au-delà de 15, l’import répond `429`. Expire après 61 secondes. |
+| `checkoff:queue:receipt-email:*`       | Clés BullMQ de la file d’envoi des tickets et factures. Redis persiste ces données via AOF.                                                                  |
 
 `POST /api/checkouts/:id/documents/:type/email` inscrit la tâche durable et retourne `202`. La même URL en `GET` expose l’état `pending`, `sent` ou `failed`. Les diffuseurs sélectionnent les demandes prêtes avec `FOR UPDATE SKIP LOCKED`. L’identifiant Redis combine l’identifiant SQL et le numéro de génération, ce qui déduplique les publications concurrentes. Après un échec définitif, un nouveau POST démarre une nouvelle génération.
 
@@ -77,3 +78,14 @@ docker compose run --rm --no-deps api node scripts/coverage-backend.ts
 mkdir -p coverage
 docker compose cp --index 1 api:/app/coverage-v8/report coverage/backend-e2e
 ```
+
+## Stratégie de tests
+
+| Niveau               | Outil                                                     | Ce qui est vérifié                                                                                                                                                                                                                                                |
+| -------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unitaire             | Vitest                                                    | Calculs de TVA et de monnaie, décodage des fiches Open Food Facts, règles de configuration du stock.                                                                                                                                                              |
+| Composants front     | Vitest, Testing Library, jsdom                            | Composants purs (catalogue, panier, pavé numérique) et parcours de caisse avec un `fetch` simulé.                                                                                                                                                                 |
+| Intégration back-end | Vitest, PostgreSQL, Redis, Mailpit (`pnpm test:services`) | Les vraies applications Nest démarrent sur une base créée depuis `001-init.sql` : authentification et rôles, limitation Redis, cache du catalogue, conflits de stock, paiements concurrents, factures, PDF, import Open Food Facts, envoi BullMQ jusqu’à Mailpit. |
+| Bout en bout         | `pnpm smoke` sur Docker Compose                           | Parcours HTTPS sur les deux réplicas API, course sur le dernier article, idempotence, PDF et SMTP. La CI mesure aussi la couverture du back-end pendant ce parcours.                                                                                              |
+
+Seuls les appels sortants vers Open Food Facts et le rendu PDF (dans les tests de l’API et du job runner) sont simulés ; le microservice `receipt` a ses propres tests sur le vrai rendu. Les `main.ts`, qui ne font que démarrer les processus, sont exclus de la mesure par un commentaire `v8 ignore`.

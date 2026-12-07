@@ -44,7 +44,7 @@ Les configurations ESLint partagées sont dans `packages/eslint` : `base.js` app
 
 Les branches d’intégration sont `develop` et `main`. Ouvrir les PR de fonctionnalité vers `develop`, puis une PR de `develop` vers `main` pour le rendu. Utiliser des Conventional Commits et créer un commit de fusion GitHub pour la PR vers `main`.
 
-Voir [l’architecture et la procédure de démonstration](docs/architecture.md).
+Voir [la documentation](docs/README.md) : cahier des charges, architecture et démonstration, base de données, organisation et modèles de rapport.
 
 ## Catalogue Open Food Facts
 
