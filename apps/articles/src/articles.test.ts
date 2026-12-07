@@ -141,6 +141,34 @@ describe('base articles', () => {
   });
 });
 
+describe('suppression', () => {
+  it('retire l’article et son stock, puis répond 404', async () => {
+    await create({ ...manual, gencod: '0123456819', name: 'À retirer' });
+    const removed = await articles.request('/internal/articles/0123456819', { method: 'DELETE' });
+    expect(removed.status).toBe(204);
+    expect(await errorCode(await articles.request('/internal/articles/0123456819'))).toBe(
+      'article_not_found',
+    );
+    expect(await onHand('0123456819')).toBe('article_not_found');
+    const again = await articles.request('/internal/articles/0123456819', { method: 'DELETE' });
+    expect(await errorCode(again)).toBe('article_not_found');
+  });
+
+  it('garde l’article si le service stock ne répond pas', async () => {
+    await create({ ...manual, gencod: '0123456826', name: 'Toujours là' });
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.href.startsWith(stock.url)) return Promise.reject(new TypeError('fetch failed'));
+      return realFetch(input, init);
+    });
+    const failed = await articles.request('/internal/articles/0123456826', { method: 'DELETE' });
+    expect(await errorCode(failed)).toBe('service_unavailable');
+    vi.restoreAllMocks();
+    expect((await articles.request('/internal/articles/0123456826')).status).toBe(200);
+    expect(await onHand('0123456826')).toBe(0);
+  });
+});
+
 describe('Open Food Facts', () => {
   it('prévisualise sans rien créer, puis crée la fiche avec sa photo', async () => {
     const barcode = '3560070123464';

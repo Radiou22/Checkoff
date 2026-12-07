@@ -53,6 +53,11 @@ export class StockClient {
   init(gencod: string) {
     return this.client.call(stockSchema, `/internal/stock/${gencod}`, { method: 'POST' });
   }
+
+  /** Retrait du stock, idempotent : appelé avant de valider la suppression de l'article. */
+  async remove(gencod: string): Promise<void> {
+    await this.client.send(`/internal/stock/${gencod}`, { method: 'DELETE' });
+  }
 }
 
 /**
@@ -156,6 +161,22 @@ export class CatalogService {
       [after],
     );
     return { items: rows.slice(0, 100), nextAfter: rows[100] ? (rows[99]?.gencod ?? null) : null };
+  }
+
+  /**
+   * Suppression par l'administrateur. Le stock est retiré avant la validation : si le service
+   * stock ne répond pas, l'article reste en base et la suppression peut être relancée. Les ventes
+   * passées gardent leurs lignes figées ; un panier ouvert qui le contient ne pourra plus être
+   * encaissé faute de stock.
+   */
+  async remove(gencod: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await lockCatalogGencod(tx, gencod);
+      const { rowCount } = await tx.query('DELETE FROM catalog WHERE gencod=$1', [gencod]);
+      if (!rowCount) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
+      await tx.query('UPDATE catalog_revision SET revision=revision+1');
+      await this.stock.remove(gencod);
+    });
   }
 
   async update(gencod: string, patch: Partial<Omit<PricedArticle, 'gencod'>>): Promise<Article> {

@@ -83,6 +83,14 @@ export function App() {
     setPage(path);
   }
 
+  function removeArticle(gencod: string): void {
+    setConnection((current) =>
+      current
+        ? { ...current, articles: current.articles.filter((item) => item.gencod !== gencod) }
+        : current,
+    );
+  }
+
   function saveArticle(article: Article): void {
     setConnection((current) => {
       if (!current) return current;
@@ -151,6 +159,7 @@ export function App() {
             <ArticlesPage
               api={connection.api}
               articles={connection.articles}
+              onDeleted={removeArticle}
               onExpired={exit}
               onSaved={saveArticle}
             />

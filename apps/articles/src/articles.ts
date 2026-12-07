@@ -1,4 +1,15 @@
-import { Body, Controller, Get, HttpCode, Module, Param, Patch, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Module,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
@@ -59,6 +70,12 @@ class ArticlesController {
   @Post('scan')
   scan(@Body() { gencod: code }: ArticleImportDto) {
     return this.catalog.findScanned(code);
+  }
+
+  @Delete(':gencod')
+  @HttpCode(204)
+  remove(@Param() { gencod: code }: GencodParam) {
+    return this.catalog.remove(code);
   }
 
   @Patch(':gencod')

@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Injectable,
@@ -104,6 +105,11 @@ export class StockService {
     return result;
   }
 
+  /** Article retiré de la base : son stock disparaît avec lui ; rejouer l'appel ne change rien. */
+  async remove(code: string): Promise<void> {
+    await this.db.pool.query('DELETE FROM inventory WHERE gencod=$1', [code]);
+  }
+
   /** Stock initial à zéro d'un nouvel article ; rejouer l'appel ne change rien. */
   async init(code: string): Promise<Stock> {
     await this.db.pool.query(
@@ -165,6 +171,12 @@ class StockController {
   @Post('stock/:gencod')
   init(@Param() { gencod: code }: GencodParam) {
     return this.stock.init(code);
+  }
+
+  @Delete('stock/:gencod')
+  @HttpCode(204)
+  remove(@Param() { gencod: code }: GencodParam) {
+    return this.stock.remove(code);
   }
 
   @Get('stock')

@@ -61,6 +61,17 @@ describe('service stock', () => {
     expect(await again.json()).toMatchObject({ onHand: 4 });
   });
 
+  it('retire le stock d’un article supprimé, même si l’appel est rejoué', async () => {
+    await stock.request('/internal/stock/3017620422010', { method: 'POST' });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const removed = await stock.request('/internal/stock/3017620422010', { method: 'DELETE' });
+      expect(removed.status).toBe(204);
+    }
+    expect(await errorCode(await stock.request('/internal/stock/3017620422010'))).toBe(
+      'article_not_found',
+    );
+  });
+
   it('refuse une correction si la quantité affichée a changé', async () => {
     const current = await onHand(apples);
     expect(await errorCode(await set(apples, 5, current + 1))).toBe('stock_changed');

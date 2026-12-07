@@ -186,6 +186,19 @@ export class CatalogController {
     return this.articles.preview(gencod);
   }
 
+  @Admin()
+  @ApiOperation({
+    description:
+      'Retire l’article et son stock. Les ventes passées gardent leurs lignes ; un panier ouvert qui le contient ne pourra plus être encaissé.',
+    summary: 'Supprimer un article',
+  })
+  @ApiResponse({ status: 204 })
+  @Delete('articles/:gencod')
+  @HttpCode(204)
+  remove(@Param() { gencod }: GencodParam) {
+    return this.articles.remove(gencod);
+  }
+
   @ApiOkResponse({ type: ArticleDto })
   @ApiOperation({ summary: 'Retrouver un GENCOD scanné dans le catalogue du magasin' })
   @HttpCode(200)
