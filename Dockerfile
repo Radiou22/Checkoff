@@ -15,7 +15,7 @@ RUN pnpm install --frozen-lockfile
 COPY apps apps
 COPY packages packages
 COPY scripts scripts
-COPY infra/db/002-openfoodfacts.sql infra/db/003-store-settings.sql infra/db/
+COPY infra/db/002-openfoodfacts.sql infra/db/003-store-settings.sql infra/db/004-product-photos.sql infra/db/
 RUN pnpm build
 
 FROM workspace AS server

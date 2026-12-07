@@ -130,3 +130,53 @@ it('crée une fiche à partir d’une saisie manuelle dans la base articles', as
   expect(api.previewArticle).not.toHaveBeenCalled();
   expect(onSaved).toHaveBeenCalledWith(created);
 });
+
+it('affiche la photo Open Food Facts trouvée avec le GENCOD saisi et la garde après l’ajout', async () => {
+  const photo =
+    'https://images.openfoodfacts.org/images/products/001/234/567/8901/front_fr.4.200.jpg';
+  const withPhoto: Article = { ...article, imageUrl: photo };
+  const created: Article = { ...withPhoto, unitPriceCents: 199, vatRateBps: 550 };
+  const api = {
+    createArticle: vi.fn().mockResolvedValue(created),
+    previewArticle: vi.fn().mockResolvedValue({ article: withPhoto, quantity: null }),
+    updateArticle: vi.fn(),
+  };
+
+  const { container } = render(
+    <ArticlesPage api={api} articles={[]} onExpired={vi.fn()} onSaved={vi.fn()} />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
+  fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod } });
+  fireEvent.click(screen.getByRole('button', { name: 'Rechercher le produit' }));
+
+  await screen.findByText('Photo : Open Food Facts (CC BY-SA)');
+  expect(api.previewArticle).toHaveBeenCalledWith(article.gencod);
+  expect(container.querySelector('.article-photo img')?.getAttribute('src')).toBe(photo);
+
+  fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '1,99' } });
+  fireEvent.change(screen.getByLabelText('TVA (%)'), { target: { value: '5,5' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
+  await screen.findByText(/Article ajouté à la base/u);
+  expect(api.createArticle).toHaveBeenCalledWith(
+    expect.not.objectContaining({ imageUrl: expect.anything() as unknown }),
+  );
+  expect(container.querySelector('.article-photo img')?.getAttribute('src')).toBe(photo);
+});
+
+it('n’affiche pas de cadre photo pour une fiche sans photo', async () => {
+  const api = {
+    createArticle: vi.fn(),
+    previewArticle: vi.fn().mockResolvedValue({ article, quantity: null }),
+    updateArticle: vi.fn(),
+  };
+
+  const { container } = render(
+    <ArticlesPage api={api} articles={[]} onExpired={vi.fn()} onSaved={vi.fn()} />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
+  fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod } });
+  fireEvent.click(screen.getByRole('button', { name: 'Rechercher le produit' }));
+
+  await screen.findByText(/Fiche préremplie/u);
+  expect(container.querySelector('.article-photo')).toBeNull();
+});

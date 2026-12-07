@@ -48,6 +48,35 @@ export function matchingArticles(items: Article[], search: string): Article[] {
   );
 }
 
+export function ProductPhoto({
+  article,
+  className,
+}: Readonly<{ article: Article | null; className: string }>) {
+  // Une photo absente ou injoignable laisse place au pictogramme de la catégorie.
+  const [broken, setBroken] = useState<string>();
+  const photo = article?.imageUrl;
+  const fallback = article ? glyph(article) : '▦';
+
+  return (
+    <span aria-hidden="true" className={className}>
+      {photo && broken !== photo ? (
+        <img
+          alt=""
+          decoding="async"
+          loading="lazy"
+          onError={() => {
+            setBroken(photo);
+          }}
+          referrerPolicy="no-referrer"
+          src={photo}
+        />
+      ) : (
+        fallback
+      )}
+    </span>
+  );
+}
+
 function glyph(article: Article): string {
   if (article.category === 'Fruits') return '🍎';
   if (article.category === 'Boulangerie') return '🥖';
@@ -94,9 +123,7 @@ export function Catalog({
               }}
               type="button"
             >
-              <span aria-hidden="true" className="product-glyph">
-                {glyph(article)}
-              </span>
+              <ProductPhoto article={article} className="product-glyph" />
               <span className="article-name">{article.name}</span>
               <strong>
                 {isPriced(article) ? displayPrice(article.unitPriceCents) : 'À configurer'}
@@ -113,9 +140,7 @@ export function Catalog({
 export function ArticleCard({ article }: Readonly<{ article: Article | null }>) {
   return (
     <section aria-label="Article sélectionné" className="panel article-card">
-      <div aria-hidden="true" className="article-visual">
-        {article ? glyph(article) : '▦'}
-      </div>
+      <ProductPhoto article={article} className="article-visual" />
       {article ? (
         <div>
           <h2>{article.name}</h2>

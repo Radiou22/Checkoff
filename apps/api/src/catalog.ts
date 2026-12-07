@@ -6,13 +6,28 @@ import type {
   ArticleCreate,
   PricedArticle,
 } from '@checkoff/contracts';
-import { article as articleSchema, DomainError, gencodVariants } from '@checkoff/contracts';
+import {
+  article as articleSchema,
+  DomainError,
+  gencodVariants,
+  productPhoto,
+} from '@checkoff/contracts';
 import type { Queryable } from '@checkoff/infra';
 import { Database, productColumns } from '@checkoff/infra';
 
 import { SharedRedis } from './redis.js';
 
-export const catalogColumns = productColumns + ', source';
+export const catalogColumns = productColumns + ', source, image_url AS "imageUrl"';
+
+// La photo vient de la fiche Open Food Facts enregistrée, jamais du client.
+export function photoOf(details: null | Record<string, unknown>): null | string {
+  for (const field of ['image_front_small_url', 'image_front_url']) {
+    const photo = productPhoto.safeParse(details?.[field]);
+    if (photo.success) return photo.data;
+  }
+
+  return null;
+}
 
 function stockChanged(onHand: number): DomainError {
   return new DomainError(
@@ -84,12 +99,16 @@ export class CatalogService {
       if (existing) throw new DomainError(409, 'article_exists', 'Ce GENCOD est déjà utilisé.');
 
       let source: Article['source'] = null;
+      let imageUrl: null | string = null;
       if (product.useOpenFoodFacts) {
-        const reference = await tx.query(
-          'SELECT 1 FROM open_food_facts WHERE gencod IN ($1,$2) LIMIT 1',
+        const {
+          rows: [reference],
+        } = await tx.query<{ details: null | Record<string, unknown> }>(
+          `SELECT details FROM open_food_facts WHERE gencod IN ($1,$2)
+           ORDER BY fetched_at DESC NULLS LAST LIMIT 1`,
           gencodVariants(product.gencod),
         );
-        if (!reference.rowCount) {
+        if (!reference) {
           throw new DomainError(
             409,
             'article_reference_missing',
@@ -98,13 +117,14 @@ export class CatalogService {
         }
 
         source = 'openfoodfacts';
+        imageUrl = photoOf(reference.details);
       }
 
       const {
         rows: [article],
       } = await tx.query<Article>(
-        `INSERT INTO catalog (gencod,name,brand,category,unit_price_cents,vat_rate_bps,source)
-        VALUES ($1,$2,$3,$4,$5,$6,$7)
+        `INSERT INTO catalog (gencod,name,brand,category,unit_price_cents,vat_rate_bps,source,image_url)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
         RETURNING ${catalogColumns}`,
         [
           product.gencod,
@@ -114,6 +134,7 @@ export class CatalogService {
           product.unitPriceCents,
           product.vatRateBps,
           source,
+          imageUrl,
         ],
       );
       if (!article) throw new Error('Article was not created.');

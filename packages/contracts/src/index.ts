@@ -53,7 +53,13 @@ export const articleFields = z.strictObject({
 
 export const pricedArticle = articleFields.extend({ gencod });
 
+// Photo de face d'Open Food Facts : seules les images HTTPS de leur serveur sont acceptées.
+export const productPhoto = z
+  .url({ hostname: /^images\.openfoodfacts\.org$/u, protocol: /^https$/u })
+  .max(500);
+
 export const article = pricedArticle.extend({
+  imageUrl: productPhoto.nullable().optional(),
   source: z.literal('openfoodfacts').nullable().optional(),
   unitPriceCents: articleFields.shape.unitPriceCents.nullable(),
   vatRateBps: articleFields.shape.vatRateBps.nullable(),

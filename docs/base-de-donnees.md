@@ -37,6 +37,7 @@ erDiagram
     integer unit_price_cents "null si importé et non configuré"
     integer vat_rate_bps "null si importé et non configuré"
     text source "openfoodfacts ou null"
+    text image_url "photo Open Food Facts ou null"
   }
   catalog_revision {
     boolean singleton PK
@@ -108,20 +109,21 @@ erDiagram
 
 ## Index et contraintes
 
-| Objet                                                         | Requête servie ou règle garantie                                                              |
-| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `sessions_account`                                            | Révocation de toutes les sessions d’un compte désactivé.                                      |
-| `sessions_expiry`                                             | Purge des sessions expirées.                                                                  |
-| `sales_recent (created_at DESC, id DESC)`                     | Historique de toutes les ventes (administrateur), pagination par curseur.                     |
-| `sales_cashier_recent (cashier_id, created_at DESC, id DESC)` | Historique d’un caissier, même pagination.                                                    |
-| `sales_loyalty`                                               | `ON DELETE SET NULL` quand une carte de fidélité est supprimée.                               |
-| `one_accepted_payment` (unique partiel `WHERE accepted`)      | Une vente ne peut avoir qu’un seul paiement accepté, même si deux requêtes arrivent ensemble. |
-| `attempts_sale (sale_id, processed_at)`                       | Lecture du paiement d’une vente.                                                              |
-| `deliveries_dispatch` (partiel `WHERE status = 'pending'`)    | Le job runner sélectionne les envois prêts sans parcourir les envois terminés.                |
-| `UNIQUE (sale_id, type)` sur `deliveries`                     | Un seul suivi par vente et par document : un double clic ne crée pas deux envois.             |
-| `invoices.sale_id` clé primaire, `number` identité            | Une facture par vente, numérotation continue gérée par PostgreSQL.                            |
-| `catalog_open_food_facts_pricing`                             | Seul un article importé peut être sans prix ni TVA.                                           |
-| `CHECK` sur les montants, quantités et GENCOD                 | La base refuse les valeurs hors domaine même si l’API était contournée.                       |
+| Objet                                                         | Requête servie ou règle garantie                                                               |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `sessions_account`                                            | Révocation de toutes les sessions d’un compte désactivé.                                       |
+| `sessions_expiry`                                             | Purge des sessions expirées.                                                                   |
+| `sales_recent (created_at DESC, id DESC)`                     | Historique de toutes les ventes (administrateur), pagination par curseur.                      |
+| `sales_cashier_recent (cashier_id, created_at DESC, id DESC)` | Historique d’un caissier, même pagination.                                                     |
+| `sales_loyalty`                                               | `ON DELETE SET NULL` quand une carte de fidélité est supprimée.                                |
+| `one_accepted_payment` (unique partiel `WHERE accepted`)      | Une vente ne peut avoir qu’un seul paiement accepté, même si deux requêtes arrivent ensemble.  |
+| `attempts_sale (sale_id, processed_at)`                       | Lecture du paiement d’une vente.                                                               |
+| `deliveries_dispatch` (partiel `WHERE status = 'pending'`)    | Le job runner sélectionne les envois prêts sans parcourir les envois terminés.                 |
+| `UNIQUE (sale_id, type)` sur `deliveries`                     | Un seul suivi par vente et par document : un double clic ne crée pas deux envois.              |
+| `invoices.sale_id` clé primaire, `number` identité            | Une facture par vente, numérotation continue gérée par PostgreSQL.                             |
+| `catalog_open_food_facts_pricing`                             | Seul un article importé peut être sans prix ni TVA.                                            |
+| `catalog.image_url`                                           | Seules les images HTTPS de `images.openfoodfacts.org` sont acceptées (500 caractères maximum). |
+| `CHECK` sur les montants, quantités et GENCOD                 | La base refuse les valeurs hors domaine même si l’API était contournée.                        |
 
 Les pages de liste utilisent une clé unique comme curseur : le GENCOD pour `catalog` et `inventory`, le nom d’utilisateur pour `accounts` (`WHERE gencod > $1 ORDER BY gencod LIMIT 101`) : la 101ᵉ ligne indique seulement qu’une page suivante existe.
 

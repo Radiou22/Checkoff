@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 import { Database } from '@checkoff/infra';
 
-const migrations = ['002-openfoodfacts', '003-store-settings'];
+const migrations = ['002-openfoodfacts', '003-store-settings', '004-product-photos'];
 
 @Injectable()
 export class DatabaseMigrations implements OnModuleInit {
