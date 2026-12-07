@@ -2,16 +2,14 @@
 
 ## Membres et rôles
 
-> À compléter par l’équipe en début de projet. Rappels de la majeure : 4 à 5 membres, on ne peut pas être à la fois Product Owner et Scrum Master, et chacun développe aussi (front, back ou fullstack, de préférence fullstack).
+Le groupe compte deux membres. Le PDF de la majeure prévoit 4 à 5 personnes « sauf accord » : les rôles sont donc cumulés, en respectant les règles de la majeure (personne n’est à la fois Product Owner et Scrum Master, et chacun développe).
 
-| Membre        | Compte GitHub | Rôle organisationnel ou opérationnel | Développement | Parties du code présentées en soutenance |
-| ------------- | ------------- | ------------------------------------ | ------------- | ---------------------------------------- |
-| _à compléter_ | `Radiou22`    | _à compléter_                        | _à compléter_ | _à compléter_                            |
-| _à compléter_ | _à compléter_ | _à compléter_                        | _à compléter_ | _à compléter_                            |
-| _à compléter_ | _à compléter_ | _à compléter_                        | _à compléter_ | _à compléter_                            |
-| _à compléter_ | _à compléter_ | _à compléter_                        | _à compléter_ | _à compléter_                            |
+| Membre           | Compte GitHub                                             | Rôles                                            | Développement | Parties du code présentées en soutenance |
+| ---------------- | --------------------------------------------------------- | ------------------------------------------------ | ------------- | ---------------------------------------- |
+| Geoffrey Coutant | [`Radiou22`](https://github.com/Radiou22)                 | Product Owner, Référent DevSecOps                | Fullstack     | _à compléter_                            |
+| Grégory David    | [`CacahueteSansSel`](https://github.com/CacahueteSansSel) | Scrum Master, Référent technique, Référent UX/UI | Fullstack     | _à compléter_                            |
 
-Rôles à attribuer :
+Responsabilités de chaque rôle :
 
 | Rôle               | Responsabilités                                                                                                                        |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
