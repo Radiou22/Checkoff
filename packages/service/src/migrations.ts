@@ -13,6 +13,7 @@ export const migrations = [
   '006-payment-references',
   '007-article-deletion',
   '008-card-payments',
+  '009-checkout-resumption',
 ];
 
 /**

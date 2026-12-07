@@ -111,12 +111,21 @@ describe('service stock', () => {
     expect(await onHand(apples)).toBe(18);
     expect(await onHand(bread)).toBe(breadBefore - 1);
 
-    // Encaissement rejoué après une réponse perdue : la vente garde les articles déjà sortis.
-    const replay = await stock.request('/internal/availability', {
-      body: { lines: [{ gencod: apples, quantity: 1000 }], saleId },
-      method: 'POST',
-    });
-    expect(replay.status).toBe(204);
+    // Encaissement rejoué après une réponse perdue : la vente garde les articles déjà sortis,
+    // quel que soit l'ordre des lignes, mais seulement ceux-là.
+    const replay = (replayed: { gencod: string; quantity: number }[]) =>
+      stock.request('/internal/availability', {
+        body: { lines: replayed, saleId },
+        method: 'POST',
+      });
+    expect((await replay(lines.toReversed())).status).toBe(204);
+    expect((await exit(saleId, lines.toReversed())).status).toBe(204);
+    const other = [{ gencod: apples, quantity: 1000 }];
+    const refused = await replay(other);
+    expect(refused.status).toBe(409);
+    expect(await errorCode(refused)).toBe('stock_exit_mismatch');
+    expect(await errorCode(await exit(saleId, other))).toBe('stock_exit_mismatch');
+    expect(await onHand(apples)).toBe(18);
   });
 
   it('ne sort rien quand une ligne manque, et accepte la vente une fois le stock revenu', async () => {

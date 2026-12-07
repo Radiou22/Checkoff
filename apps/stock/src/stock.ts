@@ -40,6 +40,26 @@ class StockUpdateDto extends createZodDto(stockUpdate) {}
 
 const stockColumns = 'gencod, on_hand AS "onHand", 0 AS reserved, on_hand AS available';
 
+/** Lignes triées par GENCOD : deux demandes pour le même panier donnent la même empreinte. */
+function normalized(lines: Lines): Lines {
+  return lines
+    .map(({ gencod: code, quantity }) => ({ gencod: code, quantity }))
+    .toSorted((left, right) => left.gencod.localeCompare(right.gencod));
+}
+
+function sameLines(recorded: Lines | null, lines: Lines): boolean {
+  // Mouvements antérieurs à la migration 009 : leurs lignes n'ont pas été gardées.
+  return recorded === null || JSON.stringify(recorded) === JSON.stringify(normalized(lines));
+}
+
+function mismatch(): DomainError {
+  return new DomainError(
+    409,
+    'stock_exit_mismatch',
+    'Le stock a déjà été sorti pour d’autres articles de cette vente.',
+  );
+}
+
 function insufficient(code: string): DomainError {
   return new DomainError(409, 'insufficient_stock', `Stock insuffisant pour l’article ${code}.`);
 }
@@ -66,14 +86,20 @@ export class StockService {
 
   /**
    * Contrôle avant paiement. Si la sortie de cette vente est déjà enregistrée (réponse perdue
-   * puis encaissement rejoué), ses articles lui sont acquis : le contrôle passe.
+   * puis encaissement rejoué), ses articles lui sont acquis : le contrôle passe, à condition que
+   * les lignes soient celles qui ont été sorties.
    */
   async available(saleId: string, lines: Lines): Promise<void> {
-    const { rowCount } = await this.db.pool.query(
-      'SELECT 1 FROM stock_movements WHERE sale_id=$1',
+    const {
+      rows: [movement],
+    } = await this.db.pool.query<{ lines: Lines | null }>(
+      'SELECT lines FROM stock_movements WHERE sale_id=$1',
       [saleId],
     );
-    if (rowCount) return;
+    if (movement) {
+      if (!sameLines(movement.lines, lines)) throw mismatch();
+      return;
+    }
     await shortage(this.db.pool, lines, false);
   }
 
@@ -81,10 +107,19 @@ export class StockService {
   async exit(saleId: string, lines: Lines): Promise<void> {
     await this.db.transaction(async (tx) => {
       const { rowCount } = await tx.query(
-        'INSERT INTO stock_movements (sale_id) VALUES ($1) ON CONFLICT DO NOTHING',
-        [saleId],
+        'INSERT INTO stock_movements (sale_id, lines) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+        [saleId, JSON.stringify(normalized(lines))],
       );
-      if (!rowCount) return;
+      if (!rowCount) {
+        const {
+          rows: [movement],
+        } = await tx.query<{ lines: Lines | null }>(
+          'SELECT lines FROM stock_movements WHERE sale_id=$1',
+          [saleId],
+        );
+        if (!sameLines(movement?.lines ?? null, lines)) throw mismatch();
+        return;
+      }
       // Verrous pris dans l'ordre des GENCOD : deux ventes concurrentes ne s'interbloquent pas.
       await shortage(tx, lines, true);
       await tx.query(

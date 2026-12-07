@@ -9,6 +9,7 @@ import { errorCode, startApi } from './testing.js';
 
 const apples = '3760123456789';
 const bread = '3760123456796';
+const milk = '3760123456802';
 let api: TestApi;
 let admin: string;
 let cashier: string;
@@ -137,6 +138,8 @@ describe('encaissement', () => {
       await api.request(`/api/checkouts/${sale.id}`, { token: cashier })
     ).json()) as Sale;
     expect(after.status).toBe('open');
+    // Un refus confirmé ne laisse rien en suspens : le panier se modifie de nouveau.
+    expect((await setLine(sale, apples, 2)).status).toBe(200);
   });
 
   it('encaisse en espèces, rend la monnaie, décrémente le stock et rejoue la même réponse', async () => {
@@ -243,6 +246,47 @@ describe('reprise après une coupure', () => {
     } finally {
       await db.onApplicationShutdown();
     }
+  });
+
+  it('fige le panier pendant la reprise : la vente clôturée correspond au stock sorti', async () => {
+    await setStock(apples, 5);
+    await setStock(milk, 5);
+    const sale = await newSale();
+    await setLine(sale, apples, 2);
+
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const response = await realFetch(input, init);
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.includes(`/internal/exits/${sale.id}`)) throw new TypeError('fetch failed');
+      return response;
+    });
+    expect((await pay(sale, 480, 'card')).status).toBe(503);
+    vi.restoreAllMocks();
+
+    // Remplacer les pommes par trois laits au même total est refusé tant que la vente est en suspens.
+    const replaced = await setLine(sale, milk, 3);
+    expect(replaced.status).toBe(409);
+    expect(await errorCode(replaced)).toBe('checkout_in_progress');
+    const removed = await api.request(`/api/checkouts/${sale.id}/lines/${apples}`, {
+      method: 'DELETE',
+      token: cashier,
+    });
+    expect(await errorCode(removed)).toBe('checkout_in_progress');
+
+    const resumed = await pay(sale, 480, 'card');
+    expect(resumed.status).toBe(200);
+    const paid = (await resumed.json()) as Sale;
+    expect(paid.status).toBe('paid');
+    expect(paid.lines.map(({ gencod, quantity }) => ({ gencod, quantity }))).toEqual([
+      { gencod: apples, quantity: 2 },
+    ]);
+    const onHand = async (gencod: string) =>
+      stock.parse(await (await api.request(`/api/stock/${gencod}`, { token: admin })).json())
+        .onHand;
+    expect(await onHand(apples)).toBe(3);
+    expect(await onHand(milk)).toBe(5);
+    expect(await errorCode(await setLine(sale, milk, 3))).toBe('checkout_locked');
   });
 });
 

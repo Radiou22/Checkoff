@@ -17,6 +17,8 @@ export type Queryable = Pick<PoolClient, 'query'>;
 
 export interface SaleRow {
   cashierId: string;
+  /** Début de l'encaissement : le panier est figé jusqu'au paiement ou à l'abandon sans effet. */
+  checkoutStartedAt: Date | null;
   createdAt: Date;
   id: string;
   loyaltyCode: null | string;
@@ -49,7 +51,8 @@ export const productColumns =
   'gencod, name, brand, category, unit_price_cents AS "unitPriceCents", vat_rate_bps AS "vatRateBps"';
 
 export const saleColumns = `s.id, s.cashier_id AS "cashierId", s.created_at AS "createdAt", s.paid_at AS "paidAt",
-  s.loyalty_id AS "loyaltyId", c.code AS "loyaltyCode", s.payment, s.seller`;
+  s.loyalty_id AS "loyaltyId", c.code AS "loyaltyCode", s.payment, s.seller,
+  s.checkout_started_at AS "checkoutStartedAt"`;
 
 export const userColumns = 'id, username, role, active';
 
