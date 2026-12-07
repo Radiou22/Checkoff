@@ -1,0 +1,137 @@
+# Base de données
+
+PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. `infra/db/002-openfoodfacts.sql` est appliqué par l’API au démarrage, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
+
+## Schéma
+
+```mermaid
+erDiagram
+  accounts ||--o{ sessions : "ouvre"
+  accounts ||--o{ sales : "encaisse"
+  loyalty_cards |o--o{ sales : "identifie"
+  catalog ||--|| inventory : "stock"
+  catalog ||--o{ sale_lines : "vendu dans"
+  sales ||--o{ sale_lines : "contient"
+  sales ||--o{ payment_attempts : "reçoit"
+  sales ||--o| invoices : "facturée par"
+  sales ||--o{ deliveries : "envoyée par"
+
+  accounts {
+    uuid id PK
+    text username UK
+    text role "admin ou cashier"
+    boolean active
+    bytea salt
+    bytea password_hash "scrypt"
+  }
+  sessions {
+    uuid id PK "jti du JWT"
+    uuid account_id FK
+    timestamptz expires_at
+  }
+  catalog {
+    text gencod PK "8 à 14 chiffres"
+    text name
+    text brand
+    text category
+    integer unit_price_cents "null si importé et non configuré"
+    integer vat_rate_bps "null si importé et non configuré"
+    text source "openfoodfacts ou null"
+  }
+  catalog_revision {
+    boolean singleton PK
+    bigint revision
+  }
+  inventory {
+    text gencod PK,FK
+    integer on_hand
+  }
+  open_food_facts {
+    text gencod PK
+    text name
+    text brand
+    text category
+    text quantity
+    jsonb details
+    timestamptz fetched_at
+  }
+  loyalty_cards {
+    uuid id PK
+    text code UK
+    text email
+  }
+  sales {
+    uuid id PK
+    uuid cashier_id FK
+    uuid loyalty_id FK
+    timestamptz created_at
+    timestamptz paid_at
+    jsonb seller "identité du magasin figée au paiement"
+  }
+  sale_lines {
+    uuid sale_id PK,FK
+    text gencod PK,FK
+    text name
+    integer unit_price_cents "prix figé à l’ajout"
+    integer vat_rate_bps
+    integer quantity
+  }
+  payment_attempts {
+    uuid id PK
+    uuid sale_id FK
+    text method
+    integer amount_cents
+    integer tendered_cents
+    integer change_cents
+    boolean accepted
+    timestamptz processed_at
+  }
+  invoices {
+    uuid sale_id PK,FK
+    integer number UK
+    text name
+    text address
+    timestamptz issued_at
+  }
+  deliveries {
+    uuid id PK
+    uuid sale_id FK
+    text type "ticket ou invoice"
+    text status "pending, sent, failed"
+    integer generation
+    integer attempts
+    timestamptz dispatch_after
+  }
+```
+
+`open_food_facts` est un référentiel indépendant : il n’a pas de clé étrangère vers `catalog`. Il contient l’export de masse et les fiches lues par l’API ; le catalogue ne contient que les articles retenus par le magasin.
+
+## Index et contraintes
+
+| Objet                                                         | Requête servie ou règle garantie                                                              |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `sessions_account`                                            | Révocation de toutes les sessions d’un compte désactivé.                                      |
+| `sessions_expiry`                                             | Purge des sessions expirées.                                                                  |
+| `sales_recent (created_at DESC, id DESC)`                     | Historique de toutes les ventes (administrateur), pagination par curseur.                     |
+| `sales_cashier_recent (cashier_id, created_at DESC, id DESC)` | Historique d’un caissier, même pagination.                                                    |
+| `sales_loyalty`                                               | `ON DELETE SET NULL` quand une carte de fidélité est supprimée.                               |
+| `one_accepted_payment` (unique partiel `WHERE accepted`)      | Une vente ne peut avoir qu’un seul paiement accepté, même si deux requêtes arrivent ensemble. |
+| `attempts_sale (sale_id, processed_at)`                       | Lecture du paiement d’une vente.                                                              |
+| `deliveries_dispatch` (partiel `WHERE status = 'pending'`)    | Le job runner sélectionne les envois prêts sans parcourir les envois terminés.                |
+| `UNIQUE (sale_id, type)` sur `deliveries`                     | Un seul suivi par vente et par document : un double clic ne crée pas deux envois.             |
+| `invoices.sale_id` clé primaire, `number` identité            | Une facture par vente, numérotation continue gérée par PostgreSQL.                            |
+| `catalog_open_food_facts_pricing`                             | Seul un article importé peut être sans prix ni TVA.                                           |
+| `CHECK` sur les montants, quantités et GENCOD                 | La base refuse les valeurs hors domaine même si l’API était contournée.                       |
+
+Les pages de liste utilisent une clé unique comme curseur : le GENCOD pour `catalog` et `inventory`, le nom d’utilisateur pour `accounts` (`WHERE gencod > $1 ORDER BY gencod LIMIT 101`) : la 101ᵉ ligne indique seulement qu’une page suivante existe.
+
+## Concurrence
+
+| Situation                                      | Mécanisme                                                                                                                                                                                 |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deux caisses vendent le dernier article        | L’encaissement verrouille les lignes de stock dans l’ordre des GENCOD (`FOR UPDATE`), vérifie la quantité puis décrémente dans la même transaction. L’ordre fixe évite les interblocages. |
+| Paiement rejoué après une coupure              | La vente est verrouillée ; un paiement identique renvoie la vente déjà payée, un paiement différent est refusé (`payment_attempt_conflict`).                                              |
+| Un admin enregistre un stock pendant une vente | `configure` verrouille la ligne de stock et compare `expectedOnHand` au stock réel : `409 stock_changed` au lieu d’écraser la vente.                                                      |
+| Plusieurs job runners publient les envois      | `FOR UPDATE SKIP LOCKED` répartit les envois entre instances ; l’identifiant BullMQ `<id>-<génération>` déduplique les publications.                                                      |
+| Modification du catalogue et cache Redis       | La révision `catalog_revision` est incrémentée dans la même transaction que l’article ; la clé de cache contient la révision.                                                             |
+| Erreurs de sérialisation PostgreSQL            | L’API répond `503 retry_transaction` : le client peut rejouer la requête.                                                                                                                 |

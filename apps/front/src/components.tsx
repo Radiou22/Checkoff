@@ -1,0 +1,311 @@
+import type { SubmitEvent } from 'react';
+import { useState } from 'react';
+
+import type { Article, BillingDetails, PricedArticle, Sale } from '@checkoff/contracts';
+
+const euros = new Intl.NumberFormat('fr-FR', { currency: 'EUR', style: 'currency' });
+
+export const money = (value: number) => euros.format(value);
+
+export const displayPrice = (value: number) => money(value / 100);
+
+export const isPriced = (article: Article): article is Article & PricedArticle =>
+  article.unitPriceCents !== null && article.vatRateBps !== null;
+
+export function tenderedCents(input: string): null | number {
+  const normalized = input.trim().replace(',', '.');
+  const match = /^(\d+)(?:\.(\d{0,2}))?$/.exec(normalized);
+  if (!match) return null;
+  const value = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
+  return Number.isSafeInteger(value) && value <= 1_000_000_000 ? value : null;
+}
+
+/** Lit un champ texte d'un formulaire ; un champ absent ou un fichier donne une chaîne vide. */
+export function formText(data: FormData, name: string): string {
+  const value = data.get(name);
+  return typeof value === 'string' ? value : '';
+}
+
+export function displayError(error: unknown): string {
+  return error instanceof Error && error.name !== 'TimeoutError'
+    ? error.message
+    : 'La caisse ne répond pas. Réessaie.';
+}
+
+function normalize(value: string): string {
+  return value
+    .normalize('NFD')
+    .replaceAll(/\p{Diacritic}/gu, '')
+    .toLowerCase();
+}
+
+function glyph(article: Article): string {
+  if (article.category === 'Fruits') return '🍎';
+  if (article.category === 'Boulangerie') return '🥖';
+  if (article.category === 'Produits frais') return '🥛';
+  if (article.category === 'Boissons') return '🍊';
+  return '▦';
+}
+
+export function Catalog({
+  choose,
+  disabled,
+  items,
+  selected,
+}: Readonly<{
+  choose: (article: Article) => void;
+  disabled: boolean;
+  items: Article[];
+  selected?: string;
+}>) {
+  const [search, setSearch] = useState('');
+  const query = normalize(search.trim());
+  const visible = items.filter((article) =>
+    normalize([article.name, article.gencod, article.brand, article.category].join(' ')).includes(
+      query,
+    ),
+  );
+  return (
+    <section aria-label="Catalogue" className="panel catalog">
+      <label className="field search">
+        <span>Rechercher un article</span>
+        <input
+          onChange={(event) => {
+            setSearch(event.target.value);
+          }}
+          placeholder="Nom ou code-barres"
+          value={search}
+        />
+      </label>
+      <h2>Catalogue</h2>
+      <ul>
+        {visible.map((article) => (
+          <li key={article.gencod}>
+            <button
+              aria-pressed={selected === article.gencod}
+              className="article-choice"
+              disabled={disabled || !isPriced(article)}
+              onClick={() => {
+                choose(article);
+              }}
+              type="button"
+            >
+              <span aria-hidden="true" className="product-glyph">
+                {glyph(article)}
+              </span>
+              <span className="article-name">{article.name}</span>
+              <strong>
+                {isPriced(article) ? displayPrice(article.unitPriceCents) : 'À configurer'}
+              </strong>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {visible.length === 0 && <p className="muted">Aucun article trouvé.</p>}
+    </section>
+  );
+}
+
+export function ArticleCard({ article }: Readonly<{ article: Article | null }>) {
+  return (
+    <section aria-label="Article sélectionné" className="panel article-card">
+      <div aria-hidden="true" className="article-visual">
+        {article ? glyph(article) : '▦'}
+      </div>
+      {article ? (
+        <div>
+          <h2>{article.name}</h2>
+          <p className="muted code">GENCOD {article.gencod}</p>
+          <strong className="unit-price">
+            {isPriced(article) ? displayPrice(article.unitPriceCents) : 'Prix et TVA à renseigner'}
+          </strong>
+        </div>
+      ) : (
+        <div>
+          <h2>Article à scanner</h2>
+          <p className="muted">Saisis un GENCOD ou choisis un article du catalogue.</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const keyLabels: Partial<Record<string, string>> = {
+  '⌫': 'Effacer le dernier chiffre',
+  C: 'Vider la saisie',
+};
+
+const keys = ['1', '2', '3', '⌫', '4', '5', '6', 'C', '7', '8', '9', 'Entrée', '.', '0', '00'];
+
+export function Keypad({
+  decimal,
+  disabled,
+  onKey,
+}: Readonly<{
+  decimal: boolean;
+  disabled: boolean;
+  onKey: (key: string) => void;
+}>) {
+  return (
+    <div aria-label="Pavé numérique" className="keypad" role="group">
+      {keys.map((key) => (
+        <button
+          aria-label={keyLabels[key]}
+          className={key === 'Entrée' ? 'key enter' : 'key'}
+          disabled={disabled || (key === '.' && !decimal)}
+          key={key}
+          onClick={() => {
+            onKey(key);
+          }}
+          type="button"
+        >
+          {key}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Basket({
+  busy,
+  change,
+  sale,
+}: Readonly<{
+  busy: boolean;
+  change: (code: string, quantity: number) => void;
+  sale: null | Sale;
+}>) {
+  return (
+    <section aria-label="Panier" className="panel basket">
+      <div className="basket-header">
+        <h2>Panier</h2>
+        <span>{sale?.totals.itemCount ?? 0} article(s)</span>
+      </div>
+      {sale?.lines.length ? (
+        <ul className="basket-items">
+          {sale.lines.map((line) => (
+            <li key={line.gencod}>
+              <div>
+                <strong>{line.name}</strong>
+                <small>{displayPrice(line.unitPriceCents)} / unité</small>
+              </div>
+              <div className="quantity">
+                <button
+                  aria-label={'Retirer un ' + line.name}
+                  disabled={busy || sale.status === 'paid'}
+                  onClick={() => {
+                    change(line.gencod, line.quantity - 1);
+                  }}
+                  type="button"
+                >
+                  −
+                </button>
+                <span>{line.quantity}</span>
+                <button
+                  aria-label={'Ajouter un ' + line.name}
+                  disabled={busy || sale.status === 'paid'}
+                  onClick={() => {
+                    change(line.gencod, line.quantity + 1);
+                  }}
+                  type="button"
+                >
+                  +
+                </button>
+              </div>
+              <strong className="line-total">{displayPrice(line.totalCents)}</strong>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">Le panier est vide.</p>
+      )}
+      <div className="basket-total">
+        <div>
+          <span>dont TVA</span>
+          <span>{displayPrice(sale?.totals.vatCents ?? 0)}</span>
+        </div>
+        <div>
+          <strong>Total TTC</strong>
+          <strong>{displayPrice(sale?.totals.totalCents ?? 0)}</strong>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function LoginForm({
+  onLogin,
+}: Readonly<{
+  onLogin: (username: string, password: string) => Promise<void>;
+}>) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    setBusy(true);
+    setError('');
+    try {
+      await onLogin(formText(data, 'username'), formText(data, 'password'));
+    } catch (error_) {
+      setError(displayError(error_));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form
+      className="panel login"
+      onSubmit={(event) => {
+        void submit(event);
+      }}
+    >
+      <h1>Connexion à la caisse</h1>
+      <label className="field">
+        Identifiant
+        <input autoComplete="username" name="username" required />
+      </label>
+      <label className="field">
+        Mot de passe
+        <input autoComplete="current-password" name="password" required type="password" />
+      </label>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <button className="primary" disabled={busy}>
+        Se connecter
+      </button>
+    </form>
+  );
+}
+
+export function BillingForm({
+  disabled,
+  submit,
+}: Readonly<{
+  disabled: boolean;
+  submit: (input: BillingDetails) => void;
+}>) {
+  return (
+    <form
+      className="inline-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        submit({ address: formText(form, 'address'), name: formText(form, 'name') });
+      }}
+    >
+      <label className="field">
+        Nom du client
+        <input maxLength={120} name="name" required />
+      </label>
+      <label className="field">
+        Adresse de facturation
+        <input maxLength={240} name="address" required />
+      </label>
+      <button disabled={disabled}>Émettre la facture</button>
+    </form>
+  );
+}
