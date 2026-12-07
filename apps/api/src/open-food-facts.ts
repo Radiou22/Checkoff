@@ -7,7 +7,7 @@ import { DomainError, gencodVariants } from '@checkoff/contracts';
 import type { Queryable } from '@checkoff/infra';
 import { Database } from '@checkoff/infra';
 
-import { catalogColumns, lockCatalogGencod } from './catalog.js';
+import { catalogColumns, lockCatalogGencod, photoOf } from './catalog.js';
 import { SharedRedis } from './redis.js';
 
 const fields = [
@@ -113,6 +113,7 @@ function articleFromReference(barcode: string, reference: Reference): Article {
     brand: reference.brand ?? 'Marque non renseignée',
     category: reference.category ?? 'Catégorie non renseignée',
     gencod: barcode,
+    imageUrl: photoOf(reference.details),
     name: reference.name,
     source: 'openfoodfacts',
     unitPriceCents: null,
@@ -180,8 +181,9 @@ export class OpenFoodFactsService {
       if (existing) return importResult(existing, reference);
 
       await tx.query(
-        "INSERT INTO catalog (gencod,name,brand,category,source) VALUES ($1,$2,$3,$4,'openfoodfacts')",
-        [barcode, draft.name, draft.brand, draft.category],
+        `INSERT INTO catalog (gencod,name,brand,category,source,image_url)
+         VALUES ($1,$2,$3,$4,'openfoodfacts',$5)`,
+        [barcode, draft.name, draft.brand, draft.category, draft.imageUrl],
       );
       await tx.query('INSERT INTO inventory (gencod,on_hand) VALUES ($1,0)', [barcode]);
       await tx.query('UPDATE catalog_revision SET revision=revision+1');

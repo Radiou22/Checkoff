@@ -61,7 +61,11 @@ it('gère la fiche magasin et conserve le logo et l’adresse du paiement sur le
     const { rows } = await db.pool.query<{ name: string }>(
       'SELECT name FROM schema_migrations ORDER BY name',
     );
-    expect(rows.map(({ name }) => name)).toEqual(['002-openfoodfacts', '003-store-settings']);
+    expect(rows.map(({ name }) => name)).toEqual([
+      '002-openfoodfacts',
+      '003-store-settings',
+      '004-product-photos',
+    ]);
   } finally {
     await db.onApplicationShutdown();
   }

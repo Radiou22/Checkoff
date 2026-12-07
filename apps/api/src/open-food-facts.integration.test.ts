@@ -116,6 +116,108 @@ describe('import Open Food Facts', () => {
     expect(unavailable).toHaveLength(1);
   });
 
+  it('récupère la photo Open Food Facts à l’aperçu et la garde à la création', async () => {
+    const barcode = '3560070123464';
+    const photo =
+      'https://images.openfoodfacts.org/images/products/356/007/012/3464/front_fr.4.200.jpg';
+    openFoodFacts(async () =>
+      Response.json({
+        code: barcode,
+        product: {
+          image_front_small_url: photo,
+          image_front_url: photo.replace('.200.', '.400.'),
+          product_name_fr: 'Muesli',
+        },
+        status: 1,
+      }),
+    );
+
+    const preview = await api.request(`/api/articles/${barcode}/preview`, { token: admin });
+    expect(await preview.json()).toMatchObject({ article: { imageUrl: photo } });
+
+    const body = {
+      brand: 'Maison',
+      category: 'Céréales',
+      gencod: barcode,
+      name: 'Muesli',
+      unitPriceCents: 299,
+      vatRateBps: 550,
+    };
+    const forged = await api.request('/api/articles', {
+      body: { ...body, imageUrl: 'https://images.openfoodfacts.org/autre.jpg' },
+      method: 'POST',
+      token: admin,
+    });
+    expect(forged.status).toBe(400);
+
+    const created = await api.request('/api/articles', {
+      body: { ...body, useOpenFoodFacts: true },
+      method: 'POST',
+      token: admin,
+    });
+    expect(await created.json()).toMatchObject({ imageUrl: photo });
+    const article = await api.request(`/api/articles/${barcode}`, { token: admin });
+    expect(await article.json()).toMatchObject({ imageUrl: photo });
+    const scanned = await api.request('/api/articles/scan', {
+      body: { gencod: barcode },
+      method: 'POST',
+      token: admin,
+    });
+    expect(await scanned.json()).toMatchObject({ imageUrl: photo });
+  });
+
+  it('ignore une photo qui ne vient pas d’Open Food Facts et n’en met pas en saisie manuelle', async () => {
+    const barcode = '3560070123471';
+    openFoodFacts(async () =>
+      Response.json({
+        code: barcode,
+        product: {
+          // URL volontairement en HTTP : l'API doit la refuser.
+          // eslint-disable-next-line sonarjs/no-clear-text-protocols
+          image_front_small_url: 'http://images.openfoodfacts.org/images/products/x.200.jpg',
+          image_front_url: 'https://tracker.example/pixel.jpg',
+          product_name_fr: 'Granola',
+        },
+        status: 1,
+      }),
+    );
+
+    const imported = await importProduct(barcode);
+    expect(((await imported.json()) as ImportedArticle).article.imageUrl).toBeNull();
+
+    const manual = await api.request('/api/articles', {
+      body: {
+        brand: 'Maison',
+        category: 'Épicerie',
+        gencod: '3560070123488',
+        name: 'Sucre',
+        unitPriceCents: 120,
+        vatRateBps: 550,
+      },
+      method: 'POST',
+      token: admin,
+    });
+    expect(await manual.json()).toMatchObject({ imageUrl: null, source: null });
+  });
+
+  it('importe directement la photo avec la fiche', async () => {
+    const barcode = '3560070123495';
+    const photo =
+      'https://images.openfoodfacts.org/images/products/356/007/012/3495/front_fr.3.400.jpg';
+    openFoodFacts(async () =>
+      Response.json({
+        code: barcode,
+        product: { image_front_url: photo, product_name_fr: 'Biscottes' },
+        status: 1,
+      }),
+    );
+
+    const imported = (await (await importProduct(barcode)).json()) as ImportedArticle;
+    expect(imported.article.imageUrl).toBe(photo);
+    const article = await api.request(`/api/articles/${barcode}`, { token: admin });
+    expect(await article.json()).toMatchObject({ imageUrl: photo });
+  });
+
   it('refuse une provenance Open Food Facts sans référence vérifiable', async () => {
     const article = {
       brand: 'Maison',
