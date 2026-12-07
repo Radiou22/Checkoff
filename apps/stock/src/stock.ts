@@ -1,0 +1,174 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Injectable,
+  Module,
+  Param,
+  Post,
+  Put,
+  Query,
+} from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { createZodDto } from 'nestjs-zod';
+import { z } from 'zod';
+
+import type { Stock } from '@checkoff/contracts';
+import {
+  DomainError,
+  gencod,
+  queryCursor,
+  stockLines,
+  stockUpdate,
+  uuid,
+} from '@checkoff/contracts';
+import type { Queryable } from '@checkoff/infra';
+import { Database } from '@checkoff/infra';
+import { healthController, InternalGuard, Migrations } from '@checkoff/service';
+
+type Lines = z.infer<typeof stockLines>['lines'];
+
+class GencodCursor extends createZodDto(queryCursor(gencod)) {}
+class GencodParam extends createZodDto(z.object({ gencod })) {}
+class SaleParam extends createZodDto(z.object({ saleId: uuid })) {}
+class StockLinesDto extends createZodDto(stockLines) {}
+class StockUpdateDto extends createZodDto(stockUpdate) {}
+
+const stockColumns = 'gencod, on_hand AS "onHand", 0 AS reserved, on_hand AS available';
+
+function insufficient(code: string): DomainError {
+  return new DomainError(409, 'insufficient_stock', `Stock insuffisant pour l’article ${code}.`);
+}
+
+/** Lit les quantités des lignes demandées et refuse s'il en manque une, sans rien modifier. */
+async function shortage(db: Queryable, lines: Lines, lock: boolean): Promise<void> {
+  const { rows } = await db.query<{ gencod: string; onHand: number }>(
+    `SELECT gencod, on_hand AS "onHand" FROM inventory WHERE gencod=ANY($1::text[])
+     ORDER BY gencod ${lock ? 'FOR UPDATE' : ''}`,
+    [lines.map((line) => line.gencod)],
+  );
+  const stock = new Map(rows.map((row) => [row.gencod, row.onHand]));
+  const missing = lines.find((line) => (stock.get(line.gencod) ?? 0) < line.quantity);
+  if (missing) throw insufficient(missing.gencod);
+}
+
+/**
+ * Quantités en stock. Seul ce service lit et écrit inventory et stock_movements : la caisse lui
+ * demande de vérifier puis de sortir les articles d'une vente, les articles d'initialiser un stock.
+ */
+@Injectable()
+export class StockService {
+  constructor(private readonly db: Database) {}
+
+  async available(lines: Lines): Promise<void> {
+    await shortage(this.db.pool, lines, false);
+  }
+
+  /** Sortie des articles d'une vente payée, une seule fois par vente même si l'appel est rejoué. */
+  async exit(saleId: string, lines: Lines): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const { rowCount } = await tx.query(
+        'INSERT INTO stock_movements (sale_id) VALUES ($1) ON CONFLICT DO NOTHING',
+        [saleId],
+      );
+      if (!rowCount) return;
+      // Verrous pris dans l'ordre des GENCOD : deux ventes concurrentes ne s'interbloquent pas.
+      await shortage(tx, lines, true);
+      await tx.query(
+        `UPDATE inventory i SET on_hand = i.on_hand - line.quantity
+         FROM unnest($1::text[], $2::integer[]) AS line(gencod,quantity) WHERE i.gencod = line.gencod`,
+        [lines.map((line) => line.gencod), lines.map((line) => line.quantity)],
+      );
+    });
+  }
+
+  async find(code: string): Promise<Stock> {
+    const {
+      rows: [result],
+    } = await this.db.pool.query<Stock>(`SELECT ${stockColumns} FROM inventory WHERE gencod=$1`, [
+      code,
+    ]);
+    if (!result) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
+    return result;
+  }
+
+  /** Stock initial à zéro d'un nouvel article ; rejouer l'appel ne change rien. */
+  async init(code: string): Promise<Stock> {
+    await this.db.pool.query(
+      'INSERT INTO inventory (gencod, on_hand) VALUES ($1,0) ON CONFLICT DO NOTHING',
+      [code],
+    );
+    return this.find(code);
+  }
+
+  async list(after = '') {
+    const { rows } = await this.db.pool.query<Stock>(
+      `SELECT ${stockColumns} FROM inventory WHERE gencod>$1 ORDER BY gencod LIMIT 101`,
+      [after],
+    );
+    return { items: rows.slice(0, 100), nextAfter: rows[100] ? (rows[99]?.gencod ?? null) : null };
+  }
+
+  /** Correction manuelle : refusée si une vente a changé la quantité affichée entre-temps. */
+  async set(code: string, onHand: number, expectedOnHand: number): Promise<Stock> {
+    const {
+      rows: [stock],
+    } = await this.db.pool.query<Stock>(
+      `UPDATE inventory SET on_hand=$2 WHERE gencod=$1 AND on_hand=$3 RETURNING ${stockColumns}`,
+      [code, onHand, expectedOnHand],
+    );
+    if (stock) return stock;
+
+    const current = await this.find(code);
+    throw new DomainError(
+      409,
+      'stock_changed',
+      `Le stock a changé pendant la saisie : il est maintenant de ${current.onHand}. Vérifie la quantité puis enregistre à nouveau.`,
+    );
+  }
+}
+
+@Controller('internal')
+class StockController {
+  constructor(private readonly stock: StockService) {}
+
+  @HttpCode(204)
+  @Post('availability')
+  available(@Body() { lines }: StockLinesDto) {
+    return this.stock.available(lines);
+  }
+
+  @HttpCode(204)
+  @Put('exits/:saleId')
+  exit(@Param() { saleId }: SaleParam, @Body() { lines }: StockLinesDto) {
+    return this.stock.exit(saleId, lines);
+  }
+
+  @Get('stock/:gencod')
+  find(@Param() { gencod: code }: GencodParam) {
+    return this.stock.find(code);
+  }
+
+  @HttpCode(200)
+  @Post('stock/:gencod')
+  init(@Param() { gencod: code }: GencodParam) {
+    return this.stock.init(code);
+  }
+
+  @Get('stock')
+  list(@Query() { after }: GencodCursor) {
+    return this.stock.list(after);
+  }
+
+  @Put('stock/:gencod')
+  set(@Param() { gencod: code }: GencodParam, @Body() input: StockUpdateDto) {
+    return this.stock.set(code, input.onHand, input.expectedOnHand);
+  }
+}
+
+@Module({
+  controllers: [healthController('stock'), StockController],
+  providers: [Database, Migrations, StockService, { provide: APP_GUARD, useClass: InternalGuard }],
+})
+export class StockModule {}
