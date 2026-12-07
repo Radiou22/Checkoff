@@ -98,6 +98,17 @@ describe('microservice receipt', () => {
     expect(pdf.match(/\/MediaBox \[0 0 226\.\d+ /gu)).toHaveLength(pages.length);
   });
 
+  it('intègre le logo de la fiche magasin dans un ticket payé par carte', async () => {
+    const paid = ticket(1, 'card');
+    paid.seller.logo =
+      'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVR4nGNQwgEYhpYEAPdPGYFVR+BaAAAAAElFTkSuQmCC';
+
+    const response = await render(paid);
+    expect(response.status).toBe(200);
+    const pdf = Buffer.from(await response.arrayBuffer()).toString('latin1');
+    expect(pdf).toMatch(/\/Subtype \/Image/u);
+  });
+
   it('pagine une longue facture payée par carte', async () => {
     const long = ticket(60, 'card');
     const invoice: Receipt = {
