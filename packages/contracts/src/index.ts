@@ -51,9 +51,18 @@ export const article = pricedArticle.extend({
   vatRateBps: articleFields.shape.vatRateBps.nullable(),
 });
 
+export const articleCreate = pricedArticle.extend({
+  source: z.literal('openfoodfacts').optional(),
+});
+
 export const articlePatch = articleFields.partial();
 
 export const importArticle = z.strictObject({ gencod });
+
+export const articlePreview = z.object({
+  article,
+  quantity: z.string().nullable(),
+});
 
 export const foodFacts = z.object({
   details: z.record(z.string(), z.unknown()).nullable(),
@@ -73,6 +82,8 @@ export const configureArticle = articleFields
   .extend({ expectedOnHand: onHand, onHand });
 
 export const stockInput = z.strictObject({ onHand });
+
+export const stockUpdate = stockInput.extend({ expectedOnHand: onHand.optional() });
 
 export const stock = stockInput.extend({
   available: z.int().min(0),
@@ -138,7 +149,29 @@ export const saleSummary = z.object({
 
 export const sale = saleSummary.extend({ lines: z.array(line) });
 
-export const seller = z.object({ address: z.string(), name, taxId: z.string() });
+export const storeLogoMaxBytes = 256 * 1024;
+
+const storeLogo = z
+  .base64()
+  .min(1)
+  .max(4 * Math.ceil(storeLogoMaxBytes / 3));
+
+export const seller = z.object({
+  address: z.string(),
+  logo: storeLogo.optional(),
+  name,
+  taxId: z.string(),
+});
+
+const storeIdentity = z.strictObject({
+  address: z.string().trim().max(320),
+  name,
+  taxId: z.string().trim().max(80),
+});
+
+export const storeProfile = storeIdentity.extend({ logo: storeLogo.nullable() });
+
+export const storeUpdate = storeIdentity.extend({ logo: storeLogo.nullable().optional() });
 
 export const receipt = z.object({ invoice: invoice.nullable(), sale, seller, type: documentType });
 
@@ -165,6 +198,10 @@ export type Article = z.infer<typeof article>;
 
 export type ArticleConfiguration = z.infer<typeof configureArticle>;
 
+export type ArticleCreate = z.infer<typeof articleCreate>;
+
+export type ArticlePreview = z.infer<typeof articlePreview>;
+
 export type BillingDetails = z.infer<typeof billingDetails>;
 
 export type Delivery = z.infer<typeof delivery>;
@@ -184,6 +221,12 @@ export type Receipt = z.infer<typeof receipt>;
 export type Sale = z.infer<typeof sale>;
 
 export type SaleSummary = z.infer<typeof saleSummary>;
+
+export type Stock = z.infer<typeof stock>;
+
+export type StoreProfile = z.infer<typeof storeProfile>;
+
+export type StoreUpdate = z.infer<typeof storeUpdate>;
 
 export type User = z.infer<typeof user>;
 

@@ -83,11 +83,19 @@ describe('microservice receipt', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('application/pdf');
     expect(response.headers.get('content-disposition')).toContain(`ticket-${saleId}.pdf`);
-    expect(
-      Buffer.from(await response.arrayBuffer())
-        .subarray(0, 5)
-        .toString(),
-    ).toBe('%PDF-');
+    const pdf = Buffer.from(await response.arrayBuffer()).toString('latin1');
+    expect(pdf).toMatch(/^%PDF-/u);
+    expect(pdf).toMatch(/\/MediaBox \[0 0 226\.\d+ \d+\.\d+\]/u);
+    expect(pdf.match(/\/Type \/Page\b/gu)).toHaveLength(1);
+  });
+
+  it('pagine un long ticket en conservant la largeur du rouleau', async () => {
+    const response = await render(ticket(80));
+    expect(response.status).toBe(200);
+    const pdf = Buffer.from(await response.arrayBuffer()).toString('latin1');
+    const pages = pdf.match(/\/Type \/Page\b/gu) ?? [];
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pdf.match(/\/MediaBox \[0 0 226\.\d+ /gu)).toHaveLength(pages.length);
   });
 
   it('pagine une longue facture payée par carte', async () => {

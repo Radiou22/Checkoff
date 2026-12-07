@@ -3,7 +3,9 @@ import { z } from 'zod';
 
 import {
   article,
+  articleCreate,
   articlePatch,
+  articlePreview,
   billingDetails,
   code,
   configureArticle,
@@ -21,14 +23,15 @@ import {
   loyaltyUpdate,
   page,
   paymentInput,
-  pricedArticle,
   quantityInput,
   queryCursor,
   sale,
   saleSummary,
   session,
   stock,
-  stockInput,
+  stockUpdate,
+  storeProfile,
+  storeUpdate,
   user,
   userInput,
   username,
@@ -54,9 +57,11 @@ export class IdParam extends createZodDto(z.object({ id: uuid })) {}
 
 export class ArticleDto extends createZodDto(article) {}
 
-export class ArticleCreateDto extends createZodDto(pricedArticle) {}
+export class ArticleCreateDto extends createZodDto(articleCreate) {}
 
 export class ArticleImportDto extends createZodDto(importArticle) {}
+
+export class ArticlePreviewDto extends createZodDto(articlePreview) {}
 
 export class ImportedArticleDto extends createZodDto(importedArticle) {}
 
@@ -70,7 +75,11 @@ export class StockDto extends createZodDto(stock) {}
 
 export class StocksDto extends createZodDto(page(stock)) {}
 
-export class StockInputDto extends createZodDto(stockInput) {}
+export class StockInputDto extends createZodDto(stockUpdate) {}
+
+export class StoreProfileDto extends createZodDto(storeProfile) {}
+
+export class StoreUpdateDto extends createZodDto(storeUpdate) {}
 
 export class GencodCursor extends createZodDto(queryCursor(gencod)) {}
 

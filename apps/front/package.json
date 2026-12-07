@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@checkoff/contracts": "workspace:*",
+    "@zxing/library": "^0.23.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "zod": "^4.3.0"

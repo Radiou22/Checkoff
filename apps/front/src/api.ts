@@ -1,17 +1,18 @@
 import type { z } from 'zod';
 
 import type {
-  Article,
-  ArticleConfiguration,
+  ArticleCreate,
   BillingDetails,
   DocumentType,
   PaymentInput,
+  PricedArticle,
+  StoreUpdate,
 } from '@checkoff/contracts';
 import {
   article,
+  articlePreview,
   delivery,
   errorEnvelope,
-  importedArticle,
   invoice,
   loyaltyResult,
   page,
@@ -19,6 +20,7 @@ import {
   saleSummary,
   session,
   stock,
+  storeProfile,
 } from '@checkoff/contracts';
 
 export class ApiError extends Error {
@@ -60,7 +62,24 @@ function http(token?: string) {
     const result = await response(path, method, body);
     return schema.parse(await result.json());
   }
-  return { json, response };
+
+  async function all<S extends z.ZodType>(schema: S, path: string): Promise<z.output<S>[]> {
+    const items: z.output<S>[] = [];
+    let cursor: null | string = null;
+
+    do {
+      const current: { items: z.output<S>[]; nextAfter: null | string } = await json(
+        page(schema),
+        path + (cursor ? '?after=' + encodeURIComponent(cursor) : ''),
+      );
+      items.push(...current.items);
+      cursor = current.nextAfter;
+    } while (cursor);
+
+    return items;
+  }
+
+  return { all, json, response };
 }
 
 export function login(username: string, password: string) {
@@ -71,30 +90,15 @@ const checkout = (id: string) => '/checkouts/' + encodeURIComponent(id);
 const document = (id: string, type: DocumentType) => checkout(id) + '/documents/' + type;
 
 export function checkoutApi(token: string) {
-  const { json, response } = http(token);
+  const { all, json, response } = http(token);
   return {
-    articles: async () => {
-      const items = [];
-      let cursor: null | string = null;
-      do {
-        const result: { items: Article[]; nextAfter: null | string } = await json(
-          page(article),
-          '/articles' + (cursor ? '?after=' + encodeURIComponent(cursor) : ''),
-        );
-        items.push(...result.items);
-        cursor = result.nextAfter;
-      } while (cursor);
-      return items;
-    },
-    configureArticle: (gencod: string, input: ArticleConfiguration) =>
-      json(article, '/articles/' + encodeURIComponent(gencod) + '/configuration', 'PUT', input),
+    articles: () => all(article, '/articles'),
     create: () => json(sale, '/checkouts', 'POST'),
+    createArticle: (input: ArticleCreate) => json(article, '/articles', 'POST', input),
     createCard: (code: string, email: string) =>
       json(loyaltyResult, '/loyalty-cards', 'POST', { code, email }),
     find: (id: string) => json(sale, checkout(id)),
-    getArticle: (code: string) => json(article, '/articles/' + encodeURIComponent(code)),
-    importArticle: (gencod: string) =>
-      json(importedArticle, '/articles/import', 'POST', { gencod }),
+    inventory: () => all(stock, '/stock'),
     issue: (id: string, body: BillingDetails) =>
       json(invoice, checkout(id) + '/invoice', 'PUT', body),
     line: (id: string, code: string, quantity: number) =>
@@ -107,12 +111,21 @@ export function checkoutApi(token: string) {
       const file = await response(document(id, type), 'GET');
       return file.blob();
     },
+    previewArticle: (gencod: string) =>
+      json(articlePreview, `/articles/${encodeURIComponent(gencod)}/preview`),
     queue: (id: string, type: DocumentType) =>
       json(delivery, document(id, type) + '/email', 'POST'),
     recent: () => json(page(saleSummary), '/checkouts'),
     removeLine: (id: string, code: string) =>
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
+    scanArticle: (gencod: string) => json(article, '/articles/scan', 'POST', { gencod }),
+    setStock: (gencod: string, onHand: number, expectedOnHand: number) =>
+      json(stock, '/stock/' + encodeURIComponent(gencod), 'PUT', { expectedOnHand, onHand }),
     status: (id: string, type: DocumentType) => json(delivery, document(id, type) + '/email'),
     stock: (gencod: string) => json(stock, '/stock/' + encodeURIComponent(gencod)),
+    store: () => json(storeProfile, '/store'),
+    updateArticle: (gencod: string, input: Partial<Omit<PricedArticle, 'gencod'>>) =>
+      json(article, '/articles/' + encodeURIComponent(gencod), 'PATCH', input),
+    updateStore: (input: StoreUpdate) => json(storeProfile, '/store', 'PUT', input),
   };
 }

@@ -83,6 +83,21 @@ describe('catalogue', () => {
       token: admin,
     });
     expect(await updated.json()).toMatchObject({ onHand: 12 });
+
+    const stale = await api.request(`/api/stock/${apples}`, {
+      body: { expectedOnHand: 30, onHand: 15 },
+      method: 'PUT',
+      token: admin,
+    });
+    expect(stale.status).toBe(409);
+    expect(await errorCode(stale)).toBe('stock_changed');
+
+    const confirmed = await api.request(`/api/stock/${apples}`, {
+      body: { expectedOnHand: 12, onHand: 12 },
+      method: 'PUT',
+      token: admin,
+    });
+    expect(await confirmed.json()).toMatchObject({ onHand: 12 });
     const inventory = await api.request('/api/stock', { token: admin });
     const page = (await inventory.json()) as { items: { gencod: string; onHand: number }[] };
     expect(page.items.find((item) => item.gencod === apples)?.onHand).toBe(12);

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 
-import type { Article, ImportedArticle } from '@checkoff/contracts';
+import type { Article, ArticlePreview, ImportedArticle } from '@checkoff/contracts';
 import { DomainError } from '@checkoff/contracts';
 import { Database } from '@checkoff/infra';
 
@@ -109,6 +109,18 @@ function missing(): DomainError {
   );
 }
 
+function articleFromReference(barcode: string, reference: Reference): Article {
+  return {
+    brand: reference.brand ?? 'Marque non renseignée',
+    category: reference.category ?? 'Catégorie non renseignée',
+    gencod: barcode,
+    name: reference.name,
+    source: 'openfoodfacts',
+    unitPriceCents: null,
+    vatRateBps: null,
+  };
+}
+
 const rateLimit = `
   local time = redis.call('TIME')
   local ms = time[1]*1000 + math.floor(time[2]/1000)
@@ -151,6 +163,7 @@ export class OpenFoodFactsService implements OnModuleInit {
           if (cached && error instanceof DomainError) return cached;
           throw error;
         });
+    const articleDraft = articleFromReference(barcode, reference);
 
     return this.db.transaction(async (tx) => {
       if (reference !== cached) {
@@ -175,12 +188,7 @@ export class OpenFoodFactsService implements OnModuleInit {
       const result = await tx.query(
         `INSERT INTO catalog (gencod,name,brand,category,source) VALUES ($1,$2,$3,$4,'openfoodfacts')
          ON CONFLICT (gencod) DO NOTHING`,
-        [
-          barcode,
-          reference.name,
-          reference.brand ?? 'Marque non renseignée',
-          reference.category ?? 'Catégorie non renseignée',
-        ],
+        [barcode, articleDraft.name, articleDraft.brand, articleDraft.category],
       );
       if (result.rowCount) {
         await tx.query('INSERT INTO inventory (gencod,on_hand) VALUES ($1,0)', [barcode]);
@@ -222,6 +230,11 @@ export class OpenFoodFactsService implements OnModuleInit {
       await tx.query(sql);
       await tx.query('INSERT INTO schema_migrations (name) VALUES ($1)', [name]);
     });
+  }
+
+  async preview(barcode: string): Promise<ArticlePreview> {
+    const reference = await this.fetchProduct(barcode);
+    return { article: articleFromReference(barcode, reference), quantity: reference.quantity };
   }
 
   private async fetchProduct(barcode: string): Promise<Reference> {

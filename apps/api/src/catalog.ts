@@ -1,6 +1,11 @@
 import { Injectable } from '@nestjs/common';
 
-import type { Article, ArticleConfiguration, PricedArticle } from '@checkoff/contracts';
+import type {
+  Article,
+  ArticleConfiguration,
+  ArticleCreate,
+  PricedArticle,
+} from '@checkoff/contracts';
 import { article as articleSchema, DomainError } from '@checkoff/contracts';
 import type { Queryable } from '@checkoff/infra';
 import { Database, productColumns } from '@checkoff/infra';
@@ -8,6 +13,14 @@ import { Database, productColumns } from '@checkoff/infra';
 import { SharedRedis } from './redis.js';
 
 export const catalogColumns = productColumns + ', source';
+
+function stockChanged(onHand: number): DomainError {
+  return new DomainError(
+    409,
+    'stock_changed',
+    `Le stock a changé pendant la saisie : il est maintenant de ${onHand}. Vérifie la quantité puis enregistre à nouveau.`,
+  );
+}
 
 export async function articleFor(db: Queryable, gencod: string): Promise<Article> {
   const {
@@ -33,13 +46,7 @@ export class CatalogService {
         [gencod],
       );
       if (!stock) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
-      if (stock.onHand !== input.expectedOnHand) {
-        throw new DomainError(
-          409,
-          'stock_changed',
-          `Le stock a changé pendant la saisie : il est maintenant de ${stock.onHand}. Vérifie la quantité puis enregistre à nouveau.`,
-        );
-      }
+      if (stock.onHand !== input.expectedOnHand) throw stockChanged(stock.onHand);
       const {
         rows: [article],
       } = await tx.query<Article>(
@@ -53,11 +60,11 @@ export class CatalogService {
     });
   }
 
-  async create(product: PricedArticle): Promise<Article> {
+  async create(product: ArticleCreate): Promise<Article> {
     return this.db.transaction(async (tx) => {
       const { rowCount } = await tx.query(
-        `INSERT INTO catalog (gencod,name,brand,category,unit_price_cents,vat_rate_bps)
-        VALUES ($1,$2,$3,$4,$5,$6)
+        `INSERT INTO catalog (gencod,name,brand,category,unit_price_cents,vat_rate_bps,source)
+        VALUES ($1,$2,$3,$4,$5,$6,$7)
         ON CONFLICT (gencod) DO NOTHING`,
         [
           product.gencod,
@@ -66,6 +73,7 @@ export class CatalogService {
           product.category,
           product.unitPriceCents,
           product.vatRateBps,
+          product.source ?? null,
         ],
       );
       if (!rowCount) throw new DomainError(409, 'article_exists', 'Ce GENCOD est déjà utilisé.');
@@ -103,6 +111,26 @@ export class CatalogService {
     return product;
   }
 
+  async findScanned(gencod: string): Promise<Article> {
+    // Un UPC-A peut être lu avec le zéro initial de sa représentation EAN-13.
+    const upc = /^0(\d{12})$/u.exec(gencod)?.[1];
+    const alternate = upc ?? (gencod.length === 12 ? '0' + gencod : gencod);
+
+    const {
+      rows: [article],
+    } = await this.db.pool.query<Article>(
+      `SELECT ${catalogColumns} FROM catalog WHERE gencod IN ($1,$2)
+       ORDER BY (gencod=$1) DESC LIMIT 1`,
+      [gencod, alternate],
+    );
+
+    if (!article) {
+      throw new DomainError(404, 'article_not_found', 'Ce GENCOD est absent de la base articles.');
+    }
+
+    return article;
+  }
+
   async inventory(after = '') {
     const { rows } = await this.db.pool.query<StockResult>(
       `SELECT ${stockColumns} FROM inventory WHERE gencod>$1 ORDER BY gencod LIMIT 101`,
@@ -119,15 +147,18 @@ export class CatalogService {
     return pageOf(rows);
   }
 
-  async setStock(gencod: string, onHand: number) {
+  async setStock(gencod: string, onHand: number, expectedOnHand?: number) {
     const {
       rows: [stock],
     } = await this.db.pool.query<StockResult>(
-      `UPDATE inventory SET on_hand=$2 WHERE gencod=$1 RETURNING ${stockColumns}`,
-      [gencod, onHand],
+      `UPDATE inventory SET on_hand=$2 WHERE gencod=$1 AND ($3::integer IS NULL OR on_hand=$3)
+       RETURNING ${stockColumns}`,
+      [gencod, onHand, expectedOnHand ?? null],
     );
-    if (!stock) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
-    return stock;
+    if (stock) return stock;
+
+    const current = await this.stock(gencod);
+    throw stockChanged(current.onHand);
   }
 
   async stock(gencod: string) {

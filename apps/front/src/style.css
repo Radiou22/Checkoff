@@ -16,7 +16,8 @@ body {
   margin: 0;
 }
 button,
-input {
+input,
+textarea {
   font: inherit;
 }
 button {
@@ -41,7 +42,8 @@ button:disabled {
   outline: 3px solid #a64231;
   outline-offset: 3px;
 }
-input {
+input,
+textarea {
   padding: 0.75rem 0.85rem;
   border: 1px solid #a6a3a8;
   border-radius: 0.55rem;
@@ -68,6 +70,8 @@ ul {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
   padding: 0.75rem clamp(1rem, 3vw, 3rem);
   border-bottom: 1px solid var(--border);
   background: #fffdfa;
@@ -83,12 +87,39 @@ ul {
   font-size: 0.94rem;
   color: var(--muted);
 }
+.app-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+.app-nav a {
+  padding: 0.65rem 0.9rem;
+  border-radius: 0.55rem;
+  color: var(--muted);
+  font-size: 0.94rem;
+  font-weight: 650;
+  text-decoration: none;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+.app-nav a:hover {
+  background-color: #efedeb;
+  color: var(--ink);
+}
+.app-nav a[aria-current='page'] {
+  background-color: #edeae7;
+  color: var(--accent);
+}
 .register {
   max-width: 110rem;
   margin: 0 auto;
   padding: clamp(0.8rem, 2vw, 1.8rem);
   display: grid;
   gap: 0.85rem;
+}
+.register[hidden] {
+  display: none;
 }
 .workspace {
   display: grid;
@@ -185,6 +216,95 @@ button[aria-pressed='true'] {
 .scan-form input {
   font-variant-numeric: tabular-nums;
   min-height: 3rem;
+}
+.camera-scanner {
+  display: grid;
+  justify-items: start;
+  gap: 0.55rem;
+}
+.camera-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  border: 0;
+  color: var(--accent);
+  font-size: 0.94rem;
+  transition: background-color 150ms ease;
+}
+.camera-switch-track {
+  display: flex;
+  align-items: center;
+  width: 2rem;
+  height: 1.15rem;
+  padding: 0 0.17rem;
+  border-radius: 1rem;
+  background: var(--muted);
+  transition: background-color 150ms ease;
+}
+.camera-switch-track::before {
+  content: '';
+  width: 0.8rem;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: white;
+}
+.camera-switch[aria-checked='true'] .camera-switch-track {
+  justify-content: flex-end;
+  background: var(--accent);
+}
+.camera-switch[aria-busy='true'] {
+  background-color: #edeae7;
+  background-image: repeating-linear-gradient(45deg, transparent 0 7px, #fff8 7px 14px);
+  background-size: 20px 20px;
+  animation: camera-opening 650ms linear infinite;
+}
+@keyframes camera-opening {
+  to {
+    background-position-x: 20px;
+  }
+}
+.camera-preview {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 0.65rem;
+  background: #222;
+}
+.camera-preview video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.camera-guide {
+  position: absolute;
+  inset: 20% 10%;
+  border: 2px solid white;
+  border-radius: 0.5rem;
+  box-shadow:
+    0 0 0 1px #222,
+    0 0 0 20rem #0005;
+  pointer-events: none;
+}
+.camera-preview[data-square='true'] {
+  aspect-ratio: 1;
+  max-width: 20rem;
+}
+.camera-preview[data-square='true'] .camera-guide {
+  inset: 10%;
+}
+.camera-error {
+  color: #931328;
+  font-size: 0.94rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .camera-switch,
+  .camera-switch-track,
+  .camera-switch[aria-busy='true'] {
+    animation: none;
+    transition: none;
+  }
 }
 .keypad {
   display: grid;
@@ -337,16 +457,208 @@ button[aria-pressed='true'] {
   }
 }
 
-.product-reference {
+.management {
   display: grid;
-  gap: 0.3rem;
+  gap: 1rem;
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: clamp(1.25rem, 3vw, 2rem);
+  font-size: 0.94rem;
 }
-
-.product-reference h3 {
-  margin: 0;
+.management-heading,
+.management-editor-title,
+.management-modes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
 }
-
-.product-reference a {
+.management-heading,
+.management-editor-title {
+  justify-content: space-between;
+}
+.management-heading h1 {
+  font-size: 1.75rem;
+  letter-spacing: -0.035em;
+}
+.management-layout {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+.management-layout:has(.management-editor) {
+  grid-template-columns: minmax(0, 1.35fr) minmax(17rem, 1fr);
+}
+.management-list,
+.management-editor,
+.management-form {
+  display: grid;
+  gap: 0.8rem;
+}
+.management-list > ul {
+  max-height: 28rem;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding: 0 0.25rem 0.25rem;
+}
+.management-columns,
+.management-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.7rem 0.85rem;
+}
+.management-columns {
+  border-bottom: 1px solid #e8e5e2;
+  color: var(--muted);
+  font-weight: 650;
+}
+.management button {
+  border: 0;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+.management button:not(.primary):hover:not(:disabled),
+.management button[aria-pressed='true'] {
+  background-color: #efedeb;
   color: var(--accent);
+}
+.management-row {
+  width: 100%;
+  text-align: left;
+}
+.management-row > span:first-child {
+  display: grid;
+  gap: 0.2rem;
+  overflow-wrap: anywhere;
+}
+.management-row small {
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+.management-measure {
+  font-variant-numeric: tabular-nums;
+}
+.management-editor h2 {
+  overflow-wrap: anywhere;
+}
+.management-editor .quiet,
+.management-modes button,
+.article-source {
+  color: var(--accent);
+}
+.article-source,
+.management-form > button {
   justify-self: start;
+}
+.management-field-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+.management button[aria-busy='true'] {
+  background-image: repeating-linear-gradient(45deg, transparent 0 7px, #fff5 7px 14px);
+  background-size: 20px 20px;
+  animation: camera-opening 650ms linear infinite;
+}
+.management-error {
+  color: #931328;
+}
+.management-notice {
+  color: #24532e;
+}
+@media (max-width: 49rem) {
+  .management-layout:has(.management-editor) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .management-editor {
+    grid-row: 1;
+  }
+  .management-list > ul {
+    max-height: 20rem;
+  }
+}
+@media (max-width: 38rem) {
+  .app-nav {
+    justify-content: space-between;
+    order: 1;
+    width: 100%;
+  }
+  .app-nav a {
+    padding-inline: 0.55rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-nav a,
+  .management button,
+  .management button[aria-busy='true'] {
+    animation: none;
+    transition: none;
+  }
+}
+
+.store-layout {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 1rem;
+}
+.store-layout textarea {
+  resize: vertical;
+}
+.store-retry {
+  justify-self: start;
+}
+.store-logo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.store-logo-fields,
+.store-ticket-preview {
+  display: grid;
+  gap: 0.6rem;
+}
+.store-ticket-preview {
+  background-color: #efedeb;
+}
+.store-ticket-paper {
+  display: grid;
+  justify-items: center;
+  gap: 0.45rem;
+  justify-self: center;
+  width: min(100%, 16rem);
+  padding: 1rem 0.85rem;
+  border: 1px solid #e8e5e2;
+  overflow-wrap: anywhere;
+  background: white;
+  text-align: center;
+}
+.store-ticket-paper img {
+  max-width: 75%;
+  max-height: 3.8rem;
+  object-fit: contain;
+  filter: grayscale(1);
+}
+.store-ticket-paper strong {
+  font-size: 1.1rem;
+}
+.store-ticket-address {
+  white-space: pre-line;
+}
+.store-ticket-title {
+  width: 100%;
+  margin-top: 0.2rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed #737373;
+  font-weight: 650;
+}
+@media (max-width: 49rem) {
+  .store-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

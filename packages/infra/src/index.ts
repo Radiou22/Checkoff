@@ -22,8 +22,10 @@ export interface SaleRow {
   loyaltyCode: null | string;
   loyaltyId: null | string;
   paidAt: Date | null;
-  seller: null | Receipt['seller'];
+  seller: null | SellerSnapshot;
 }
+
+export type SellerSnapshot = Omit<Receipt['seller'], 'logo'> & { logoId?: null | string };
 
 export interface RenderJob {
   deliveryId: string;
@@ -211,7 +213,18 @@ export async function readReceipt(
   const invoice = type === 'invoice' ? await readInvoice(db, row.id) : null;
   if (type === 'invoice' && !invoice)
     throw new DomainError(404, 'invoice_not_found', 'Facture inconnue.');
-  return { invoice, sale: await saleDetails(db, row), seller: row.seller, type };
+
+  const { logoId, ...seller } = row.seller;
+  const sale = await saleDetails(db, row);
+  if (logoId) {
+    const {
+      rows: [logo],
+    } = await db.query<{ png: Buffer }>('SELECT png FROM store_logos WHERE id=$1', [logoId]);
+    if (logo)
+      return { invoice, sale, seller: { ...seller, logo: logo.png.toString('base64') }, type };
+  }
+
+  return { invoice, sale, seller, type };
 }
 
 export async function renderReceipt(payload: Receipt): Promise<Buffer> {

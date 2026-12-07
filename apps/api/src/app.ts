@@ -32,6 +32,7 @@ import {
 import { OpenFoodFactsService } from './open-food-facts.js';
 import { SharedRedis } from './redis.js';
 import { SalesService } from './sales.js';
+import { StoreController, StoreService } from './store.js';
 
 interface Response {
   json(body: unknown): void;
@@ -130,6 +131,7 @@ class OperationalController {
     CatalogController,
     LoyaltyController,
     SalesController,
+    StoreController,
   ],
   imports: [
     JwtModule.registerAsync({
@@ -151,6 +153,7 @@ class OperationalController {
     OpenFoodFactsService,
     AuthService,
     SalesService,
+    StoreService,
     { provide: APP_GUARD, useClass: AuthGuard },
   ],
 })
