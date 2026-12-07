@@ -21,7 +21,7 @@ Le script crée un fichier `.env` avec des secrets aléatoires. Le premier déma
 - **Swagger** à `https://localhost:8443/docs/` et spécification JSON à `/docs/openapi.json`. Se connecter via `POST /api/auth/login`, puis saisir le JWT dans **Authorize**.
 - **Mailpit** à `http://127.0.0.1:8025` pour lire les messages de démonstration et leurs pièces jointes.
 
-Le paiement carte est simulé. Configurer `SMTP_URL`, `MAIL_FROM` et `SMTP_REQUIRE_TLS=1` pour utiliser un serveur SMTP qui exige STARTTLS, ou utiliser une URL `smtps://` pour TLS implicite. Pour une caisse accessible sur le réseau du magasin, renseigner `CHECKOFF_DOMAIN` et `CHECKOFF_BIND_ADDRESS`, et distribuer la CA Caddy aux postes.
+Le paiement carte est simulé par le service payment ; les espèces sont réglées par la caisse. Le service receipt envoie les mails : configurer `SMTP_URL`, `MAIL_FROM` et `SMTP_REQUIRE_TLS=1` pour utiliser un serveur SMTP qui exige STARTTLS, ou utiliser une URL `smtps://` pour TLS implicite. Pour une caisse accessible sur le réseau du magasin, renseigner `CHECKOFF_DOMAIN` et `CHECKOFF_BIND_ADDRESS`, et distribuer la CA Caddy aux postes.
 
 Dans **Paramètres → Fiche magasin**, un administrateur peut modifier le nom, l’adresse, l’identifiant fiscal et le logo du ticket (PNG ou JPEG, 256 Kio maximum). `STORE_NAME`, `STORE_ADDRESS` et `STORE_TAX_ID` servent à initialiser cette fiche au premier démarrage. Le ticket PDF est prévu pour un rouleau de 80 mm et affiche l’heure du magasin selon `STORE_TIME_ZONE` (`Europe/Paris` par défaut). Chaque vente conserve l’identité et le logo du magasin au moment de l’encaissement, pour le téléchargement comme pour l’envoi par mail.
 
