@@ -5,10 +5,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Receipt } from '@checkoff/contracts';
 import { calculate } from '@checkoff/contracts';
-import { internalToken, testEnvironment } from '@checkoff/testing';
+import { internalToken, mailpitUrl, testEnvironment } from '@checkoff/testing';
 
 import { ticketTimestamp } from './formatting.js';
-import { configureReceipt, ReceiptModule } from './receipt.js';
+import { configureReceipt, ReceiptModule, smtpTransport } from './receipt.js';
 
 const saleId = '6e17c002-fd9d-4271-8204-a19aad5813bc';
 const paidAt = '2026-12-07T10:00:00.000Z';
@@ -41,7 +41,7 @@ function ticket(lineCount = 2, method: 'card' | 'cash' = 'cash'): Receipt {
         changeCents: method === 'cash' ? 20 : 0,
         method,
         processedAt: paidAt,
-        reference: 'PAY-0123456789AB',
+        reference: method === 'card' ? 'PAY-0123456789AB' : null,
         tenderedCents: priced.totals.totalCents + (method === 'cash' ? 20 : 0),
       },
       status: 'paid',
@@ -159,5 +159,73 @@ describe('microservice receipt', () => {
     for (const body of [unpaid, mismatch, { type: 'ticket' }]) {
       expect((await render(body)).status).toBe(400);
     }
+  });
+});
+
+function email(body: unknown, token = internalToken) {
+  return fetch(`${url}/internal/receipt/email`, {
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', 'x-checkoff-internal': token },
+    method: 'POST',
+  });
+}
+
+describe('envoi des justificatifs par mail', () => {
+  it('rend le PDF et l’envoie au client avec un Message-ID stable', async () => {
+    const response = await email({
+      messageId: '<receipt-test-1@checkoff.local>',
+      receipt: ticket(),
+      to: 'receipt@example.test',
+    });
+    expect(await response.json()).toEqual({ accepted: true });
+    const search = await fetch(
+      `${mailpitUrl}/api/v1/search?query=${encodeURIComponent('to:receipt@example.test')}`,
+    );
+    const { messages } = (await search.json()) as {
+      messages: { Attachments: number; MessageID: string; Subject: string }[];
+    };
+    expect(messages[0]).toMatchObject({
+      Attachments: 1,
+      MessageID: 'receipt-test-1@checkoff.local',
+      Subject: 'Votre ticket de caisse',
+    });
+  });
+
+  it('refuse un envoi sans jeton, invalide ou que le serveur SMTP rejette', async () => {
+    const body = {
+      messageId: '<receipt-test-2@checkoff.local>',
+      receipt: ticket(),
+      to: 'x@example.test',
+    };
+    expect((await email(body, 'mauvais-jeton')).status).toBe(401);
+    expect((await email({ ...body, to: 'pas-une-adresse' })).status).toBe(400);
+
+    process.env.SMTP_URL = 'smtp://127.0.0.1:9';
+    const unreachable = await NestFactory.create<NestExpressApplication>(ReceiptModule, {
+      bodyParser: false,
+      logger: false,
+    });
+    configureReceipt(unreachable);
+    await unreachable.listen(0, '127.0.0.1');
+    process.env.SMTP_URL = testEnvironment.SMTP_URL;
+    try {
+      const port = (unreachable.getHttpServer().address() as AddressInfo).port;
+      const rejected = await fetch(`http://127.0.0.1:${port}/internal/receipt/email`, {
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', 'x-checkoff-internal': internalToken },
+        method: 'POST',
+      });
+      expect(rejected.status).toBe(502);
+    } finally {
+      await unreachable.close();
+    }
+  });
+
+  it('refuse un serveur de messagerie qui n’utilise pas SMTP', () => {
+    process.env.SMTP_URL = 'http://mail.example.test';
+    expect(() => smtpTransport()).toThrow('SMTP_URL doit utiliser smtp ou smtps.');
+    process.env.SMTP_URL = 'smtps://utilisateur:secret@mail.example.test';
+    expect(smtpTransport().options).toMatchObject({ port: 465, secure: true });
+    process.env.SMTP_URL = testEnvironment.SMTP_URL;
   });
 });

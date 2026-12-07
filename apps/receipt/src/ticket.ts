@@ -147,7 +147,7 @@ function totals(document: PDFKit.PDFDocument, sale: Receipt['sale']): Block[] {
   } else {
     footer.push(columns(document, 'Carte (simulation)', money(sale.totals.totalCents)));
   }
-  if (payment) footer.push(columns(document, 'Référence', payment.reference));
+  if (payment?.reference) footer.push(columns(document, 'Référence', payment.reference));
 
   footer.push(text(document, 'Merci de votre visite', { align: 'center', gap: 0 }));
   blocks.push(stack(footer));

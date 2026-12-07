@@ -224,6 +224,39 @@ export async function renderReceipt(payload: Receipt): Promise<Buffer> {
   );
 }
 
+/**
+ * Envoi d'un justificatif par le service receipt, qui le rend et le transmet en SMTP. Un refus
+ * du serveur de messagerie (502) se distingue d'un service receipt injoignable (503).
+ */
+export async function sendReceiptEmail(
+  payload: Receipt,
+  to: string,
+  messageId: string,
+): Promise<void> {
+  const response = await fetch(new URL('/internal/receipt/email', required('RECEIPT_URL')), {
+    body: JSON.stringify({ messageId, receipt: payload, to }),
+    headers: {
+      'content-type': 'application/json',
+      'x-checkoff-internal': required('INTERNAL_TOKEN', 32),
+    },
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(20_000),
+  }).catch(() => null);
+  if (response?.ok) return;
+  if (response?.status === 502)
+    throw new DomainError(
+      502,
+      'mail_rejected',
+      'Le serveur de messagerie a refusé ou interrompu l’envoi.',
+    );
+  throw new DomainError(
+    503,
+    'receipt_unavailable',
+    'Le service de justificatifs est momentanément indisponible.',
+  );
+}
+
 type DeliveryRow = Omit<Delivery, 'sentAt'> & { sentAt: Date | null };
 
 export const deliveryColumns =

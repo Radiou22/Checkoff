@@ -1,22 +1,18 @@
 import type { INestApplicationContext } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { readFile } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import type { PdfStub } from '@checkoff/testing';
-import {
-  mailpitUrl,
-  resetDatabase,
-  resetRedis,
-  startPdfStub,
-  testEnvironment,
-} from '@checkoff/testing';
+import { configureReceipt, ReceiptModule } from '@checkoff/receipt';
+import { mailpitUrl, resetDatabase, resetRedis, testEnvironment } from '@checkoff/testing';
 
-import { JobsModule, smtpTransport } from './jobs.js';
+import { JobsModule } from './jobs.js';
 
 let db: pg.Pool;
-let pdf: PdfStub;
+let receipt: NestExpressApplication;
 let app: INestApplicationContext | undefined;
 
 /** Prépare une vente payée, associée à une carte, avec une demande d'envoi en attente. */
@@ -74,6 +70,20 @@ async function waitForStatus(id: string, expected: string): Promise<Record<strin
   throw new Error(`L’envoi ${id} n’a pas atteint le statut ${expected}.`);
 }
 
+async function waitForError(id: string): Promise<Record<string, unknown>> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const {
+      rows: [row],
+    } = await db.query<Record<string, unknown>>(
+      'SELECT status, last_error AS "lastError" FROM deliveries WHERE id=$1',
+      [id],
+    );
+    if (row?.lastError) return row;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`L’envoi ${id} n’a enregistré aucune erreur.`);
+}
+
 beforeAll(async () => {
   Object.assign(process.env, testEnvironment, { DISPATCH_INTERVAL_MS: '100', WORKER_MODE: 'both' });
   db = new pg.Pool({ connectionString: await resetDatabase('jobs') });
@@ -84,30 +94,39 @@ beforeAll(async () => {
     '004-product-photos',
     '005-service-boundaries',
     '006-payment-references',
+    '007-article-deletion',
+    '008-card-payments',
   ]) {
     await db.query(
       await readFile(new URL(`../../../infra/db/${migration}.sql`, import.meta.url), 'utf8'),
     );
   }
   await resetRedis(5);
-  pdf = await startPdfStub();
+  // Vrai service receipt : il rend le PDF et l'envoie à Mailpit.
+  receipt = await NestFactory.create<NestExpressApplication>(ReceiptModule, {
+    bodyParser: false,
+    logger: false,
+  });
+  configureReceipt(receipt);
+  await receipt.listen(0, '127.0.0.1');
+  const { port } = receipt.getHttpServer().address() as AddressInfo;
+  process.env.RECEIPT_URL = `http://127.0.0.1:${port}`;
   await fetch(`${mailpitUrl}/api/v1/messages`, { method: 'DELETE' });
   app = await NestFactory.createApplicationContext(JobsModule, { logger: false });
 });
 
 afterAll(async () => {
   await app?.close();
-  await pdf.close();
+  await receipt.close();
   await db.end();
 });
 
 describe('job runner', () => {
-  it('publie la demande, rend le PDF et l’envoie une seule fois par SMTP', async () => {
+  it('publie la demande et fait envoyer le PDF une seule fois par le service receipt', async () => {
     const { deliveryId } = await paidSaleWithDelivery('client@example.test');
     const sent = await waitForStatus(deliveryId, 'sent');
     expect(sent).toMatchObject({ attempts: 1, lastError: null });
     expect(sent.workerInstance).toBeTruthy();
-    expect(pdf.payloads.at(-1)).toMatchObject({ type: 'ticket' });
 
     const search = await fetch(
       `${mailpitUrl}/api/v1/search?query=${encodeURIComponent('to:client@example.test')}`,
@@ -123,6 +142,21 @@ describe('job runner', () => {
     });
   });
 
+  it('garde l’envoi en attente quand le service receipt est injoignable', async () => {
+    const url = process.env.RECEIPT_URL;
+    process.env.RECEIPT_URL = 'http://127.0.0.1:9';
+    try {
+      const { deliveryId } = await paidSaleWithDelivery('attente@example.test');
+      const pending = await waitForError(deliveryId);
+      expect(pending).toMatchObject({
+        lastError: 'Le service de justificatifs est momentanément indisponible.',
+        status: 'pending',
+      });
+    } finally {
+      process.env.RECEIPT_URL = url;
+    }
+  });
+
   it('abandonne l’envoi si la carte a été retirée entre-temps', async () => {
     const { cardId, deliveryId } = await paidSaleWithDelivery('retire@example.test');
     await db.query('UPDATE sales SET loyalty_id = NULL WHERE loyalty_id = $1', [cardId]);
@@ -133,14 +167,6 @@ describe('job runner', () => {
 });
 
 describe('configuration du job runner', () => {
-  it('refuse un serveur de messagerie qui n’utilise pas SMTP', () => {
-    process.env.SMTP_URL = 'http://mail.example.test';
-    expect(() => smtpTransport()).toThrow('SMTP_URL doit utiliser smtp ou smtps.');
-    process.env.SMTP_URL = 'smtps://utilisateur:secret@mail.example.test';
-    expect(smtpTransport().options).toMatchObject({ port: 465, secure: true });
-    process.env.SMTP_URL = testEnvironment.SMTP_URL;
-  });
-
   it('refuse un mode de travail inconnu', async () => {
     process.env.WORKER_MODE = 'tout';
     await expect(
