@@ -2,7 +2,7 @@ import type { SubmitEvent } from 'react';
 import { useRef, useState } from 'react';
 
 import type { Article } from '@checkoff/contracts';
-import { articleCreate, articleFields, gencod } from '@checkoff/contracts';
+import { articleCreate, articleFields, gencod, gencodVariants } from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
@@ -115,7 +115,10 @@ export function ArticlesPage({
       if (!code) throw new Error('Ce code ne contient pas de GENCOD de 8 à 14 chiffres.');
 
       setLookupCode(code);
-      const existing = articles.find((item) => item.gencod === code);
+      const [, alternate] = gencodVariants(code);
+      const existing =
+        articles.find((item) => item.gencod === code) ??
+        articles.find((item) => item.gencod === alternate);
       if (existing) {
         setEditor({ article: existing });
         setNotice('Ce GENCOD existe déjà. La fiche de la base articles a été ouverte.');
@@ -163,7 +166,7 @@ export function ArticlesPage({
       const input = articleCreate.safeParse({
         ...fields.data,
         gencod: current?.gencod ?? formText(form, 'gencod').trim(),
-        source: current?.source ?? undefined,
+        useOpenFoodFacts: selected?.draft ? true : undefined,
       });
       if (!input.success) throw new Error('Saisis un GENCOD de 8 à 14 chiffres.');
 

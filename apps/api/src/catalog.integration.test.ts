@@ -74,6 +74,36 @@ describe('catalogue', () => {
     expect(await errorCode(missing)).toBe('article_not_found');
   });
 
+  it('sérialise deux créations concurrentes avec les formes UPC-A et EAN-13 du même article', async () => {
+    const product = {
+      brand: 'Maison',
+      category: 'Épicerie',
+      name: 'Biscuits',
+      unitPriceCents: 240,
+      vatRateBps: 550,
+    };
+    const codes = ['012345678905', '0012345678905'];
+    const results = await Promise.all(
+      codes.map((gencod) =>
+        api.request('/api/articles', {
+          body: { ...product, gencod },
+          method: 'POST',
+          token: admin,
+        }),
+      ),
+    );
+
+    expect(results.map(({ status }) => status).toSorted((left, right) => left - right)).toEqual([
+      201, 409,
+    ]);
+    const stock = await Promise.all(
+      codes.map((gencod) => api.request(`/api/stock/${gencod}`, { token: admin })),
+    );
+    expect(stock.map(({ status }) => status).toSorted((left, right) => left - right)).toEqual([
+      200, 404,
+    ]);
+  });
+
   it('expose et corrige le stock', async () => {
     const stock = await api.request(`/api/stock/${apples}`, { token: admin });
     expect(await stock.json()).toEqual({ available: 30, gencod: apples, onHand: 30, reserved: 0 });

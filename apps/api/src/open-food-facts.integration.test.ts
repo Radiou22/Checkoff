@@ -2,6 +2,7 @@ import { Redis } from 'ioredis';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ImportedArticle } from '@checkoff/contracts';
+import { Database } from '@checkoff/infra';
 
 import type { TestApi } from './testing.js';
 import { errorCode, startApi } from './testing.js';
@@ -75,14 +76,18 @@ describe('import Open Food Facts', () => {
     expect((await api.request(`/api/articles/${barcode}`, { token: admin })).status).toBe(404);
     expect((await api.request(`/api/stock/${barcode}`, { token: admin })).status).toBe(404);
 
+    const cached = await api.request(`/api/articles/${barcode}/preview`, { token: admin });
+    expect(await cached.json()).toMatchObject({ article: { name: 'Flocons' } });
+    expect(remote).toHaveLength(1);
+
     const created = await api.request('/api/articles', {
       body: {
         brand: 'Maison',
         category: 'Céréales',
         gencod: barcode,
         name: 'Flocons',
-        source: 'openfoodfacts',
         unitPriceCents: 340,
+        useOpenFoodFacts: true,
         vatRateBps: 550,
       },
       method: 'POST',
@@ -93,6 +98,49 @@ describe('import Open Food Facts', () => {
     expect(await article.json()).toMatchObject({ source: 'openfoodfacts', unitPriceCents: 340 });
     const stock = await api.request(`/api/stock/${barcode}`, { token: admin });
     expect(await stock.json()).toMatchObject({ onHand: 0 });
+
+    const db = new Database();
+    try {
+      await db.pool.query(
+        "UPDATE open_food_facts SET fetched_at=now() - interval '2 days' WHERE gencod=$1",
+        [barcode],
+      );
+    } finally {
+      await db.onApplicationShutdown();
+    }
+
+    vi.restoreAllMocks();
+    const unavailable = openFoodFacts(async () => new Response(null, { status: 503 }));
+    const fallback = await api.request(`/api/articles/${barcode}/preview`, { token: admin });
+    expect(await fallback.json()).toMatchObject({ article: { name: 'Flocons' } });
+    expect(unavailable).toHaveLength(1);
+  });
+
+  it('refuse une provenance Open Food Facts sans référence vérifiable', async () => {
+    const article = {
+      brand: 'Maison',
+      category: 'Céréales',
+      gencod: '0123456789',
+      name: 'Flocons',
+      unitPriceCents: 340,
+      vatRateBps: 550,
+    };
+    const options = { method: 'POST', token: admin };
+    const claimed = await api.request('/api/articles', {
+      ...options,
+      body: { ...article, source: 'openfoodfacts' },
+    });
+    expect(await errorCode(claimed)).toBe('invalid_input');
+
+    const missing = await api.request('/api/articles', {
+      ...options,
+      body: { ...article, useOpenFoodFacts: true },
+    });
+    expect(await errorCode(missing)).toBe('article_reference_missing');
+
+    const manual = await api.request('/api/articles', { ...options, body: article });
+    expect(manual.status).toBe(201);
+    expect(await manual.json()).toMatchObject({ source: null });
   });
 
   it('limite le scan aux articles déjà importés par un administrateur', async () => {
@@ -142,6 +190,9 @@ describe('import Open Food Facts', () => {
     expect(await stored.json()).toEqual(article);
     const stock = await api.request(`/api/stock/${barcode}`, { token });
     expect(await stock.json()).toMatchObject({ onHand: 0 });
+
+    const alternate = await importProduct(barcode.slice(1));
+    expect(await alternate.json()).toMatchObject({ article: { gencod: barcode } });
 
     expect(remote.map(({ pathname }) => pathname)).toEqual([`/api/v2/product/${barcode}.json`]);
   });

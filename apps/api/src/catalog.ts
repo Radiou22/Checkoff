@@ -6,7 +6,7 @@ import type {
   ArticleCreate,
   PricedArticle,
 } from '@checkoff/contracts';
-import { article as articleSchema, DomainError } from '@checkoff/contracts';
+import { article as articleSchema, DomainError, gencodVariants } from '@checkoff/contracts';
 import type { Queryable } from '@checkoff/infra';
 import { Database, productColumns } from '@checkoff/infra';
 
@@ -27,6 +27,23 @@ export async function articleFor(db: Queryable, gencod: string): Promise<Article
     rows: [article],
   } = await db.query<Article>(`SELECT ${catalogColumns} FROM catalog WHERE gencod=$1`, [gencod]);
   if (!article) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
+  return article;
+}
+
+export async function lockCatalogGencod(tx: Queryable, gencod: string): Promise<void> {
+  const [code, alternate] = gencodVariants(gencod);
+  const sharedCode = code.length < alternate.length ? alternate : code;
+  await tx.query('SELECT pg_advisory_xact_lock(520424, hashtext($1))', [sharedCode]);
+}
+
+async function findCatalogArticle(db: Queryable, gencod: string): Promise<Article | undefined> {
+  const {
+    rows: [article],
+  } = await db.query<Article>(
+    `SELECT ${catalogColumns} FROM catalog WHERE gencod IN ($1,$2)
+     ORDER BY (gencod=$1) DESC LIMIT 1`,
+    gencodVariants(gencod),
+  );
   return article;
 }
 
@@ -62,10 +79,33 @@ export class CatalogService {
 
   async create(product: ArticleCreate): Promise<Article> {
     return this.db.transaction(async (tx) => {
-      const { rowCount } = await tx.query(
+      await lockCatalogGencod(tx, product.gencod);
+      const existing = await findCatalogArticle(tx, product.gencod);
+      if (existing) throw new DomainError(409, 'article_exists', 'Ce GENCOD est déjà utilisé.');
+
+      let source: Article['source'] = null;
+      if (product.useOpenFoodFacts) {
+        const reference = await tx.query(
+          'SELECT 1 FROM open_food_facts WHERE gencod IN ($1,$2) LIMIT 1',
+          gencodVariants(product.gencod),
+        );
+        if (!reference.rowCount) {
+          throw new DomainError(
+            409,
+            'article_reference_missing',
+            'Recherche à nouveau la fiche Open Food Facts avant de l’enregistrer.',
+          );
+        }
+
+        source = 'openfoodfacts';
+      }
+
+      const {
+        rows: [article],
+      } = await tx.query<Article>(
         `INSERT INTO catalog (gencod,name,brand,category,unit_price_cents,vat_rate_bps,source)
         VALUES ($1,$2,$3,$4,$5,$6,$7)
-        ON CONFLICT (gencod) DO NOTHING`,
+        RETURNING ${catalogColumns}`,
         [
           product.gencod,
           product.name,
@@ -73,13 +113,14 @@ export class CatalogService {
           product.category,
           product.unitPriceCents,
           product.vatRateBps,
-          product.source ?? null,
+          source,
         ],
       );
-      if (!rowCount) throw new DomainError(409, 'article_exists', 'Ce GENCOD est déjà utilisé.');
+      if (!article) throw new Error('Article was not created.');
+
       await tx.query('INSERT INTO inventory (gencod, on_hand) VALUES ($1,0)', [product.gencod]);
       await tx.query('UPDATE catalog_revision SET revision=revision+1');
-      return product;
+      return article;
     });
   }
 
@@ -112,18 +153,7 @@ export class CatalogService {
   }
 
   async findScanned(gencod: string): Promise<Article> {
-    // Un UPC-A peut être lu avec le zéro initial de sa représentation EAN-13.
-    const upc = /^0(\d{12})$/u.exec(gencod)?.[1];
-    const alternate = upc ?? (gencod.length === 12 ? '0' + gencod : gencod);
-
-    const {
-      rows: [article],
-    } = await this.db.pool.query<Article>(
-      `SELECT ${catalogColumns} FROM catalog WHERE gencod IN ($1,$2)
-       ORDER BY (gencod=$1) DESC LIMIT 1`,
-      [gencod, alternate],
-    );
-
+    const article = await findCatalogArticle(this.db.pool, gencod);
     if (!article) {
       throw new DomainError(404, 'article_not_found', 'Ce GENCOD est absent de la base articles.');
     }

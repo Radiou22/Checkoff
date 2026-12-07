@@ -4,6 +4,14 @@ export const uuid = z.uuid();
 
 export const gencod = z.string().regex(/^\d{8,14}$/);
 
+export function gencodVariants(value: string): [string, string] {
+  // Un UPC-A peut être lu avec le zéro initial de sa représentation EAN-13.
+  if (value.length === 12) return [value, '0' + value];
+  if (value.length === 13 && value.startsWith('0')) return [value, value.slice(1)];
+
+  return [value, value];
+}
+
 export const code = z.string().regex(/^[\w-]{1,64}$/);
 
 export const username = z
@@ -52,7 +60,7 @@ export const article = pricedArticle.extend({
 });
 
 export const articleCreate = pricedArticle.extend({
-  source: z.literal('openfoodfacts').optional(),
+  useOpenFoodFacts: z.literal(true).optional(),
 });
 
 export const articlePatch = articleFields.partial();

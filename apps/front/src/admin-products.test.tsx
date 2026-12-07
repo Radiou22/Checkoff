@@ -69,12 +69,25 @@ it('préremplit une fiche scannée et attend l’enregistrement avant de créer 
     category: article.category,
     gencod: article.gencod,
     name: article.name,
-    source: 'openfoodfacts',
     unitPriceCents: 345,
+    useOpenFoodFacts: true,
     vatRateBps: 550,
   });
   expect(api.updateArticle).not.toHaveBeenCalled();
   expect(onSaved).toHaveBeenLastCalledWith(configured);
+});
+
+it('ouvre l’article existant pour un GENCOD équivalent sans relancer l’aperçu', async () => {
+  const api = { createArticle: vi.fn(), previewArticle: vi.fn(), updateArticle: vi.fn() };
+  render(<ArticlesPage api={api} articles={[article]} onExpired={vi.fn()} onSaved={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
+  fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod.slice(1) } });
+  fireEvent.click(screen.getByRole('button', { name: 'Rechercher le produit' }));
+
+  expect((await screen.findByRole('status')).textContent).toContain('Ce GENCOD existe déjà');
+  expect(api.previewArticle).not.toHaveBeenCalled();
+  expect(api.createArticle).not.toHaveBeenCalled();
 });
 
 it('crée une fiche à partir d’une saisie manuelle dans la base articles', async () => {

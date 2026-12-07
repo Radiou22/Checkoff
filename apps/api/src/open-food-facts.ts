@@ -3,10 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 import type { Article, ArticlePreview, ImportedArticle } from '@checkoff/contracts';
-import { DomainError } from '@checkoff/contracts';
+import { DomainError, gencodVariants } from '@checkoff/contracts';
+import type { Queryable } from '@checkoff/infra';
 import { Database } from '@checkoff/infra';
 
-import { catalogColumns } from './catalog.js';
+import { catalogColumns, lockCatalogGencod } from './catalog.js';
 import { SharedRedis } from './redis.js';
 
 const fields = [
@@ -119,6 +120,36 @@ function articleFromReference(barcode: string, reference: Reference): Article {
   };
 }
 
+async function findStockedArticle(
+  db: Queryable,
+  barcode: string,
+): Promise<StockedArticle | undefined> {
+  const {
+    rows: [product],
+  } = await db.query<StockedArticle>(
+    `SELECT ${catalogWithInventory} FROM catalog WHERE gencod IN ($1,$2)
+     ORDER BY (gencod=$1) DESC LIMIT 1`,
+    gencodVariants(barcode),
+  );
+  return product;
+}
+
+function importResult(product: StockedArticle, reference: null | Reference): ImportedArticle {
+  const { onHand, ...article } = product;
+  return {
+    article,
+    onHand,
+    reference:
+      article.source && reference
+        ? {
+            details: reference.details,
+            fetchedAt: reference.fetchedAt?.toISOString() ?? null,
+            quantity: reference.quantity,
+          }
+        : null,
+  };
+}
+
 const rateLimit = `
   local time = redis.call('TIME')
   local ms = time[1]*1000 + math.floor(time[2]/1000)
@@ -137,85 +168,30 @@ export class OpenFoodFactsService {
   ) {}
 
   async import(barcode: string): Promise<ImportedArticle> {
-    const {
-      rows: [current],
-    } = await this.db.pool.query<StockedArticle>(
-      `SELECT ${catalogWithInventory} FROM catalog WHERE gencod=$1`,
-      [barcode],
-    );
-    if (current && !current.source) {
-      const { onHand, ...article } = current;
-      return { article, onHand, reference: null };
-    }
+    const current = await findStockedArticle(this.db.pool, barcode);
+    if (current && !current.source) return importResult(current, null);
 
-    const {
-      rows: [cached],
-    } = await this.db.pool.query<Reference>(
-      `SELECT ${referenceColumns} FROM open_food_facts WHERE gencod=$1`,
-      [barcode],
-    );
-    const fresh = cached?.fetchedAt && Date.now() - cached.fetchedAt.getTime() < 86_400_000;
-    const reference = fresh
-      ? cached
-      : await this.fetchProduct(barcode).catch((error: unknown) => {
-          if (cached && error instanceof DomainError) return cached;
-          throw error;
-        });
-    const articleDraft = articleFromReference(barcode, reference);
+    const reference = await this.referenceFor(current?.gencod ?? barcode);
+    const draft = articleFromReference(barcode, reference);
 
     return this.db.transaction(async (tx) => {
-      if (reference !== cached) {
-        await tx.query(
-          `INSERT INTO open_food_facts (gencod,name,brand,category,quantity,details,fetched_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7)
-           ON CONFLICT (gencod) DO UPDATE SET name=excluded.name, brand=excluded.brand,
-             category=excluded.category, quantity=excluded.quantity, details=excluded.details,
-             fetched_at=excluded.fetched_at
-           WHERE open_food_facts.fetched_at IS NULL OR open_food_facts.fetched_at < excluded.fetched_at`,
-          [
-            barcode,
-            reference.name,
-            reference.brand,
-            reference.category,
-            reference.quantity,
-            reference.details,
-            reference.fetchedAt,
-          ],
-        );
-      }
-      const result = await tx.query(
-        `INSERT INTO catalog (gencod,name,brand,category,source) VALUES ($1,$2,$3,$4,'openfoodfacts')
-         ON CONFLICT (gencod) DO NOTHING`,
-        [barcode, articleDraft.name, articleDraft.brand, articleDraft.category],
+      await lockCatalogGencod(tx, barcode);
+      const existing = await findStockedArticle(tx, barcode);
+      if (existing) return importResult(existing, reference);
+
+      await tx.query(
+        "INSERT INTO catalog (gencod,name,brand,category,source) VALUES ($1,$2,$3,$4,'openfoodfacts')",
+        [barcode, draft.name, draft.brand, draft.category],
       );
-      if (result.rowCount) {
-        await tx.query('INSERT INTO inventory (gencod,on_hand) VALUES ($1,0)', [barcode]);
-        await tx.query('UPDATE catalog_revision SET revision=revision+1');
-      }
-      const {
-        rows: [product],
-      } = await tx.query<StockedArticle>(
-        `SELECT ${catalogWithInventory} FROM catalog WHERE gencod=$1`,
-        [barcode],
-      );
-      if (!product) throw new Error('Imported catalog article is missing.');
-      const { onHand, ...article } = product;
-      return {
-        article,
-        onHand,
-        reference: article.source
-          ? {
-              details: reference.details,
-              fetchedAt: reference.fetchedAt?.toISOString() ?? null,
-              quantity: reference.quantity,
-            }
-          : null,
-      };
+      await tx.query('INSERT INTO inventory (gencod,on_hand) VALUES ($1,0)', [barcode]);
+      await tx.query('UPDATE catalog_revision SET revision=revision+1');
+
+      return importResult({ ...draft, onHand: 0 }, reference);
     });
   }
 
   async preview(barcode: string): Promise<ArticlePreview> {
-    const reference = await this.fetchProduct(barcode);
+    const reference = await this.referenceFor(barcode);
     return { article: articleFromReference(barcode, reference), quantity: reference.quantity };
   }
 
@@ -264,5 +240,41 @@ export class OpenFoodFactsService {
       );
     }
     return decodeProduct(await response.json().catch(() => null), barcode);
+  }
+
+  private async referenceFor(barcode: string): Promise<Reference> {
+    const {
+      rows: [cached],
+    } = await this.db.pool.query<Reference>(
+      `SELECT ${referenceColumns} FROM open_food_facts WHERE gencod IN ($1,$2)
+       ORDER BY fetched_at DESC NULLS LAST, (gencod=$1) DESC LIMIT 1`,
+      gencodVariants(barcode),
+    );
+    if (cached?.fetchedAt && Date.now() - cached.fetchedAt.getTime() < 86_400_000) return cached;
+
+    const reference = await this.fetchProduct(barcode).catch((error: unknown) => {
+      if (cached && error instanceof DomainError) return cached;
+      throw error;
+    });
+    if (reference === cached) return reference;
+
+    await this.db.pool.query(
+      `INSERT INTO open_food_facts (gencod,name,brand,category,quantity,details,fetched_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (gencod) DO UPDATE SET name=excluded.name, brand=excluded.brand,
+         category=excluded.category, quantity=excluded.quantity, details=excluded.details,
+         fetched_at=excluded.fetched_at
+       WHERE open_food_facts.fetched_at IS NULL OR open_food_facts.fetched_at < excluded.fetched_at`,
+      [
+        barcode,
+        reference.name,
+        reference.brand,
+        reference.category,
+        reference.quantity,
+        reference.details,
+        reference.fetchedAt,
+      ],
+    );
+    return reference;
   }
 }
