@@ -332,12 +332,18 @@ describe('import Open Food Facts', () => {
     });
     expect(await errorCode(line)).toBe('article_pricing_required');
 
-    const configured = await api.request(`/api/articles/${nutella}/configuration`, {
-      body: { expectedOnHand: 0, onHand: 6, unitPriceCents: 349, vatRateBps: 550 },
+    const priced = await api.request(`/api/articles/${nutella}`, {
+      body: { unitPriceCents: 349, vatRateBps: 550 },
+      method: 'PATCH',
+      token: admin,
+    });
+    expect(await priced.json()).toMatchObject({ unitPriceCents: 349 });
+    const stocked = await api.request(`/api/stock/${nutella}`, {
+      body: { expectedOnHand: 0, onHand: 6 },
       method: 'PUT',
       token: admin,
     });
-    expect(await configured.json()).toMatchObject({ unitPriceCents: 349 });
+    expect(await stocked.json()).toMatchObject({ onHand: 6 });
     const sold = await api.request(`/api/checkouts/${sale.id}/lines/${nutella}`, {
       body: { quantity: 1 },
       method: 'PUT',

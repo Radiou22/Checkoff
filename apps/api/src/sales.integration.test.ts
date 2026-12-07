@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Delivery, Sale } from '@checkoff/contracts';
 import { stock } from '@checkoff/contracts';
+import { Database } from '@checkoff/infra';
 
 import type { TestApi } from './testing.js';
 import { errorCode, startApi } from './testing.js';
@@ -170,6 +171,21 @@ describe('encaissement', () => {
     expect(
       results.map((response) => response.status).toSorted((left, right) => left - right),
     ).toEqual([200, 409]);
+
+    // Compensation : le paiement accepté de la vente refusée faute de stock est annulé.
+    const db = new Database();
+    try {
+      const { rows } = await db.pool.query<{ accepted: number; voided: number }>(
+        `SELECT count(*) FILTER (WHERE voided_at IS NULL)::int AS accepted,
+                count(*) FILTER (WHERE voided_at IS NOT NULL)::int AS voided
+         FROM payment_attempts WHERE accepted AND sale_id = ANY($1::uuid[])`,
+        [[first.id, second.id]],
+      );
+      expect(rows[0]?.accepted).toBe(1);
+      expect(rows[0]?.voided).toBeLessThanOrEqual(1);
+    } finally {
+      await db.onApplicationShutdown();
+    }
   });
 });
 

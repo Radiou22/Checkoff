@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import type { BillingDetails, DocumentType, PaymentInput, Sale, User } from '@checkoff/contracts';
 import { calculate, DomainError } from '@checkoff/contracts';
-import type { Queryable, SaleRow } from '@checkoff/infra';
+import type { SaleRow } from '@checkoff/infra';
 import {
   Database,
   deliveryFor,
@@ -16,7 +16,7 @@ import {
   saleSummaries,
 } from '@checkoff/infra';
 
-import { articleFor } from './catalog.js';
+import { ArticlesClient, PaymentClient, StockClient } from './clients.js';
 import { StoreService } from './store.js';
 
 function open(sale: SaleRow): void {
@@ -24,44 +24,14 @@ function open(sale: SaleRow): void {
     throw new DomainError(409, 'checkout_locked', 'La caisse n’est plus modifiable.');
 }
 
-export function paymentDecision(input: PaymentInput, amount: number) {
-  const accepted =
-    input.method === 'cash' ? input.tenderedCents >= amount : input.tenderedCents === amount;
-  return { accepted, changeCents: accepted ? input.tenderedCents - amount : 0 };
-}
-
-async function subtractInventory(
-  tx: Queryable,
-  lines: Sale['lines'],
-  accepted: boolean,
-): Promise<void> {
-  const codes = lines.map((line) => line.gencod);
-  const { rows } = await tx.query<{ gencod: string; onHand: number }>(
-    'SELECT gencod, on_hand AS "onHand" FROM inventory WHERE gencod=ANY($1::text[]) ORDER BY gencod FOR UPDATE',
-    [codes],
-  );
-  const stock = new Map(rows.map((row) => [row.gencod, row.onHand]));
-  const missing = lines.find((line) => (stock.get(line.gencod) ?? 0) < line.quantity);
-  if (missing)
-    throw new DomainError(
-      409,
-      'insufficient_stock',
-      `Stock insuffisant pour l’article ${missing.gencod}.`,
-    );
-  if (accepted) {
-    await tx.query(
-      `UPDATE inventory i SET on_hand = i.on_hand - line.quantity
-       FROM unnest($1::text[], $2::integer[]) AS line(gencod,quantity) WHERE i.gencod = line.gencod`,
-      [codes, lines.map((line) => line.quantity)],
-    );
-  }
-}
-
 @Injectable()
 export class SalesService {
   constructor(
     private readonly db: Database,
     private readonly store: StoreService,
+    private readonly articles: ArticlesClient,
+    private readonly payments: PaymentClient,
+    private readonly stock: StockClient,
   ) {}
 
   async create(actor: User): Promise<Sale> {
@@ -102,10 +72,15 @@ export class SalesService {
     });
   }
 
+  /**
+   * Encaissement coordonné par la caisse, sur la vente verrouillée : contrôle du stock, paiement
+   * (rejouable pour une même vente), sortie de stock (rejouable aussi), puis vente marquée payée.
+   * Si le stock manque entre-temps, le paiement accepté est annulé avant de répondre. Rejouer le
+   * même corps après une coupure termine l'encaissement sans payer ni décrémenter deux fois.
+   */
   async finalize(id: string, input: PaymentInput, actor: User): Promise<Sale> {
-    const result = await this.db.transaction(async (tx) => {
-      const row = await readSale(tx, id, actor, true);
-      const sale = await saleDetails(tx, row);
+    return this.db.transaction(async (tx) => {
+      const sale = await saleDetails(tx, await readSale(tx, id, actor, true));
       if (sale.payment) {
         if (
           sale.payment.method !== input.method ||
@@ -121,43 +96,35 @@ export class SalesService {
       }
       if (sale.lines.length === 0)
         throw new DomainError(409, 'empty_checkout', 'Le panier est vide.');
-      const amount = sale.totals.totalCents;
-      const decision = paymentDecision(input, amount);
-      await subtractInventory(tx, sale.lines, decision.accepted);
+
+      const lines = sale.lines.map(({ gencod, quantity }) => ({ gencod, quantity }));
+      await this.stock.available(lines);
       const {
-        rows: [attempt],
-      } = await tx.query<{ processedAt: Date }>(
-        `INSERT INTO payment_attempts (sale_id, method, amount_cents, tendered_cents, change_cents, accepted)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING processed_at AS "processedAt"`,
-        [id, input.method, amount, input.tenderedCents, decision.changeCents, decision.accepted],
-      );
-      if (!attempt) throw new Error('Payment attempt was not registered.');
-      if (!decision.accepted) return null;
+        accepted,
+        id: attemptId,
+        ...payment
+      } = await this.payments.pay(id, sale.totals.totalCents, input);
+      if (!accepted)
+        throw new DomainError(
+          422,
+          'payment_declined',
+          'Le montant présenté ne permet pas de valider le paiement.',
+        );
+      await this.stock.exit(id, lines).catch(async (error: unknown) => {
+        // Compensation : la vente n'aboutit pas, le paiement accepté ne doit pas rester acquis.
+        await this.payments.void(attemptId);
+        throw error;
+      });
+
       const seller = await this.store.snapshot(tx);
-      await tx.query('UPDATE sales SET paid_at=$2,seller=$3 WHERE id=$1', [
+      await tx.query('UPDATE sales SET paid_at=$2, seller=$3, payment=$4 WHERE id=$1', [
         id,
-        attempt.processedAt,
+        payment.processedAt,
         seller,
+        payment,
       ]);
-      return {
-        ...sale,
-        paidAt: attempt.processedAt.toISOString(),
-        payment: {
-          ...input,
-          amountCents: amount,
-          changeCents: decision.changeCents,
-          processedAt: attempt.processedAt.toISOString(),
-        },
-        status: 'paid' as const,
-      };
+      return { ...sale, paidAt: payment.processedAt, payment, status: 'paid' as const };
     });
-    if (!result)
-      throw new DomainError(
-        422,
-        'payment_declined',
-        'Le montant présenté ne permet pas de valider le paiement.',
-      );
-    return result;
   }
 
   async find(id: string, actor: User): Promise<Sale> {
@@ -243,7 +210,7 @@ export class SalesService {
       const existing = lines.find((line) => line.gencod === gencod);
       if (!existing && lines.length >= 100)
         throw new DomainError(400, 'too_many_lines', 'Maximum de 100 lignes.');
-      const product = existing ?? (await articleFor(tx, gencod));
+      const product = existing ?? (await this.articles.find(gencod));
       if (product.unitPriceCents === null || product.vatRateBps === null) {
         throw new DomainError(
           409,

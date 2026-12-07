@@ -8,7 +8,6 @@ import {
   articlePreview,
   billingDetails,
   code,
-  configureArticle,
   delivery,
   documentType,
   errorEnvelope,
@@ -64,8 +63,6 @@ export class ArticleImportDto extends createZodDto(importArticle) {}
 export class ArticlePreviewDto extends createZodDto(articlePreview) {}
 
 export class ImportedArticleDto extends createZodDto(importedArticle) {}
-
-export class ConfigureArticleDto extends createZodDto(configureArticle) {}
 
 export class ArticlesDto extends createZodDto(page(article)) {}
 

@@ -1,5 +1,6 @@
 import type { INestApplicationContext } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -37,18 +38,16 @@ async function paidSaleWithDelivery(
   const {
     rows: [sale],
   } = await db.query<{ id: string }>(
-    `INSERT INTO sales (cashier_id, loyalty_id, paid_at, seller)
-     VALUES ($1, $2, now(), '{"address":"","name":"Checkoff","taxId":""}') RETURNING id`,
+    `INSERT INTO sales (cashier_id, loyalty_id, paid_at, seller, payment)
+     VALUES ($1, $2, now(), '{"address":"","name":"Checkoff","taxId":""}',
+       jsonb_build_object('method', 'card', 'amountCents', 240, 'tenderedCents', 240,
+         'changeCents', 0, 'processedAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
+     RETURNING id`,
     [account?.id, card?.id],
   );
   await db.query(
     `INSERT INTO sale_lines (sale_id, gencod, name, brand, category, unit_price_cents, vat_rate_bps, quantity)
      VALUES ($1, '3760123456789', 'Pommes Pink Lady', 'Verger', 'Fruits', 240, 550, 1)`,
-    [sale?.id],
-  );
-  await db.query(
-    `INSERT INTO payment_attempts (sale_id, method, amount_cents, tendered_cents, change_cents, accepted)
-     VALUES ($1, 'card', 240, 240, 0, true)`,
     [sale?.id],
   );
   const {
@@ -78,6 +77,17 @@ async function waitForStatus(id: string, expected: string): Promise<Record<strin
 beforeAll(async () => {
   Object.assign(process.env, testEnvironment, { DISPATCH_INTERVAL_MS: '100', WORKER_MODE: 'both' });
   db = new pg.Pool({ connectionString: await resetDatabase('jobs') });
+  // Schéma complet : en production, l'API et les microservices appliquent ces migrations.
+  for (const migration of [
+    '002-openfoodfacts',
+    '003-store-settings',
+    '004-product-photos',
+    '005-service-boundaries',
+  ]) {
+    await db.query(
+      await readFile(new URL(`../../../infra/db/${migration}.sql`, import.meta.url), 'utf8'),
+    );
+  }
   await resetRedis(5);
   pdf = await startPdfStub();
   await fetch(`${mailpitUrl}/api/v1/messages`, { method: 'DELETE' });

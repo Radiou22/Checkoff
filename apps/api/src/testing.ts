@@ -2,14 +2,27 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { AddressInfo } from 'node:net';
 
+import { ArticlesModule } from '@checkoff/articles';
+import { PaymentModule } from '@checkoff/payment';
+import type { TestService as Service } from '@checkoff/service/testing';
+import { startTestService } from '@checkoff/service/testing';
+import { StockModule } from '@checkoff/stock';
 import type { PdfStub } from '@checkoff/testing';
 import { resetDatabase, resetRedis, startPdfStub, testEnvironment } from '@checkoff/testing';
+import { UsersModule } from '@checkoff/users';
 
 import { ApiModule, configureApi } from './app.js';
 
+async function listen(app: NestExpressApplication): Promise<string> {
+  await app.listen(0, '127.0.0.1');
+  const { port } = app.getHttpServer().address() as AddressInfo;
+  return `http://127.0.0.1:${port}`;
+}
+
 /**
- * Démarre l'API complète (guards, validation, filtres, Swagger) sur une base et un Redis dédiés
- * au fichier de test. Les suites peuvent ainsi tourner en parallèle sans se gêner.
+ * Démarre l'API complète (guards, validation, filtres, Swagger) et ses microservices users, stock,
+ * payment et articles, sur une base et un Redis dédiés au fichier de test. Les suites peuvent
+ * ainsi tourner en parallèle sans se gêner ; seul receipt est remplacé par un bouchon.
  */
 export interface TestApi {
   close: () => Promise<void>;
@@ -30,14 +43,24 @@ export async function startApi(name: string, redisIndex: number): Promise<TestAp
   await resetDatabase(`api_${name}`);
   await resetRedis(redisIndex);
   const pdf = await startPdfStub();
+  // Ordre de démarrage : articles appelle stock, l'API appelle tous les autres.
+  const services: Service[] = [];
+  for (const [module, key] of [
+    [UsersModule, 'USERS_URL'],
+    [StockModule, 'STOCK_URL'],
+    [PaymentModule, 'PAYMENT_URL'],
+    [ArticlesModule, 'ARTICLES_URL'],
+  ] as const) {
+    const service = await startTestService(module);
+    process.env[key] = service.url;
+    services.push(service);
+  }
   const app = await NestFactory.create<NestExpressApplication>(ApiModule, {
     bodyParser: false,
     logger: false,
   });
   configureApi(app);
-  await app.listen(0, '127.0.0.1');
-  const { port } = app.getHttpServer().address() as AddressInfo;
-  const url = `http://127.0.0.1:${port}`;
+  const url = await listen(app);
 
   const request = (path: string, { body, method = 'GET', token }: RequestOptions = {}) => {
     const headers = new Headers();
@@ -53,6 +76,7 @@ export async function startApi(name: string, redisIndex: number): Promise<TestAp
   return {
     close: async () => {
       await app.close();
+      for (const service of services) await service.close();
       await pdf.close();
     },
     login: async (

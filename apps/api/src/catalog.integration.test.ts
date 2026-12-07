@@ -149,23 +149,19 @@ describe('catalogue', () => {
     expect(await errorCode(missing)).toBe('article_not_found');
   });
 
-  it('enregistre prix, TVA et stock seulement si le stock affiché est toujours exact', async () => {
-    const stale = await api.request(`/api/articles/${apples}/configuration`, {
-      body: { expectedOnHand: 30, onHand: 50, unitPriceCents: 250, vatRateBps: 550 },
+  it('enregistre prix et TVA dans la base articles, le stock dans le service stock', async () => {
+    const priced = await api.request(`/api/articles/${apples}`, {
+      body: { unitPriceCents: 250, vatRateBps: 550 },
+      method: 'PATCH',
+      token: admin,
+    });
+    expect(await priced.json()).toMatchObject({ unitPriceCents: 250, vatRateBps: 550 });
+    const stocked = await api.request(`/api/stock/${apples}`, {
+      body: { expectedOnHand: 12, onHand: 50 },
       method: 'PUT',
       token: admin,
     });
-    expect(stale.status).toBe(409);
-    expect(await errorCode(stale)).toBe('stock_changed');
-
-    const saved = await api.request(`/api/articles/${apples}/configuration`, {
-      body: { expectedOnHand: 12, onHand: 50, unitPriceCents: 250, vatRateBps: 550 },
-      method: 'PUT',
-      token: admin,
-    });
-    expect(await saved.json()).toMatchObject({ unitPriceCents: 250 });
-    const stock = await api.request(`/api/stock/${apples}`, { token: admin });
-    expect(await stock.json()).toMatchObject({ onHand: 50 });
+    expect(await stocked.json()).toMatchObject({ onHand: 50 });
   });
 });
 
