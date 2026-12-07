@@ -17,6 +17,7 @@ import {
 } from '@checkoff/infra';
 
 import { articleFor } from './catalog.js';
+import { StoreService } from './store.js';
 
 function open(sale: SaleRow): void {
   if (sale.paidAt)
@@ -58,7 +59,10 @@ async function subtractInventory(
 
 @Injectable()
 export class SalesService {
-  constructor(private readonly db: Database) {}
+  constructor(
+    private readonly db: Database,
+    private readonly store: StoreService,
+  ) {}
 
   async create(actor: User): Promise<Sale> {
     return this.db.transaction(async (tx) => {
@@ -129,11 +133,7 @@ export class SalesService {
       );
       if (!attempt) throw new Error('Payment attempt was not registered.');
       if (!decision.accepted) return null;
-      const seller = {
-        address: process.env.STORE_ADDRESS || '',
-        name: process.env.STORE_NAME || 'Checkoff',
-        taxId: process.env.STORE_TAX_ID || '',
-      };
+      const seller = await this.store.snapshot(tx);
       await tx.query('UPDATE sales SET paid_at=$2,seller=$3 WHERE id=$1', [
         id,
         attempt.processedAt,

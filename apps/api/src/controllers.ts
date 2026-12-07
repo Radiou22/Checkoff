@@ -35,6 +35,7 @@ import {
   ArticleDto,
   ArticleImportDto,
   ArticlePatchDto,
+  ArticlePreviewDto,
   ArticlesDto,
   BillingDto,
   CodeParam,
@@ -190,10 +191,29 @@ export class CatalogController {
   }
 
   @Admin()
+  @ApiOkResponse({ type: ArticlePreviewDto })
+  @ApiOperation({ summary: 'Consulter une fiche Open Food Facts avant l’ajout au catalogue' })
+  @ApiResponse({ status: 429, type: ErrorDto })
+  @ApiResponse({ status: 503, type: ErrorDto })
+  @Get('articles/:gencod/preview')
+  previewArticle(@Param() { gencod }: GencodParam) {
+    return this.openFoodFacts.preview(gencod);
+  }
+
+  @ApiOkResponse({ type: ArticleDto })
+  @ApiOperation({ summary: 'Retrouver un GENCOD scanné dans le catalogue du magasin' })
+  @HttpCode(200)
+  @Post('articles/scan')
+  scan(@Body() { gencod }: ArticleImportDto) {
+    return this.catalog.findScanned(gencod);
+  }
+
+  @Admin()
+  @ApiConflictResponse({ type: ErrorDto })
   @ApiOkResponse({ type: StockDto })
   @Put('stock/:gencod')
-  setStock(@Param() { gencod }: GencodParam, @Body() { onHand }: StockInputDto) {
-    return this.catalog.setStock(gencod, onHand);
+  setStock(@Param() { gencod }: GencodParam, @Body() { expectedOnHand, onHand }: StockInputDto) {
+    return this.catalog.setStock(gencod, onHand, expectedOnHand);
   }
 
   @ApiOkResponse({ type: StockDto })

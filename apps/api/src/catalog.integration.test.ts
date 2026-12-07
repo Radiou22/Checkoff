@@ -74,15 +74,67 @@ describe('catalogue', () => {
     expect(await errorCode(missing)).toBe('article_not_found');
   });
 
+  it('sérialise deux créations concurrentes avec les formes UPC-A et EAN-13 du même article', async () => {
+    const product = {
+      brand: 'Maison',
+      category: 'Épicerie',
+      name: 'Biscuits',
+      unitPriceCents: 240,
+      vatRateBps: 550,
+    };
+    const codes = ['012345678905', '0012345678905'];
+    const results = await Promise.all(
+      codes.map((gencod) =>
+        api.request('/api/articles', {
+          body: { ...product, gencod },
+          method: 'POST',
+          token: admin,
+        }),
+      ),
+    );
+
+    expect(results.map(({ status }) => status).toSorted((left, right) => left - right)).toEqual([
+      201, 409,
+    ]);
+    const stock = await Promise.all(
+      codes.map((gencod) => api.request(`/api/stock/${gencod}`, { token: admin })),
+    );
+    expect(stock.map(({ status }) => status).toSorted((left, right) => left - right)).toEqual([
+      200, 404,
+    ]);
+  });
+
   it('expose et corrige le stock', async () => {
     const stock = await api.request(`/api/stock/${apples}`, { token: admin });
     expect(await stock.json()).toEqual({ available: 30, gencod: apples, onHand: 30, reserved: 0 });
-    const updated = await api.request(`/api/stock/${apples}`, {
+    const unchecked = await api.request(`/api/stock/${apples}`, {
       body: { onHand: 12 },
       method: 'PUT',
       token: admin,
     });
+    expect(await errorCode(unchecked)).toBe('invalid_input');
+
+    const updated = await api.request(`/api/stock/${apples}`, {
+      body: { expectedOnHand: 30, onHand: 12 },
+      method: 'PUT',
+      token: admin,
+    });
     expect(await updated.json()).toMatchObject({ onHand: 12 });
+
+    const stale = await api.request(`/api/stock/${apples}`, {
+      body: { expectedOnHand: 30, onHand: 15 },
+      method: 'PUT',
+      token: admin,
+    });
+    expect(stale.status).toBe(409);
+    expect(await errorCode(stale)).toBe('stock_changed');
+
+    const confirmed = await api.request(`/api/stock/${apples}`, {
+      body: { expectedOnHand: 12, onHand: 12 },
+      method: 'PUT',
+      token: admin,
+    });
+    expect(await confirmed.json()).toMatchObject({ onHand: 12 });
     const inventory = await api.request('/api/stock', { token: admin });
     const page = (await inventory.json()) as { items: { gencod: string; onHand: number }[] };
     expect(page.items.find((item) => item.gencod === apples)?.onHand).toBe(12);
@@ -90,7 +142,7 @@ describe('catalogue', () => {
       'article_not_found',
     );
     const missing = await api.request('/api/stock/00000000', {
-      body: { onHand: 1 },
+      body: { expectedOnHand: 0, onHand: 1 },
       method: 'PUT',
       token: admin,
     });

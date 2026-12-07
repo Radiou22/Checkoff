@@ -7,6 +7,7 @@ import type { Receipt } from '@checkoff/contracts';
 import { calculate } from '@checkoff/contracts';
 import { internalToken, testEnvironment } from '@checkoff/testing';
 
+import { ticketTimestamp } from './formatting.js';
 import { configureReceipt, ReceiptModule } from './receipt.js';
 
 const saleId = '6e17c002-fd9d-4271-8204-a19aad5813bc';
@@ -73,6 +74,11 @@ afterAll(async () => {
 });
 
 describe('microservice receipt', () => {
+  it('affiche l’heure locale du ticket en hiver et en été', () => {
+    expect(ticketTimestamp('2026-01-15T23:30:00.000Z')).toBe('16/01/2026 00:30');
+    expect(ticketTimestamp('2026-07-14T12:15:00.000Z')).toBe('14/07/2026 14:15');
+  });
+
   it('se signale disponible', async () => {
     const response = await fetch(`${url}/health`);
     expect(await response.json()).toMatchObject({ service: 'receipt', status: 'ok' });
@@ -83,11 +89,30 @@ describe('microservice receipt', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('application/pdf');
     expect(response.headers.get('content-disposition')).toContain(`ticket-${saleId}.pdf`);
-    expect(
-      Buffer.from(await response.arrayBuffer())
-        .subarray(0, 5)
-        .toString(),
-    ).toBe('%PDF-');
+    const pdf = Buffer.from(await response.arrayBuffer()).toString('latin1');
+    expect(pdf).toMatch(/^%PDF-/u);
+    expect(pdf).toMatch(/\/MediaBox \[0 0 226\.\d+ \d+\.\d+\]/u);
+    expect(pdf.match(/\/Type \/Page\b/gu)).toHaveLength(1);
+  });
+
+  it('pagine un long ticket en conservant la largeur du rouleau', async () => {
+    const response = await render(ticket(80));
+    expect(response.status).toBe(200);
+    const pdf = Buffer.from(await response.arrayBuffer()).toString('latin1');
+    const pages = pdf.match(/\/Type \/Page\b/gu) ?? [];
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pdf.match(/\/MediaBox \[0 0 226\.\d+ /gu)).toHaveLength(pages.length);
+  });
+
+  it('intègre le logo de la fiche magasin dans un ticket payé par carte', async () => {
+    const paid = ticket(1, 'card');
+    paid.seller.logo =
+      'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVR4nGNQwgEYhpYEAPdPGYFVR+BaAAAAAElFTkSuQmCC';
+
+    const response = await render(paid);
+    expect(response.status).toBe(200);
+    const pdf = Buffer.from(await response.arrayBuffer()).toString('latin1');
+    expect(pdf).toMatch(/\/Subtype \/Image/u);
   });
 
   it('pagine une longue facture payée par carte', async () => {

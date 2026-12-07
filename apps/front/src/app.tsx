@@ -1,5 +1,5 @@
-import type { SubmitEvent } from 'react';
-import { useRef, useState } from 'react';
+import type { MouseEvent, SubmitEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type {
   Article,
@@ -10,9 +10,11 @@ import type {
   SaleSummary,
   User,
 } from '@checkoff/contracts';
+import { gencod } from '@checkoff/contracts';
 
-import { AdminProducts } from './admin-products.js';
+import { ArticlesPage } from './admin-products.js';
 import { ApiError, checkoutApi, login } from './api.js';
+import { CameraScanner } from './camera-scanner.js';
 import {
   ArticleCard,
   Basket,
@@ -26,16 +28,73 @@ import {
   LoginForm,
   tenderedCents,
 } from './components.js';
+import { StockPage } from './stock-page.js';
+import { StoreSettings } from './store-settings.js';
 
 type Api = ReturnType<typeof checkoutApi>;
 
+const pages = [
+  { label: 'Caisse', path: '/' },
+  { label: 'Base articles', path: '/articles' },
+  { label: 'Stock', path: '/stock' },
+  { label: 'Paramètres', path: '/parametres' },
+] as const;
+
+type Page = (typeof pages)[number]['path'];
+
+function currentPage(): Page {
+  const path = globalThis.location.pathname.replace(/\/$/u, '');
+  return pages.find((page) => page.path === path)?.path ?? '/';
+}
+
 export function App() {
+  const [page, setPage] = useState(currentPage);
   const [connection, setConnection] = useState<null | {
     api: Api;
     articles: Article[];
     initialSale: null | Sale;
     user: User;
   }>(null);
+  const exit = useCallback(() => {
+    setConnection(null);
+  }, []);
+  const admin = connection?.user.role === 'admin';
+  const visiblePage = admin ? page : '/';
+
+  useEffect(() => {
+    function syncPage(): void {
+      setPage(currentPage());
+    }
+
+    globalThis.addEventListener('popstate', syncPage);
+    return () => {
+      globalThis.removeEventListener('popstate', syncPage);
+    };
+  }, []);
+
+  function navigate(event: MouseEvent<HTMLAnchorElement>, path: Page): void {
+    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+      return;
+
+    event.preventDefault();
+    if (path === page) return;
+
+    globalThis.history.pushState(null, '', path);
+    setPage(path);
+  }
+
+  function saveArticle(article: Article): void {
+    setConnection((current) => {
+      if (!current) return current;
+
+      const articles = [
+        ...current.articles.filter((item) => item.gencod !== article.gencod),
+        article,
+      ];
+      articles.sort((left, right) => left.gencod.localeCompare(right.gencod));
+      return { ...current, articles };
+    });
+  }
 
   async function connect(username: string, password: string): Promise<void> {
     const session = await login(username, password);
@@ -45,6 +104,12 @@ export function App() {
       (entry) => entry.status === 'open' && entry.cashierId === session.user.id,
     );
     const initialSale = open ? await api.find(open.id) : null;
+
+    if (session.user.role !== 'admin' && currentPage() !== '/') {
+      globalThis.history.replaceState(null, '', '/');
+      setPage('/');
+    }
+
     setConnection({ api, articles, initialSale, user: session.user });
   }
 
@@ -54,15 +119,45 @@ export function App() {
         <strong>
           <span aria-hidden="true">✓</span> Checkoff
         </strong>
+        {admin && (
+          <nav aria-label="Navigation principale" className="app-nav">
+            {pages.map(({ label, path }) => (
+              <a
+                aria-current={visiblePage === path ? 'page' : undefined}
+                href={path}
+                key={path}
+                onClick={(event) => {
+                  navigate(event, path);
+                }}
+              >
+                {label}
+              </a>
+            ))}
+          </nav>
+        )}
         <span>{connection ? 'Caisse ouverte · ' + connection.user.username : 'Caisse'}</span>
       </header>
       {connection ? (
-        <Register
-          {...connection}
-          exit={() => {
-            setConnection(null);
-          }}
-        />
+        <>
+          <Register
+            active={visiblePage === '/'}
+            api={connection.api}
+            articles={connection.articles}
+            exit={exit}
+            initialSale={connection.initialSale}
+            onArticle={saveArticle}
+          />
+          {visiblePage === '/articles' && (
+            <ArticlesPage
+              api={connection.api}
+              articles={connection.articles}
+              onExpired={exit}
+              onSaved={saveArticle}
+            />
+          )}
+          {visiblePage === '/stock' && <StockPage api={connection.api} onExpired={exit} />}
+          {visiblePage === '/parametres' && <StoreSettings api={connection.api} onExpired={exit} />}
+        </>
       ) : (
         <main>
           <LoginForm onLogin={connect} />
@@ -72,22 +167,23 @@ export function App() {
   );
 }
 
-type Panel = 'history' | 'loyalty' | 'payment' | 'products' | null;
+type Panel = 'history' | 'loyalty' | 'payment' | null;
 
 function Register({
+  active,
   api,
-  articles: initialArticles,
+  articles,
   exit,
   initialSale,
-  user,
+  onArticle,
 }: Readonly<{
+  active: boolean;
   api: Api;
   articles: Article[];
   exit: () => void;
   initialSale: null | Sale;
-  user: User;
+  onArticle: (article: Article) => void;
 }>) {
-  const [articles, setArticles] = useState(initialArticles);
   const [sale, setSale] = useState(initialSale);
   const [selected, setSelected] = useState<Article | null>(initialSale?.lines.at(-1) ?? null);
   const [scan, setScan] = useState('');
@@ -106,17 +202,20 @@ function Register({
   const paid = sale?.status === 'paid';
   const cashMode = panel === 'payment' && method === 'cash';
 
-  async function run(action: () => Promise<void>): Promise<void> {
-    if (locked.current) return;
+  async function run(action: () => Promise<void>): Promise<boolean> {
+    if (locked.current) return false;
     locked.current = true;
     setBusy(true);
     setError('');
     setNotice('');
     try {
       await action();
+      return true;
     } catch (error_) {
       if (error_ instanceof ApiError && error_.status === 401) exit();
       else setError(displayError(error_));
+
+      return false;
     } finally {
       setBusy(false);
       locked.current = false;
@@ -130,23 +229,35 @@ function Register({
     return next;
   }
 
-  async function add(article: Article) {
+  function selectArticle(article: Article, focusEntry: boolean): void {
+    setSelected(article);
+    setScan('');
+    if (focusEntry) entryRef.current?.focus();
+  }
+
+  async function add(article: Article, focusEntry = true) {
     if (!isPriced(article))
       throw new Error('Renseigne le prix et la TVA de cet article avant de le vendre.');
     const current = await ensureSale();
     const quantity = current.lines.find((line) => line.gencod === article.gencod)?.quantity ?? 0;
     setSale(await api.line(current.id, article.gencod, quantity + 1));
-    setSelected(article);
-    setScan('');
-    entryRef.current?.focus();
+    selectArticle(article, focusEntry);
   }
 
-  function saveProduct(product: Article): void {
-    setArticles((existing) =>
-      [...existing.filter((article) => article.gencod !== product.gencod), product].sort(
-        (left, right) => left.gencod.localeCompare(right.gencod),
-      ),
-    );
+  async function addByCode(code: string, fromCamera = false): Promise<void> {
+    if (!gencod.safeParse(code).success) {
+      throw new Error('Saisis un code-barres de 8 à 14 chiffres.');
+    }
+
+    const article = await api.scanArticle(code);
+    onArticle(article);
+
+    if (!isPriced(article)) {
+      selectArticle(article, !fromCamera);
+      throw new Error('Renseigne le prix et la TVA de cet article dans la base articles.');
+    }
+
+    await add(article, !fromCamera);
   }
 
   function enter(): void {
@@ -154,11 +265,7 @@ function Register({
       pay();
       return;
     }
-    void run(async () => {
-      if (!/^\d{8,14}$/.test(scan.trim()))
-        throw new Error('Saisis un code-barres de 8 à 14 chiffres.');
-      await add(await api.getArticle(scan.trim()));
-    });
+    void run(() => addByCode(scan.trim()));
   }
 
   function keypress(key: string): void {
@@ -265,7 +372,7 @@ function Register({
   }
 
   return (
-    <main className="register">
+    <main className="register" hidden={!active}>
       <div className="workspace">
         <Catalog
           choose={(product) => void run(() => add(product))}
@@ -296,6 +403,9 @@ function Register({
               />
             </label>
           </form>
+          {active && !paid && panel !== 'payment' && (
+            <CameraScanner onCode={(code) => run(() => addByCode(code, true))} paused={busy} />
+          )}
           <Keypad
             decimal={cashMode}
             disabled={busy || paid || (panel === 'payment' && !cashMode)}
@@ -461,22 +571,7 @@ function Register({
           {recent.length === 0 && <p className="muted">Aucune vente enregistrée.</p>}
         </section>
       )}
-      {user.role === 'admin' && panel === 'products' && (
-        <AdminProducts api={api} onExpired={exit} onSaved={saveProduct} />
-      )}
       <footer className="panel actions command-bar">
-        {user.role === 'admin' && (
-          <button
-            aria-expanded={panel === 'products'}
-            disabled={busy || panel === 'payment'}
-            onClick={() => {
-              setPanel(panel === 'products' ? null : 'products');
-            }}
-            type="button"
-          >
-            Ajouter un produit
-          </button>
-        )}
         <button
           disabled={busy || paid || panel === 'payment'}
           onClick={() => {

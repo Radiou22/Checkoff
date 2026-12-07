@@ -1,189 +1,320 @@
 import type { SubmitEvent } from 'react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
-import type { Article, ImportedArticle } from '@checkoff/contracts';
-import { configureArticle, gencod } from '@checkoff/contracts';
+import type { Article } from '@checkoff/contracts';
+import { articleCreate, articleFields, gencod, gencodVariants } from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
-import { displayError, formText, isPriced, tenderedCents } from './components.js';
+import { CameraScanner } from './camera-scanner.js';
+import { displayError, displayPrice, formText, tenderedCents } from './components.js';
+import { ManagementList } from './management-list.js';
+import { productCode } from './product-code.js';
 
 type ProductApi = Pick<
   ReturnType<typeof checkoutApi>,
-  'configureArticle' | 'importArticle' | 'stock'
+  'createArticle' | 'previewArticle' | 'updateArticle'
 >;
+type Editor = 'lookup' | 'manual' | null | { article: Article; draft?: boolean; quantity?: string };
 
-function amount(value: null | number): string {
-  return value === null ? '' : (value / 100).toFixed(2).replace('.', ',');
+const textFields = [
+  { label: 'Nom', name: 'name' },
+  { label: 'Marque', name: 'brand' },
+  { label: 'Catégorie', name: 'category' },
+] as const;
+
+function amount(value: null | number | undefined): string {
+  return value == null ? '' : (value / 100).toFixed(2).replace('.', ',');
 }
 
-export function AdminProducts({
+function ArticleFields({ article, disabled }: Readonly<{ article?: Article; disabled: boolean }>) {
+  return (
+    <>
+      {textFields.map(({ label, name }) => (
+        <label className="field" key={name}>
+          {label}
+          <input defaultValue={article?.[name]} disabled={disabled} name={name} required />
+        </label>
+      ))}
+      <div className="management-field-pair">
+        <label className="field">
+          Prix TTC (€)
+          <input
+            defaultValue={amount(article?.unitPriceCents)}
+            disabled={disabled}
+            inputMode="decimal"
+            name="price"
+            required
+          />
+        </label>
+        <label className="field">
+          TVA (%)
+          <input
+            defaultValue={amount(article?.vatRateBps)}
+            disabled={disabled}
+            inputMode="decimal"
+            name="vat"
+            required
+          />
+        </label>
+      </div>
+    </>
+  );
+}
+
+export function ArticlesPage({
   api,
+  articles,
   onExpired,
   onSaved,
 }: Readonly<{
   api: ProductApi;
+  articles: Article[];
   onExpired: () => void;
   onSaved: (article: Article) => void;
 }>) {
-  const [barcode, setBarcode] = useState('');
-  const [result, setResult] = useState<ImportedArticle | null>(null);
-  const [message, setMessage] = useState('');
+  const [editor, setEditor] = useState<Editor>(null);
+  const [lookupCode, setLookupCode] = useState('');
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const locked = useRef(false);
+  const selected = editor && typeof editor === 'object' ? editor : undefined;
+  const current = selected?.article;
 
-  async function run(action: () => Promise<void>): Promise<void> {
-    if (busy) return;
+  function open(next: Editor): void {
+    setError('');
+    setNotice('');
+    setEditor(next);
+  }
+
+  async function run(action: () => Promise<void>): Promise<boolean> {
+    if (locked.current) return false;
+
+    locked.current = true;
     setBusy(true);
     setError('');
-    setMessage('');
+    setNotice('');
+
     try {
       await action();
+      return true;
     } catch (error_) {
       if (error_ instanceof ApiError && error_.status === 401) onExpired();
       else setError(displayError(error_));
+
+      return false;
     } finally {
+      locked.current = false;
       setBusy(false);
     }
   }
 
-  function lookup(event: SubmitEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    void run(async () => {
-      setResult(null);
-      const code = gencod.safeParse(barcode.trim());
-      if (!code.success) throw new Error('Saisis un GENCOD de 8 à 14 chiffres.');
-      const imported = await api.importArticle(code.data);
-      setResult(imported);
-      onSaved(imported.article);
-      setMessage(
-        isPriced(imported.article)
-          ? 'Article trouvé dans le catalogue.'
-          : 'Article ajouté. Renseigne son prix, sa TVA et son stock pour le vendre.',
+  function lookup(code: null | string): Promise<boolean> {
+    return run(async () => {
+      if (!code) throw new Error('Ce code ne contient pas de GENCOD de 8 à 14 chiffres.');
+
+      setLookupCode(code);
+      const [, alternate] = gencodVariants(code);
+      const existing =
+        articles.find((item) => item.gencod === code) ??
+        articles.find((item) => item.gencod === alternate);
+      if (existing) {
+        setEditor({ article: existing });
+        setNotice('Ce GENCOD existe déjà. La fiche de la base articles a été ouverte.');
+        return;
+      }
+
+      const preview = await api.previewArticle(code);
+      setEditor({ article: preview.article, draft: true, quantity: preview.quantity ?? undefined });
+      setNotice(
+        'Fiche préremplie. Vérifie les informations et complète le prix et la TVA avant d’enregistrer.',
       );
     });
   }
 
-  function configure(event: SubmitEvent<HTMLFormElement>): void {
+  function submitLookup(event: SubmitEvent<HTMLFormElement>): void {
     event.preventDefault();
-    if (!result) return;
+    const code = gencod.safeParse(lookupCode.trim());
+    void lookup(code.success ? code.data : null);
+  }
+
+  function save(event: SubmitEvent<HTMLFormElement>): void {
+    event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const input = configureArticle.safeParse({
-      expectedOnHand: result.onHand,
-      onHand: Number(formText(form, 'stock')),
-      unitPriceCents: tenderedCents(formText(form, 'price')),
-      vatRateBps: tenderedCents(formText(form, 'vat')),
-    });
+
     void run(async () => {
-      if (!input.success)
-        throw new Error('Vérifie le prix, le taux de TVA (de 0 à 100 %) et la quantité.');
-      const article = await api
-        .configureArticle(result.article.gencod, input.data)
-        .catch(async (error_: unknown) => {
-          if (error_ instanceof ApiError && error_.status === 409) {
-            const current = await api.stock(result.article.gencod);
-            setResult({ ...result, onHand: current.onHand });
-          }
-          throw error_;
-        });
-      setResult({ ...result, article, onHand: input.data.onHand });
-      onSaved(article);
-      setMessage('Prix, TVA et stock enregistrés.');
+      const fields = articleFields.safeParse({
+        brand: formText(form, 'brand'),
+        category: formText(form, 'category'),
+        name: formText(form, 'name'),
+        unitPriceCents: tenderedCents(formText(form, 'price')),
+        vatRateBps: tenderedCents(formText(form, 'vat')),
+      });
+
+      if (!fields.success)
+        throw new Error('Vérifie le nom, la marque, la catégorie, le prix et la TVA.');
+
+      if (current && !selected.draft) {
+        const updated = await api.updateArticle(current.gencod, fields.data);
+        onSaved(updated);
+        setEditor({ article: updated, quantity: selected.quantity });
+        setNotice('Fiche article enregistrée.');
+        return;
+      }
+
+      const input = articleCreate.safeParse({
+        ...fields.data,
+        gencod: current?.gencod ?? formText(form, 'gencod').trim(),
+        useOpenFoodFacts: selected?.draft ? true : undefined,
+      });
+      if (!input.success) throw new Error('Saisis un GENCOD de 8 à 14 chiffres.');
+
+      const created = await api.createArticle(input.data);
+      onSaved(created);
+      setEditor({ article: created, quantity: selected?.quantity });
+      setNotice('Article ajouté à la base.');
     });
   }
 
   return (
-    <section aria-label="Administration du catalogue" className="panel subpanel">
-      <h2>Ajouter un produit</h2>
-      <form className="inline-form" onSubmit={lookup}>
-        <label className="field">
-          GENCOD
-          <input
-            disabled={busy}
-            inputMode="numeric"
-            maxLength={14}
-            onChange={(event) => {
-              setBarcode(event.target.value);
-            }}
-            pattern="[0-9]{8,14}"
-            required
-            value={barcode}
-          />
-        </label>
-        <button className="primary" disabled={busy}>
-          Importer le produit
+    <main className="management" id="articles">
+      <div className="management-heading">
+        <h1>Base articles</h1>
+        <button
+          className="primary"
+          disabled={busy}
+          onClick={() => {
+            setLookupCode('');
+            open('lookup');
+          }}
+          type="button"
+        >
+          Ajouter un article
         </button>
-      </form>
+      </div>
       {error && (
-        <p className="message error" role="alert">
+        <p className="management-error" role="alert">
           {error}
         </p>
       )}
-      {message && (
-        <p className="message" role="status">
-          {message}
+      {notice && (
+        <p className="management-notice" role="status">
+          {notice}
         </p>
       )}
-      {result && (
-        <>
-          <div className="product-reference">
-            <h3>{result.article.name}</h3>
-            <p>
-              {[result.article.brand, result.article.category, result.reference?.quantity]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
-            {result.article.source && (
-              <a
-                href={`https://world.openfoodfacts.org/product/${result.article.gencod}`}
-                rel="noreferrer"
-                target="_blank"
+      <div className="management-layout">
+        <ManagementList
+          choose={(article) => {
+            open({ article });
+          }}
+          disabled={busy}
+          items={articles}
+          measure={(article) =>
+            article.unitPriceCents === null ? 'À renseigner' : displayPrice(article.unitPriceCents)
+          }
+          measureLabel="Prix TTC"
+          selected={selected?.draft ? undefined : current?.gencod}
+        />
+        {editor && (
+          <section
+            aria-label={current && !selected.draft ? 'Modifier l’article' : 'Ajouter un article'}
+            className="panel management-editor"
+          >
+            <div className="management-editor-title">
+              <h2>{current?.name ?? 'Nouvel article'}</h2>
+              <button
+                className="quiet"
+                disabled={busy}
+                onClick={() => {
+                  open(null);
+                }}
+                type="button"
               >
-                Fiche Open Food Facts
-              </a>
+                Fermer
+              </button>
+            </div>
+            {current ? (
+              <>
+                <p className="muted">GENCOD {current.gencod}</p>
+                {selected.quantity && <p className="muted">{selected.quantity}</p>}
+                {current.source && (
+                  <a
+                    className="article-source"
+                    href={`https://world.openfoodfacts.org/product/${current.gencod}`}
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    Fiche Open Food Facts
+                  </a>
+                )}
+              </>
+            ) : (
+              <div aria-label="Mode d’ajout" className="management-modes" role="group">
+                <button
+                  aria-pressed={editor === 'lookup'}
+                  disabled={busy}
+                  onClick={() => {
+                    open('lookup');
+                  }}
+                  type="button"
+                >
+                  Open Food Facts
+                </button>
+                <button
+                  aria-pressed={editor === 'manual'}
+                  disabled={busy}
+                  onClick={() => {
+                    open('manual');
+                  }}
+                  type="button"
+                >
+                  Saisie manuelle
+                </button>
+              </div>
             )}
-          </div>
-          <form className="inline-form" key={result.article.gencod} onSubmit={configure}>
-            <label className="field">
-              Prix TTC (€)
-              <input
-                defaultValue={amount(result.article.unitPriceCents)}
-                disabled={busy}
-                inputMode="decimal"
-                name="price"
-                placeholder="2,40"
-                required
+            {editor === 'lookup' && (
+              <CameraScanner
+                includeQr
+                onCode={(value) => lookup(productCode(value))}
+                paused={busy}
               />
-            </label>
-            <label className="field">
-              TVA (%)
-              <input
-                defaultValue={amount(result.article.vatRateBps)}
-                disabled={busy}
-                inputMode="decimal"
-                name="vat"
-                placeholder="5,5"
-                required
-              />
-            </label>
-            <label className="field">
-              Stock
-              <input
-                defaultValue={result.onHand}
-                disabled={busy}
-                key={result.onHand}
-                max={1_000_000_000}
-                min={0}
-                name="stock"
-                required
-                step={1}
-                type="number"
-              />
-            </label>
-            <button disabled={busy}>Enregistrer le prix et le stock</button>
-          </form>
-        </>
-      )}
-    </section>
+            )}
+            <form
+              className="management-form"
+              key={current?.gencod ?? (typeof editor === 'string' ? editor : undefined)}
+              onSubmit={editor === 'lookup' ? submitLookup : save}
+            >
+              {!current && (
+                <label className="field">
+                  GENCOD
+                  <input
+                    defaultValue={editor === 'manual' ? lookupCode : undefined}
+                    disabled={busy}
+                    inputMode="numeric"
+                    maxLength={14}
+                    name="gencod"
+                    onChange={
+                      editor === 'lookup'
+                        ? (event) => {
+                            setLookupCode(event.target.value);
+                          }
+                        : undefined
+                    }
+                    pattern="[0-9]{8,14}"
+                    required
+                    value={editor === 'lookup' ? lookupCode : undefined}
+                  />
+                </label>
+              )}
+              {editor !== 'lookup' && <ArticleFields article={current} disabled={busy} />}
+              <button aria-busy={busy} className="primary" disabled={busy}>
+                {editor === 'lookup' ? 'Rechercher le produit' : 'Enregistrer la fiche'}
+              </button>
+            </form>
+          </section>
+        )}
+      </div>
+    </main>
   );
 }

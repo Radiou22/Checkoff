@@ -1,100 +1,132 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { Article, ImportedArticle } from '@checkoff/contracts';
+import type { Article, ArticlePreview } from '@checkoff/contracts';
 
-import { AdminProducts } from './admin-products.js';
-import { ApiError } from './api.js';
+import { ArticlesPage } from './admin-products.js';
 
-afterEach(cleanup);
+const createBarcodeReader = vi.hoisted(() => vi.fn());
+vi.mock('./barcode-reader.js', () => ({ createBarcodeReader }));
 
-it('importe un GENCOD avec son zéro initial et configure les conditions de vente', async () => {
-  const article: Article = {
-    brand: 'Verger',
-    category: 'Confiseries',
-    gencod: '0012345678901',
-    name: 'Produit importé',
-    source: 'openfoodfacts',
-    unitPriceCents: null,
-    vatRateBps: null,
-  };
-  const imported: ImportedArticle = {
-    article,
-    onHand: 0,
-    reference: { details: null, fetchedAt: null, quantity: '400 g' },
-  };
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const article: Article = {
+  brand: 'Verger',
+  category: 'Confiseries',
+  gencod: '0012345678901',
+  name: 'Produit importé',
+  source: 'openfoodfacts',
+  unitPriceCents: null,
+  vatRateBps: null,
+};
+
+it('préremplit une fiche scannée et attend l’enregistrement avant de créer l’article', async () => {
+  const preview: ArticlePreview = { article, quantity: '400 g' };
   const configured: Article = { ...article, unitPriceCents: 345, vatRateBps: 550 };
   const api = {
-    configureArticle: vi.fn().mockResolvedValue(configured),
-    importArticle: vi.fn().mockResolvedValue(imported),
-    stock: vi.fn(),
+    createArticle: vi.fn().mockResolvedValue(configured),
+    previewArticle: vi.fn().mockResolvedValue(preview),
+    updateArticle: vi.fn(),
   };
   const onSaved = vi.fn();
-  render(<AdminProducts api={api} onExpired={vi.fn()} onSaved={onSaved} />);
-  fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod } });
-  fireEvent.click(screen.getByRole('button', { name: 'Importer le produit' }));
-  expect(await screen.findByRole('heading', { name: article.name })).toBeTruthy();
-  expect(api.importArticle).toHaveBeenCalledWith('0012345678901');
-  expect(onSaved).toHaveBeenCalledWith(article);
+  const stop = vi.fn();
+  const getUserMedia = vi.fn(async () => ({
+    getTracks: () => [{ stop }],
+    getVideoTracks: () => [],
+  }));
+  createBarcodeReader.mockReturnValue(() => 'https://id.gs1.org/01/00012345678901/10/L123');
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+
+  render(<ArticlesPage api={api} articles={[]} onExpired={vi.fn()} onSaved={onSaved} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
+
+  vi.useFakeTimers({ toFake: ['clearInterval', 'performance', 'setInterval'] });
+  fireEvent.click(screen.getByRole('switch', { name: 'Caméra' }));
+  await screen.findByText(/Place le QR code/u);
+  await act(() => vi.advanceTimersByTimeAsync(180));
+
+  expect(createBarcodeReader).toHaveBeenCalledWith(true);
+  expect(api.previewArticle).toHaveBeenCalledWith(article.gencod);
+  expect(screen.getByLabelText<HTMLInputElement>('Nom', { exact: true }).value).toBe(article.name);
+  expect(screen.getByLabelText<HTMLInputElement>('Marque').value).toBe(article.brand);
+  expect(screen.getByLabelText<HTMLInputElement>('Prix TTC (€)').value).toBe('');
+  expect(api.createArticle).not.toHaveBeenCalled();
+  expect(onSaved).not.toHaveBeenCalled();
+  expect(stop).toHaveBeenCalledOnce();
 
   fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '3,45' } });
   fireEvent.change(screen.getByLabelText('TVA (%)'), { target: { value: '5,5' } });
-  fireEvent.change(screen.getByLabelText('Stock'), { target: { value: '12' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer le prix et le stock' }));
-  expect((await screen.findByRole('status')).textContent).toContain('enregistrés');
-  expect(api.configureArticle).toHaveBeenCalledWith(article.gencod, {
-    expectedOnHand: 0,
-    onHand: 12,
+  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
+  expect((await screen.findByRole('status')).textContent).toContain('Article ajouté à la base');
+  expect(api.createArticle).toHaveBeenCalledWith({
+    brand: article.brand,
+    category: article.category,
+    gencod: article.gencod,
+    name: article.name,
     unitPriceCents: 345,
+    useOpenFoodFacts: true,
     vatRateBps: 550,
   });
+  expect(api.updateArticle).not.toHaveBeenCalled();
   expect(onSaved).toHaveBeenLastCalledWith(configured);
 });
 
-it('recharge le stock réel au lieu d’écraser une vente faite pendant la saisie', async () => {
-  const article: Article = {
-    brand: 'Verger',
-    category: 'Fruits',
-    gencod: '3760123456789',
-    name: 'Produit en vente',
-    source: 'openfoodfacts',
-    unitPriceCents: 240,
-    vatRateBps: 550,
+it('ouvre l’article existant pour un GENCOD équivalent sans relancer l’aperçu', async () => {
+  const api = { createArticle: vi.fn(), previewArticle: vi.fn(), updateArticle: vi.fn() };
+  render(<ArticlesPage api={api} articles={[article]} onExpired={vi.fn()} onSaved={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
+  fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod.slice(1) } });
+  fireEvent.click(screen.getByRole('button', { name: 'Rechercher le produit' }));
+
+  expect((await screen.findByRole('status')).textContent).toContain('Ce GENCOD existe déjà');
+  expect(api.previewArticle).not.toHaveBeenCalled();
+  expect(api.createArticle).not.toHaveBeenCalled();
+});
+
+it('crée une fiche à partir d’une saisie manuelle dans la base articles', async () => {
+  const created = {
+    ...article,
+    name: 'Sac papier',
+    source: null,
+    unitPriceCents: 20,
+    vatRateBps: 2000,
   };
-  const configured: Article = { ...article, unitPriceCents: 250 };
   const api = {
-    configureArticle: vi
-      .fn()
-      .mockRejectedValueOnce(new ApiError(409, 'Le stock a changé pendant la saisie.'))
-      .mockResolvedValueOnce(configured),
-    importArticle: vi.fn().mockResolvedValue({ article, onHand: 5, reference: null }),
-    stock: vi
-      .fn()
-      .mockResolvedValue({ available: 4, gencod: article.gencod, onHand: 4, reserved: 0 }),
+    createArticle: vi.fn().mockResolvedValue(created),
+    previewArticle: vi.fn(),
+    updateArticle: vi.fn(),
   };
-  render(<AdminProducts api={api} onExpired={vi.fn()} onSaved={vi.fn()} />);
-  fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod } });
-  fireEvent.click(screen.getByRole('button', { name: 'Importer le produit' }));
-  await screen.findByRole('heading', { name: article.name });
+  const onSaved = vi.fn();
+  render(<ArticlesPage api={api} articles={[]} onExpired={vi.fn()} onSaved={onSaved} />);
 
-  fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '2,50' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer le prix et le stock' }));
-  expect((await screen.findByRole('alert')).textContent).toContain('stock a changé');
-  expect(api.configureArticle).toHaveBeenLastCalledWith(article.gencod, {
-    expectedOnHand: 5,
-    onHand: 5,
-    unitPriceCents: 250,
-    vatRateBps: 550,
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Saisie manuelle' }));
+  fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: created.gencod } });
+  fireEvent.change(screen.getByLabelText('Nom', { exact: true }), {
+    target: { value: created.name },
   });
-  expect(screen.getByLabelText<HTMLInputElement>('Stock').value).toBe('4');
-  expect(screen.getByLabelText<HTMLInputElement>('Prix TTC (€)').value).toBe('2,50');
+  fireEvent.change(screen.getByLabelText('Marque'), { target: { value: created.brand } });
+  fireEvent.change(screen.getByLabelText('Catégorie'), { target: { value: created.category } });
+  fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '0,20' } });
+  fireEvent.change(screen.getByLabelText('TVA (%)'), { target: { value: '20' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
 
-  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer le prix et le stock' }));
-  expect((await screen.findByRole('status')).textContent).toContain('enregistrés');
-  expect(api.configureArticle).toHaveBeenLastCalledWith(article.gencod, {
-    expectedOnHand: 4,
-    onHand: 4,
-    unitPriceCents: 250,
-    vatRateBps: 550,
+  expect(await screen.findByRole('heading', { name: created.name })).toBeTruthy();
+  expect(api.createArticle).toHaveBeenCalledWith({
+    brand: created.brand,
+    category: created.category,
+    gencod: created.gencod,
+    name: created.name,
+    unitPriceCents: 20,
+    vatRateBps: 2000,
   });
+  expect(api.previewArticle).not.toHaveBeenCalled();
+  expect(onSaved).toHaveBeenCalledWith(created);
 });

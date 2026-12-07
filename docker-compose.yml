@@ -84,6 +84,7 @@ services:
     command: ['node', 'apps/receipt/dist/main.js']
     environment:
       INTERNAL_TOKEN: '${INTERNAL_TOKEN:?Renseigner INTERNAL_TOKEN}'
+      STORE_TIME_ZONE: '${STORE_TIME_ZONE:-Europe/Paris}'
     healthcheck: *http-health
 
   job-runner:

@@ -39,6 +39,15 @@ function normalize(value: string): string {
     .toLowerCase();
 }
 
+export function matchingArticles(items: Article[], search: string): Article[] {
+  const query = normalize(search.trim());
+  return items.filter((article) =>
+    normalize([article.name, article.gencod, article.brand, article.category].join(' ')).includes(
+      query,
+    ),
+  );
+}
+
 function glyph(article: Article): string {
   if (article.category === 'Fruits') return '🍎';
   if (article.category === 'Boulangerie') return '🥖';
@@ -59,12 +68,7 @@ export function Catalog({
   selected?: string;
 }>) {
   const [search, setSearch] = useState('');
-  const query = normalize(search.trim());
-  const visible = items.filter((article) =>
-    normalize([article.name, article.gencod, article.brand, article.category].join(' ')).includes(
-      query,
-    ),
-  );
+  const visible = matchingArticles(items, search);
   return (
     <section aria-label="Catalogue" className="panel catalog">
       <label className="field search">

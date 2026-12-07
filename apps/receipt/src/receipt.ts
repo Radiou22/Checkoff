@@ -18,12 +18,14 @@ import type { Receipt } from '@checkoff/contracts';
 import { receipt } from '@checkoff/contracts';
 import { instanceId, required } from '@checkoff/infra';
 
-const money = (cents: number) => (cents / 100).toFixed(2).replace('.', ',') + ' EUR';
-const percent = (rate: number) => String(rate / 100).replace('.', ',') + ' %';
+import { money, percent } from './formatting.js';
+import { renderTicket } from './ticket.js';
 
 export function render({ invoice, sale, seller, type }: Receipt): PDFKit.PDFDocument {
+  if (type === 'ticket') return renderTicket({ invoice, sale, seller, type });
+
   const document = new PDFDocument({ margin: 48, size: 'A4' });
-  document.fontSize(22).text(type === 'ticket' ? 'Ticket de caisse' : `Facture ${invoice?.number}`);
+  document.fontSize(22).text(`Facture ${invoice?.number}`);
   document.moveDown(0.5).fontSize(11).text(seller.name);
   if (seller.address) document.text(seller.address);
   if (seller.taxId) document.text(`Identifiant fiscal : ${seller.taxId}`);
