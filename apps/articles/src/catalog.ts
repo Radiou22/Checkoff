@@ -1,21 +1,16 @@
 import { Injectable } from '@nestjs/common';
 
-import type {
-  Article,
-  ArticleConfiguration,
-  ArticleCreate,
-  PricedArticle,
-} from '@checkoff/contracts';
+import type { Article, ArticleCreate, PricedArticle } from '@checkoff/contracts';
 import {
   article as articleSchema,
   DomainError,
   gencodVariants,
   productPhoto,
+  stock as stockSchema,
 } from '@checkoff/contracts';
 import type { Queryable } from '@checkoff/infra';
 import { Database, productColumns } from '@checkoff/infra';
-
-import { SharedRedis } from './redis.js';
+import { ServiceClient, SharedRedis } from '@checkoff/service';
 
 export const catalogColumns = productColumns + ', source, image_url AS "imageUrl"';
 
@@ -29,29 +24,16 @@ export function photoOf(details: null | Record<string, unknown>): null | string 
   return null;
 }
 
-function stockChanged(onHand: number): DomainError {
-  return new DomainError(
-    409,
-    'stock_changed',
-    `Le stock a changé pendant la saisie : il est maintenant de ${onHand}. Vérifie la quantité puis enregistre à nouveau.`,
-  );
-}
-
-export async function articleFor(db: Queryable, gencod: string): Promise<Article> {
-  const {
-    rows: [article],
-  } = await db.query<Article>(`SELECT ${catalogColumns} FROM catalog WHERE gencod=$1`, [gencod]);
-  if (!article) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
-  return article;
-}
-
 export async function lockCatalogGencod(tx: Queryable, gencod: string): Promise<void> {
   const [code, alternate] = gencodVariants(gencod);
   const sharedCode = code.length < alternate.length ? alternate : code;
   await tx.query('SELECT pg_advisory_xact_lock(520424, hashtext($1))', [sharedCode]);
 }
 
-async function findCatalogArticle(db: Queryable, gencod: string): Promise<Article | undefined> {
+export async function findCatalogArticle(
+  db: Queryable,
+  gencod: string,
+): Promise<Article | undefined> {
   const {
     rows: [article],
   } = await db.query<Article>(
@@ -62,35 +44,28 @@ async function findCatalogArticle(db: Queryable, gencod: string): Promise<Articl
   return article;
 }
 
+/** Appels du service articles vers le service stock. */
+@Injectable()
+export class StockClient {
+  private readonly client = ServiceClient.fromEnv('stock', 'STOCK_URL');
+
+  /** Stock initial à zéro, idempotent : appelé avant de valider la création de l'article. */
+  init(gencod: string) {
+    return this.client.call(stockSchema, `/internal/stock/${gencod}`, { method: 'POST' });
+  }
+}
+
+/**
+ * Base articles du magasin. Seul ce service lit et écrit catalog et catalog_revision ; les fiches
+ * lues sont mises en cache dans Redis sous une clé qui contient la révision du catalogue.
+ */
 @Injectable()
 export class CatalogService {
   constructor(
     private readonly db: Database,
     private readonly redis: SharedRedis,
+    private readonly stock: StockClient,
   ) {}
-
-  async configure(gencod: string, input: ArticleConfiguration): Promise<Article> {
-    return this.db.transaction(async (tx) => {
-      const {
-        rows: [stock],
-      } = await tx.query<{ onHand: number }>(
-        'SELECT on_hand AS "onHand" FROM inventory WHERE gencod=$1 FOR UPDATE',
-        [gencod],
-      );
-      if (!stock) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
-      if (stock.onHand !== input.expectedOnHand) throw stockChanged(stock.onHand);
-      const {
-        rows: [article],
-      } = await tx.query<Article>(
-        `UPDATE catalog SET unit_price_cents=$2, vat_rate_bps=$3 WHERE gencod=$1 RETURNING ${catalogColumns}`,
-        [gencod, input.unitPriceCents, input.vatRateBps],
-      );
-      if (!article) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
-      await tx.query('UPDATE inventory SET on_hand=$2 WHERE gencod=$1', [gencod, input.onHand]);
-      await tx.query('UPDATE catalog_revision SET revision=revision+1');
-      return article;
-    });
-  }
 
   async create(product: ArticleCreate): Promise<Article> {
     return this.db.transaction(async (tx) => {
@@ -139,23 +114,11 @@ export class CatalogService {
       );
       if (!article) throw new Error('Article was not created.');
 
-      await tx.query('INSERT INTO inventory (gencod, on_hand) VALUES ($1,0)', [product.gencod]);
       await tx.query('UPDATE catalog_revision SET revision=revision+1');
+      // Le stock est créé avant la validation : si le service stock ne répond pas, rien n'est créé.
+      await this.stock.init(product.gencod);
       return article;
     });
-  }
-
-  async createCard(code: string, email: string) {
-    const { rowCount } = await this.db.pool.query(
-      'INSERT INTO loyalty_cards (code,email) VALUES ($1,$2) ON CONFLICT (code) DO NOTHING',
-      [code, email],
-    );
-    if (!rowCount) throw new DomainError(409, 'loyalty_card_exists', 'Cette carte existe déjà.');
-    return { code };
-  }
-
-  async deleteCard(code: string): Promise<void> {
-    await this.db.pool.query('DELETE FROM loyalty_cards WHERE code=$1', [code]);
   }
 
   async find(gencod: string): Promise<Article> {
@@ -168,7 +131,12 @@ export class CatalogService {
       const parsed = articleSchema.safeParse(JSON.parse(cached));
       if (parsed.success) return parsed.data;
     }
-    const product = await articleFor(this.db.pool, gencod);
+    const {
+      rows: [product],
+    } = await this.db.pool.query<Article>(`SELECT ${catalogColumns} FROM catalog WHERE gencod=$1`, [
+      gencod,
+    ]);
+    if (!product) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
     await this.redis.client.set(key, JSON.stringify(product), 'EX', 300).catch(() => null);
     return product;
   }
@@ -182,45 +150,12 @@ export class CatalogService {
     return article;
   }
 
-  async inventory(after = '') {
-    const { rows } = await this.db.pool.query<StockResult>(
-      `SELECT ${stockColumns} FROM inventory WHERE gencod>$1 ORDER BY gencod LIMIT 101`,
-      [after],
-    );
-    return pageOf(rows);
-  }
-
   async list(after = '') {
     const { rows } = await this.db.pool.query<Article>(
       `SELECT ${catalogColumns} FROM catalog WHERE gencod > $1 ORDER BY gencod LIMIT 101`,
       [after],
     );
-    return pageOf(rows);
-  }
-
-  async setStock(gencod: string, onHand: number, expectedOnHand: number) {
-    const {
-      rows: [stock],
-    } = await this.db.pool.query<StockResult>(
-      `UPDATE inventory SET on_hand=$2 WHERE gencod=$1 AND on_hand=$3
-       RETURNING ${stockColumns}`,
-      [gencod, onHand, expectedOnHand],
-    );
-    if (stock) return stock;
-
-    const current = await this.stock(gencod);
-    throw stockChanged(current.onHand);
-  }
-
-  async stock(gencod: string) {
-    const {
-      rows: [result],
-    } = await this.db.pool.query<StockResult>(
-      `SELECT ${stockColumns} FROM inventory WHERE gencod=$1`,
-      [gencod],
-    );
-    if (!result) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
-    return result;
+    return { items: rows.slice(0, 100), nextAfter: rows[100] ? (rows[99]?.gencod ?? null) : null };
   }
 
   async update(gencod: string, patch: Partial<Omit<PricedArticle, 'gencod'>>): Promise<Article> {
@@ -238,26 +173,4 @@ export class CatalogService {
       return updated;
     });
   }
-
-  async updateCard(code: string, email: string) {
-    const result = await this.db.pool.query('UPDATE loyalty_cards SET email=$2 WHERE code=$1', [
-      code,
-      email,
-    ]);
-    if (!result.rowCount)
-      throw new DomainError(404, 'loyalty_card_not_found', 'Carte de fidélité inconnue.');
-    return { code };
-  }
-}
-
-export interface StockResult {
-  available: number;
-  gencod: string;
-  onHand: number;
-  reserved: 0;
-}
-const stockColumns = 'gencod, on_hand AS "onHand", 0 AS reserved, on_hand AS available';
-
-function pageOf<T extends { gencod: string }>(rows: T[]) {
-  return { items: rows.slice(0, 100), nextAfter: rows[100] ? (rows[99]?.gencod ?? null) : null };
 }
