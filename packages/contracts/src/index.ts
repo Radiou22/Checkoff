@@ -91,10 +91,6 @@ export const importedArticle = z.object({
 });
 const onHand = z.int().min(0).max(1_000_000_000);
 
-export const configureArticle = articleFields
-  .pick({ unitPriceCents: true, vatRateBps: true })
-  .extend({ expectedOnHand: onHand, onHand });
-
 export const stockInput = z.strictObject({ onHand });
 
 export const stockUpdate = stockInput.extend({ expectedOnHand: onHand });
@@ -204,17 +200,39 @@ export const page = <T extends z.ZodType>(item: T) =>
 export const queryCursor = <T extends z.ZodType>(cursor: T) =>
   z.object({ after: cursor.optional() });
 
+// Contrats internes : échanges entre l'API (caisse) et ses microservices, jamais exposés au front.
+
+/** Utilisateur authentifié et session à laquelle appartient son jeton. */
+export const actor = user.extend({ sessionId: uuid });
+
+export const loginRequest = login.extend({ ip: z.string().min(1).max(64) });
+
+export const sessionCheck = z.strictObject({ token: z.string().min(1).max(4096) });
+
+export const sessionEnd = z.strictObject({ sessionId: uuid });
+
+export const stockLines = z.strictObject({
+  lines: z
+    .array(z.strictObject({ gencod, quantity: quantityInput.shape.quantity }))
+    .min(1)
+    .max(100),
+});
+
+export const paymentRequest = paymentInput.extend({ amountCents: cents, saleId: uuid });
+
+export const paymentAttempt = payment.extend({ accepted: z.boolean(), id: uuid });
+
 export const errorEnvelope = z.object({
   error: z.object({ code: z.string(), message: z.string() }),
 });
 
 export type Article = z.infer<typeof article>;
 
-export type ArticleConfiguration = z.infer<typeof configureArticle>;
-
 export type ArticleCreate = z.infer<typeof articleCreate>;
 
 export type ArticlePreview = z.infer<typeof articlePreview>;
+
+export type Actor = z.infer<typeof actor>;
 
 export type BillingDetails = z.infer<typeof billingDetails>;
 
