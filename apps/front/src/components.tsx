@@ -1,11 +1,18 @@
-import type { Article, BillingDetails, Sale } from '@checkoff/contracts';
+import type { SubmitEvent } from 'react';
 import { useState } from 'react';
-import type { FormEvent } from 'react';
 
-export const money = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format;
+import type { Article, BillingDetails, PricedArticle, Sale } from '@checkoff/contracts';
+
+const euros = new Intl.NumberFormat('fr-FR', { currency: 'EUR', style: 'currency' });
+
+export const money = (value: number) => euros.format(value);
+
 export const displayPrice = (value: number) => money(value / 100);
 
-export function tenderedCents(input: string): number | null {
+export const isPriced = (article: Article): article is Article & PricedArticle =>
+  article.unitPriceCents !== null && article.vatRateBps !== null;
+
+export function tenderedCents(input: string): null | number {
   const normalized = input.trim().replace(',', '.');
   const match = /^(\d+)(?:\.(\d{0,2}))?$/.exec(normalized);
   if (!match) return null;
@@ -13,10 +20,23 @@ export function tenderedCents(input: string): number | null {
   return Number.isSafeInteger(value) && value <= 1_000_000_000 ? value : null;
 }
 
+/** Lit un champ texte d'un formulaire ; un champ absent ou un fichier donne une chaîne vide. */
+export function formText(data: FormData, name: string): string {
+  const value = data.get(name);
+  return typeof value === 'string' ? value : '';
+}
+
 export function displayError(error: unknown): string {
   return error instanceof Error && error.name !== 'TimeoutError'
     ? error.message
     : 'La caisse ne répond pas. Réessaie.';
+}
+
+function normalize(value: string): string {
+  return value
+    .normalize('NFD')
+    .replaceAll(/\p{Diacritic}/gu, '')
+    .toLowerCase();
 }
 
 function glyph(article: Article): string {
@@ -28,22 +48,17 @@ function glyph(article: Article): string {
 }
 
 export function Catalog({
-  items,
-  selected,
   choose,
   disabled,
-}: {
+  items,
+  selected,
+}: Readonly<{
+  choose: (article: Article) => void;
+  disabled: boolean;
   items: Article[];
   selected?: string;
-  choose(article: Article): void;
-  disabled: boolean;
-}) {
+}>) {
   const [search, setSearch] = useState('');
-  const normalize = (value: string) =>
-    value
-      .normalize('NFD')
-      .replace(/\p{Diacritic}/gu, '')
-      .toLowerCase();
   const query = normalize(search.trim());
   const visible = items.filter((article) =>
     normalize([article.name, article.gencod, article.brand, article.category].join(' ')).includes(
@@ -51,13 +66,15 @@ export function Catalog({
     ),
   );
   return (
-    <section className="panel catalog" aria-label="Catalogue">
+    <section aria-label="Catalogue" className="panel catalog">
       <label className="field search">
         <span>Rechercher un article</span>
         <input
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          onChange={(event) => {
+            setSearch(event.target.value);
+          }}
           placeholder="Nom ou code-barres"
+          value={search}
         />
       </label>
       <h2>Catalogue</h2>
@@ -65,37 +82,43 @@ export function Catalog({
         {visible.map((article) => (
           <li key={article.gencod}>
             <button
-              type="button"
-              className="article-choice"
               aria-pressed={selected === article.gencod}
-              onClick={() => choose(article)}
-              disabled={disabled}
+              className="article-choice"
+              disabled={disabled || !isPriced(article)}
+              onClick={() => {
+                choose(article);
+              }}
+              type="button"
             >
-              <span className="product-glyph" aria-hidden="true">
+              <span aria-hidden="true" className="product-glyph">
                 {glyph(article)}
               </span>
               <span className="article-name">{article.name}</span>
-              <strong>{displayPrice(article.unitPriceCents)}</strong>
+              <strong>
+                {isPriced(article) ? displayPrice(article.unitPriceCents) : 'À configurer'}
+              </strong>
             </button>
           </li>
         ))}
       </ul>
-      {!visible.length && <p className="muted">Aucun article trouvé.</p>}
+      {visible.length === 0 && <p className="muted">Aucun article trouvé.</p>}
     </section>
   );
 }
 
-export function ArticleCard({ article }: { article: Article | null }) {
+export function ArticleCard({ article }: Readonly<{ article: Article | null }>) {
   return (
-    <section className="panel article-card" aria-label="Article sélectionné">
-      <div className="article-visual" aria-hidden="true">
+    <section aria-label="Article sélectionné" className="panel article-card">
+      <div aria-hidden="true" className="article-visual">
         {article ? glyph(article) : '▦'}
       </div>
       {article ? (
         <div>
           <h2>{article.name}</h2>
           <p className="muted code">GENCOD {article.gencod}</p>
-          <strong className="unit-price">{displayPrice(article.unitPriceCents)}</strong>
+          <strong className="unit-price">
+            {isPriced(article) ? displayPrice(article.unitPriceCents) : 'Prix et TVA à renseigner'}
+          </strong>
         </div>
       ) : (
         <div>
@@ -107,29 +130,34 @@ export function ArticleCard({ article }: { article: Article | null }) {
   );
 }
 
+const keyLabels: Partial<Record<string, string>> = {
+  '⌫': 'Effacer le dernier chiffre',
+  C: 'Vider la saisie',
+};
+
 const keys = ['1', '2', '3', '⌫', '4', '5', '6', 'C', '7', '8', '9', 'Entrée', '.', '0', '00'];
 
 export function Keypad({
-  onKey,
   decimal,
   disabled,
-}: {
-  onKey(key: string): void;
+  onKey,
+}: Readonly<{
   decimal: boolean;
   disabled: boolean;
-}) {
+  onKey: (key: string) => void;
+}>) {
   return (
-    <div className="keypad" role="group" aria-label="Pavé numérique">
+    <div aria-label="Pavé numérique" className="keypad" role="group">
       {keys.map((key) => (
         <button
-          type="button"
-          key={key}
+          aria-label={keyLabels[key]}
           className={key === 'Entrée' ? 'key enter' : 'key'}
-          aria-label={
-            key === '⌫' ? 'Effacer le dernier chiffre' : key === 'C' ? 'Vider la saisie' : undefined
-          }
           disabled={disabled || (key === '.' && !decimal)}
-          onClick={() => onKey(key)}
+          key={key}
+          onClick={() => {
+            onKey(key);
+          }}
+          type="button"
         >
           {key}
         </button>
@@ -139,16 +167,16 @@ export function Keypad({
 }
 
 export function Basket({
-  sale,
-  change,
   busy,
-}: {
-  sale: Sale | null;
-  change(code: string, quantity: number): void;
+  change,
+  sale,
+}: Readonly<{
   busy: boolean;
-}) {
+  change: (code: string, quantity: number) => void;
+  sale: null | Sale;
+}>) {
   return (
-    <section className="panel basket" aria-label="Panier">
+    <section aria-label="Panier" className="panel basket">
       <div className="basket-header">
         <h2>Panier</h2>
         <span>{sale?.totals.itemCount ?? 0} article(s)</span>
@@ -163,19 +191,23 @@ export function Basket({
               </div>
               <div className="quantity">
                 <button
-                  type="button"
                   aria-label={'Retirer un ' + line.name}
                   disabled={busy || sale.status === 'paid'}
-                  onClick={() => change(line.gencod, line.quantity - 1)}
+                  onClick={() => {
+                    change(line.gencod, line.quantity - 1);
+                  }}
+                  type="button"
                 >
                   −
                 </button>
                 <span>{line.quantity}</span>
                 <button
-                  type="button"
                   aria-label={'Ajouter un ' + line.name}
                   disabled={busy || sale.status === 'paid'}
-                  onClick={() => change(line.gencod, line.quantity + 1)}
+                  onClick={() => {
+                    change(line.gencod, line.quantity + 1);
+                  }}
+                  type="button"
                 >
                   +
                 </button>
@@ -203,37 +235,42 @@ export function Basket({
 
 export function LoginForm({
   onLogin,
-}: {
-  onLogin(username: string, password: string): Promise<void>;
-}) {
+}: Readonly<{
+  onLogin: (username: string, password: string) => Promise<void>;
+}>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     setBusy(true);
     setError('');
     try {
-      await onLogin(String(data.get('username')), String(data.get('password')));
-    } catch (reason) {
-      setError(displayError(reason));
+      await onLogin(formText(data, 'username'), formText(data, 'password'));
+    } catch (error_) {
+      setError(displayError(error_));
     } finally {
       setBusy(false);
     }
   }
   return (
-    <form className="panel login" onSubmit={submit}>
+    <form
+      className="panel login"
+      onSubmit={(event) => {
+        void submit(event);
+      }}
+    >
       <h1>Connexion à la caisse</h1>
       <label className="field">
         Identifiant
-        <input name="username" autoComplete="username" required />
+        <input autoComplete="username" name="username" required />
       </label>
       <label className="field">
         Mot de passe
-        <input name="password" type="password" autoComplete="current-password" required />
+        <input autoComplete="current-password" name="password" required type="password" />
       </label>
       {error && (
-        <p role="alert" className="error">
+        <p className="error" role="alert">
           {error}
         </p>
       )}
@@ -245,28 +282,28 @@ export function LoginForm({
 }
 
 export function BillingForm({
-  submit,
   disabled,
-}: {
-  submit(input: BillingDetails): void;
+  submit,
+}: Readonly<{
   disabled: boolean;
-}) {
+  submit: (input: BillingDetails) => void;
+}>) {
   return (
     <form
       className="inline-form"
       onSubmit={(event) => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
-        submit({ name: String(form.get('name')), address: String(form.get('address')) });
+        submit({ address: formText(form, 'address'), name: formText(form, 'name') });
       }}
     >
       <label className="field">
         Nom du client
-        <input name="name" maxLength={120} required />
+        <input maxLength={120} name="name" required />
       </label>
       <label className="field">
         Adresse de facturation
-        <input name="address" maxLength={240} required />
+        <input maxLength={240} name="address" required />
       </label>
       <button disabled={disabled}>Émettre la facture</button>
     </form>

@@ -1,40 +1,52 @@
+import type { JobsOptions } from 'bullmq';
+import type { PoolClient } from 'pg';
+import { Pool } from 'pg';
+
 import type {
-  Article,
   Delivery,
   DocumentType,
   Invoice,
+  PricedArticle,
   Receipt,
   Sale,
   User,
 } from '@checkoff/contracts';
 import { calculate, DomainError } from '@checkoff/contracts';
-import type { JobsOptions } from 'bullmq';
-import { Pool } from 'pg';
-import type { PoolClient } from 'pg';
 
 export type Queryable = Pick<PoolClient, 'query'>;
-export type SaleRow = {
-  id: string;
+
+export interface SaleRow {
   cashierId: string;
   createdAt: Date;
+  id: string;
+  loyaltyCode: null | string;
+  loyaltyId: null | string;
   paidAt: Date | null;
-  loyaltyId: string | null;
-  loyaltyCode: string | null;
-  seller: Receipt['seller'] | null;
-};
-export type RenderJob = { deliveryId: string; generation: number };
+  seller: null | Receipt['seller'];
+}
+
+export interface RenderJob {
+  deliveryId: string;
+  generation: number;
+}
+
 export const queueName = 'receipt-email';
+
 export const queuePrefix = 'checkoff:queue';
+
 export const queueOptions: JobsOptions = {
   attempts: 4,
-  backoff: { type: 'exponential', delay: 2_000 },
+  backoff: { delay: 2000, type: 'exponential' },
   removeOnComplete: { age: 86_400 },
   removeOnFail: { age: 604_800 },
 };
+
 export const productColumns =
   'gencod, name, brand, category, unit_price_cents AS "unitPriceCents", vat_rate_bps AS "vatRateBps"';
+
 export const saleColumns = `s.id, s.cashier_id AS "cashierId", s.created_at AS "createdAt", s.paid_at AS "paidAt",
   s.loyalty_id AS "loyaltyId", c.code AS "loyaltyCode", s.seller`;
+
 export const userColumns = 'id, username, role, active';
 
 export function required(key: string, minimumLength = 1): string {
@@ -58,10 +70,14 @@ export function instanceId(): string {
 export class Database {
   readonly pool = new Pool({
     connectionString: required('DATABASE_URL'),
+    connectionTimeoutMillis: 4000,
     max: fromEnvInt('DB_POOL_SIZE', 8),
-    connectionTimeoutMillis: 4_000,
     statement_timeout: 10_000,
   });
+
+  async onApplicationShutdown(): Promise<void> {
+    await this.pool.end();
+  }
 
   async transaction<T>(run: (client: Queryable) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
@@ -76,10 +92,6 @@ export class Database {
     } finally {
       client.release();
     }
-  }
-
-  async onApplicationShutdown(): Promise<void> {
-    await this.pool.end();
   }
 }
 
@@ -105,13 +117,12 @@ export async function readSale(
 export async function readSaleLines(
   db: Queryable,
   saleId: string,
-): Promise<Array<Article & { quantity: number }>> {
-  return (
-    await db.query<Article & { quantity: number }>(
-      `SELECT ${productColumns}, quantity FROM sale_lines WHERE sale_id = $1 ORDER BY gencod`,
-      [saleId],
-    )
-  ).rows;
+): Promise<(PricedArticle & { quantity: number })[]> {
+  const { rows } = await db.query<PricedArticle & { quantity: number }>(
+    `SELECT ${productColumns}, quantity FROM sale_lines WHERE sale_id = $1 ORDER BY gencod`,
+    [saleId],
+  );
+  return rows;
 }
 
 type StoredPayment = Omit<NonNullable<Sale['payment']>, 'processedAt'> & { processedAt: Date };
@@ -121,21 +132,21 @@ const paymentColumns = `method, amount_cents AS "amountCents", tendered_cents AS
 
 function presentSale(
   row: SaleRow,
-  products: Array<Article & { quantity: number }>,
+  products: (PricedArticle & { quantity: number })[],
   transaction?: StoredPayment,
 ): Sale {
   return {
     ...calculate(products),
-    id: row.id,
     cashierId: row.cashierId,
-    loyaltyCode: row.loyaltyCode,
     createdAt: row.createdAt.toISOString(),
+    id: row.id,
+    loyaltyCode: row.loyaltyCode,
     paidAt: row.paidAt?.toISOString() ?? null,
-    status: row.paidAt ? 'paid' : 'open',
     payment:
       transaction && row.paidAt
         ? { ...transaction, processedAt: transaction.processedAt.toISOString() }
         : null,
+    status: row.paidAt ? 'paid' : 'open',
   };
 }
 
@@ -151,9 +162,9 @@ export async function saleDetails(db: Queryable, row: SaleRow): Promise<Sale> {
 }
 
 export async function saleSummaries(db: Queryable, rows: SaleRow[]) {
-  if (!rows.length) return [];
+  if (rows.length === 0) return [];
   const ids = rows.map(({ id }) => id);
-  const products = await db.query<Article & { quantity: number; saleId: string }>(
+  const products = await db.query<PricedArticle & { quantity: number; saleId: string }>(
     `SELECT sale_id AS "saleId", ${productColumns}, quantity
      FROM sale_lines WHERE sale_id=ANY($1::uuid[]) ORDER BY gencod`,
     [ids],
@@ -163,7 +174,7 @@ export async function saleSummaries(db: Queryable, rows: SaleRow[]) {
      WHERE sale_id=ANY($1::uuid[]) AND accepted`,
     [ids],
   );
-  const bySale = new Map<string, Array<Article & { quantity: number }>>();
+  const bySale = new Map<string, (PricedArticle & { quantity: number })[]>();
   for (const { saleId, ...line } of products.rows) {
     const lines = bySale.get(saleId);
     if (lines) lines.push(line);
@@ -200,20 +211,20 @@ export async function readReceipt(
   const invoice = type === 'invoice' ? await readInvoice(db, row.id) : null;
   if (type === 'invoice' && !invoice)
     throw new DomainError(404, 'invoice_not_found', 'Facture inconnue.');
-  return { sale: await saleDetails(db, row), type, seller: row.seller, invoice };
+  return { invoice, sale: await saleDetails(db, row), seller: row.seller, type };
 }
 
 export async function renderReceipt(payload: Receipt): Promise<Buffer> {
   try {
     const response = await fetch(new URL('/internal/receipt', required('RECEIPT_URL')), {
-      method: 'POST',
+      body: JSON.stringify(payload),
       headers: {
         'content-type': 'application/json',
         'x-checkoff-internal': required('INTERNAL_TOKEN', 32),
       },
-      body: JSON.stringify(payload),
+      method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(5000),
     });
     if (response.ok && response.headers.get('content-type')?.startsWith('application/pdf')) {
       return Buffer.from(await response.arrayBuffer());
@@ -229,8 +240,10 @@ export async function renderReceipt(payload: Receipt): Promise<Buffer> {
 }
 
 type DeliveryRow = Omit<Delivery, 'sentAt'> & { sentAt: Date | null };
+
 export const deliveryColumns =
   'id, status, attempts, sent_at AS "sentAt", last_error AS "lastError", worker_instance AS "workerInstance"';
+
 export function publicDelivery(row: DeliveryRow): Delivery {
   return { ...row, sentAt: row.sentAt?.toISOString() ?? null };
 }

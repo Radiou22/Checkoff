@@ -1,5 +1,8 @@
+import { Injectable } from '@nestjs/common';
+
 import type { BillingDetails, DocumentType, PaymentInput, Sale, User } from '@checkoff/contracts';
 import { calculate, DomainError } from '@checkoff/contracts';
+import type { Queryable, SaleRow } from '@checkoff/infra';
 import {
   Database,
   deliveryFor,
@@ -12,8 +15,6 @@ import {
   saleDetails,
   saleSummaries,
 } from '@checkoff/infra';
-import type { Queryable, SaleRow } from '@checkoff/infra';
-import { Injectable } from '@nestjs/common';
 
 import { articleFor } from './catalog.js';
 
@@ -72,81 +73,28 @@ export class SalesService {
     });
   }
 
-  async find(id: string, actor: User): Promise<Sale> {
-    return this.db.transaction(async (tx) => saleDetails(tx, await readSale(tx, id, actor, true)));
+  async delivery(id: string, type: DocumentType, actor: User) {
+    await readSale(this.db.pool, id, actor);
+    return deliveryFor(this.db.pool, id, type);
   }
 
-  async list(actor: User, after?: string) {
+  async enqueue(id: string, type: DocumentType, actor: User) {
     return this.db.transaction(async (tx) => {
-      await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      const cursor = after ? await readSale(tx, after, actor) : null;
-      const { rows } = await tx.query<SaleRow>(
-        `SELECT ${saleColumns} FROM sales s LEFT JOIN loyalty_cards c ON c.id=s.loyalty_id
-         WHERE ($1::uuid IS NULL OR s.cashier_id=$1)
-           AND ($2::timestamptz IS NULL OR (s.created_at,s.id)<($2,$3::uuid))
-         ORDER BY s.created_at DESC, s.id DESC LIMIT 101`,
-        [actor.role === 'admin' ? null : actor.id, cursor?.createdAt ?? null, cursor?.id ?? null],
-      );
-      const items = await saleSummaries(tx, rows.slice(0, 100));
-      return { items, nextAfter: rows[100] ? (items[99]?.id ?? null) : null };
-    });
-  }
-
-  async setLine(saleId: string, gencod: string, quantity: number, actor: User): Promise<Sale> {
-    return this.db.transaction(async (tx) => {
-      const row = await readSale(tx, saleId, actor, true);
-      open(row);
-      const lines = await readSaleLines(tx, row.id);
-      const existing = lines.find((line) => line.gencod === gencod);
-      if (!existing && lines.length >= 100)
-        throw new DomainError(400, 'too_many_lines', 'Maximum de 100 lignes.');
-      const product = existing ?? (await articleFor(tx, gencod));
-      const { totals } = calculate([
-        ...lines.filter((line) => line.gencod !== gencod),
-        { ...product, quantity },
-      ]);
-      if (totals.totalCents > 1_000_000_000)
-        throw new DomainError(400, 'checkout_amount', 'Montant du panier trop élevé.');
+      const row = await readSale(tx, id, actor, true);
+      if (!row.paidAt) throw new DomainError(409, 'checkout_unpaid', 'La vente doit être réglée.');
+      if (!row.loyaltyId)
+        throw new DomainError(409, 'loyalty_card_required', 'Aucune carte de fidélité associée.');
+      if (type === 'invoice' && !(await readInvoice(tx, id))) {
+        throw new DomainError(404, 'invoice_not_found', 'Facture inconnue.');
+      }
       await tx.query(
-        `INSERT INTO sale_lines (sale_id,gencod,name,brand,category,unit_price_cents,vat_rate_bps,quantity)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-         ON CONFLICT (sale_id,gencod) DO UPDATE SET quantity=excluded.quantity`,
-        [
-          saleId,
-          gencod,
-          product.name,
-          product.brand,
-          product.category,
-          product.unitPriceCents,
-          product.vatRateBps,
-          quantity,
-        ],
+        `INSERT INTO deliveries (sale_id,type) VALUES ($1,$2)
+         ON CONFLICT (sale_id,type) DO UPDATE SET status='pending', generation=deliveries.generation+1,
+           attempts=0, dispatch_after=now(), last_error=null, worker_instance=null
+         WHERE deliveries.status='failed'`,
+        [id, type],
       );
-      return saleDetails(tx, row);
-    });
-  }
-
-  async removeLine(id: string, gencod: string, actor: User): Promise<Sale> {
-    return this.db.transaction(async (tx) => {
-      const row = await readSale(tx, id, actor, true);
-      open(row);
-      await tx.query('DELETE FROM sale_lines WHERE sale_id=$1 AND gencod=$2', [id, gencod]);
-      return saleDetails(tx, row);
-    });
-  }
-
-  async linkCard(id: string, code: string | null, actor: User): Promise<Sale> {
-    return this.db.transaction(async (tx) => {
-      const row = await readSale(tx, id, actor, true);
-      open(row);
-      const card = code
-        ? (await tx.query<{ id: string }>('SELECT id FROM loyalty_cards WHERE code=$1', [code]))
-            .rows[0]
-        : null;
-      if (code && !card)
-        throw new DomainError(404, 'loyalty_card_not_found', 'Carte de fidélité inconnue.');
-      await tx.query('UPDATE sales SET loyalty_id=$2 WHERE id=$1', [id, card?.id ?? null]);
-      return saleDetails(tx, { ...row, loyaltyId: card?.id ?? null, loyaltyCode: code });
+      return deliveryFor(tx, id, type);
     });
   }
 
@@ -167,7 +115,8 @@ export class SalesService {
         }
         return sale;
       }
-      if (!sale.lines.length) throw new DomainError(409, 'empty_checkout', 'Le panier est vide.');
+      if (sale.lines.length === 0)
+        throw new DomainError(409, 'empty_checkout', 'Le panier est vide.');
       const amount = sale.totals.totalCents;
       const decision = paymentDecision(input, amount);
       await subtractInventory(tx, sale.lines, decision.accepted);
@@ -181,8 +130,8 @@ export class SalesService {
       if (!attempt) throw new Error('Payment attempt was not registered.');
       if (!decision.accepted) return null;
       const seller = {
-        name: process.env.STORE_NAME || 'Checkoff',
         address: process.env.STORE_ADDRESS || '',
+        name: process.env.STORE_NAME || 'Checkoff',
         taxId: process.env.STORE_TAX_ID || '',
       };
       await tx.query('UPDATE sales SET paid_at=$2,seller=$3 WHERE id=$1', [
@@ -192,14 +141,14 @@ export class SalesService {
       ]);
       return {
         ...sale,
-        status: 'paid' as const,
         paidAt: attempt.processedAt.toISOString(),
         payment: {
           ...input,
-          changeCents: decision.changeCents,
           amountCents: amount,
+          changeCents: decision.changeCents,
           processedAt: attempt.processedAt.toISOString(),
         },
+        status: 'paid' as const,
       };
     });
     if (!result)
@@ -209,6 +158,10 @@ export class SalesService {
         'Le montant présenté ne permet pas de valider le paiement.',
       );
     return result;
+  }
+
+  async find(id: string, actor: User): Promise<Sale> {
+    return this.db.transaction(async (tx) => saleDetails(tx, await readSale(tx, id, actor, true)));
   }
 
   async issueInvoice(id: string, input: BillingDetails, actor: User) {
@@ -233,34 +186,98 @@ export class SalesService {
     });
   }
 
+  async linkCard(id: string, code: null | string, actor: User): Promise<Sale> {
+    return this.db.transaction(async (tx) => {
+      const row = await readSale(tx, id, actor, true);
+      open(row);
+      let card: undefined | { id: string };
+      if (code) {
+        const cards = await tx.query<{ id: string }>('SELECT id FROM loyalty_cards WHERE code=$1', [
+          code,
+        ]);
+        card = cards.rows[0];
+      }
+      if (code && !card)
+        throw new DomainError(404, 'loyalty_card_not_found', 'Carte de fidélité inconnue.');
+      await tx.query('UPDATE sales SET loyalty_id=$2 WHERE id=$1', [id, card?.id ?? null]);
+      return saleDetails(tx, { ...row, loyaltyCode: code, loyaltyId: card?.id ?? null });
+    });
+  }
+
+  async list(actor: User, after?: string) {
+    return this.db.transaction(async (tx) => {
+      await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+      const cursor = after ? await readSale(tx, after, actor) : null;
+      const { rows } = await tx.query<SaleRow>(
+        `SELECT ${saleColumns} FROM sales s LEFT JOIN loyalty_cards c ON c.id=s.loyalty_id
+         WHERE ($1::uuid IS NULL OR s.cashier_id=$1)
+           AND ($2::timestamptz IS NULL OR (s.created_at,s.id)<($2,$3::uuid))
+         ORDER BY s.created_at DESC, s.id DESC LIMIT 101`,
+        [actor.role === 'admin' ? null : actor.id, cursor?.createdAt ?? null, cursor?.id ?? null],
+      );
+      const items = await saleSummaries(tx, rows.slice(0, 100));
+      return { items, nextAfter: rows[100] ? (items[99]?.id ?? null) : null };
+    });
+  }
+
   async pdf(id: string, type: DocumentType, actor: User): Promise<Buffer> {
     const sale = await readSale(this.db.pool, id, actor);
     const receipt = await readReceipt(this.db.pool, sale, type);
     return renderReceipt(receipt);
   }
 
-  async enqueue(id: string, type: DocumentType, actor: User) {
+  async removeLine(id: string, gencod: string, actor: User): Promise<Sale> {
     return this.db.transaction(async (tx) => {
       const row = await readSale(tx, id, actor, true);
-      if (!row.paidAt) throw new DomainError(409, 'checkout_unpaid', 'La vente doit être réglée.');
-      if (!row.loyaltyId)
-        throw new DomainError(409, 'loyalty_card_required', 'Aucune carte de fidélité associée.');
-      if (type === 'invoice' && !(await readInvoice(tx, id))) {
-        throw new DomainError(404, 'invoice_not_found', 'Facture inconnue.');
-      }
-      await tx.query(
-        `INSERT INTO deliveries (sale_id,type) VALUES ($1,$2)
-         ON CONFLICT (sale_id,type) DO UPDATE SET status='pending', generation=deliveries.generation+1,
-           attempts=0, dispatch_after=now(), last_error=null, worker_instance=null
-         WHERE deliveries.status='failed'`,
-        [id, type],
-      );
-      return deliveryFor(tx, id, type);
+      open(row);
+      await tx.query('DELETE FROM sale_lines WHERE sale_id=$1 AND gencod=$2', [id, gencod]);
+      return saleDetails(tx, row);
     });
   }
 
-  async delivery(id: string, type: DocumentType, actor: User) {
-    await readSale(this.db.pool, id, actor);
-    return deliveryFor(this.db.pool, id, type);
+  async setLine(saleId: string, gencod: string, quantity: number, actor: User): Promise<Sale> {
+    return this.db.transaction(async (tx) => {
+      const row = await readSale(tx, saleId, actor, true);
+      open(row);
+      const lines = await readSaleLines(tx, row.id);
+      const existing = lines.find((line) => line.gencod === gencod);
+      if (!existing && lines.length >= 100)
+        throw new DomainError(400, 'too_many_lines', 'Maximum de 100 lignes.');
+      const product = existing ?? (await articleFor(tx, gencod));
+      if (product.unitPriceCents === null || product.vatRateBps === null) {
+        throw new DomainError(
+          409,
+          'article_pricing_required',
+          'Renseigne le prix et la TVA de cet article avant de le vendre.',
+        );
+      }
+      const { totals } = calculate([
+        ...lines.filter((line) => line.gencod !== gencod),
+        {
+          ...product,
+          quantity,
+          unitPriceCents: product.unitPriceCents,
+          vatRateBps: product.vatRateBps,
+        },
+      ]);
+      if (totals.totalCents > 1_000_000_000)
+        throw new DomainError(400, 'checkout_amount', 'Montant du panier trop élevé.');
+      await tx.query(
+        `INSERT INTO sale_lines (sale_id,gencod,name,brand,category,unit_price_cents,vat_rate_bps,quantity)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (sale_id,gencod) DO UPDATE SET quantity=excluded.quantity`,
+        [
+          saleId,
+          gencod,
+          product.name,
+          product.brand,
+          product.category,
+          product.unitPriceCents,
+          product.vatRateBps,
+          quantity,
+        ],
+      );
+      return saleDetails(tx, row);
+    });
   }
 }

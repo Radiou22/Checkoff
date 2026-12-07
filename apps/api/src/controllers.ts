@@ -27,21 +27,25 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 
-import { Admin, AuthService, CurrentActor, Public } from './auth.js';
 import type { Actor } from './auth.js';
+import { Admin, AuthService, CurrentActor, Public } from './auth.js';
 import { CatalogService } from './catalog.js';
 import {
+  ArticleCreateDto,
   ArticleDto,
+  ArticleImportDto,
   ArticlePatchDto,
   ArticlesDto,
   BillingDto,
   CodeParam,
+  ConfigureArticleDto,
   DeliveryDto,
   DocumentParam,
   ErrorDto,
   GencodCursor,
   GencodParam,
   IdParam,
+  ImportedArticleDto,
   InvoiceDto,
   LineParam,
   LoginDto,
@@ -64,240 +68,268 @@ import {
   UsersDto,
   UserStateDto,
 } from './dtos.js';
+import { OpenFoodFactsService } from './open-food-facts.js';
 import { SalesService } from './sales.js';
 
-@ApiTags('Authentification')
 @ApiBadRequestResponse({ type: ErrorDto })
+@ApiTags('Authentification')
 @ApiUnauthorizedResponse({ type: ErrorDto })
 @Controller('api/auth')
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
-  @Public()
-  @Post('login')
   @ApiCreatedResponse({ type: SessionDto })
+  @Post('login')
+  @Public()
   login(@Ip() ip: string, @Body() input: LoginDto) {
     return this.auth.login(ip, input);
   }
 
-  @Get('me')
-  @ApiBearerAuth()
-  @ApiOkResponse({ type: UserDto })
-  me(@CurrentActor() { id, username, role, active }: Actor) {
-    return { id, username, role, active };
-  }
-
-  @Post('logout')
-  @HttpCode(204)
   @ApiBearerAuth()
   @ApiResponse({ status: 204 })
+  @HttpCode(204)
+  @Post('logout')
   logout(@CurrentActor() actor: Actor) {
     return this.auth.logout(actor);
   }
+
+  @ApiBearerAuth()
+  @ApiOkResponse({ type: UserDto })
+  @Get('me')
+  me(@CurrentActor() { active, id, role, username }: Actor) {
+    return { active, id, role, username };
+  }
 }
 
-@ApiTags('Utilisateurs')
+@Admin()
 @ApiBearerAuth()
 @ApiForbiddenResponse({ type: ErrorDto })
-@Admin()
+@ApiTags('Utilisateurs')
 @Controller('api/users')
 export class UsersController {
   constructor(private readonly auth: AuthService) {}
 
-  @Get()
   @ApiOkResponse({ type: UsersDto })
+  @Get()
   all(@Query() { after }: UserCursor) {
     return this.auth.list(after);
   }
 
-  @Post()
   @ApiCreatedResponse({ type: UserDto })
+  @Post()
   create(@Body() input: UserInputDto) {
     return this.auth.create(input);
   }
 
-  @Patch(':id')
   @ApiOkResponse({ type: UserDto })
+  @Patch(':id')
   setActive(@Param() { id }: IdParam, @Body() { active }: UserStateDto) {
     return this.auth.setActive(id, active);
   }
 }
 
-@ApiTags('Catalogue et stock')
-@ApiBearerAuth()
 @ApiBadRequestResponse({ type: ErrorDto })
-@ApiUnauthorizedResponse({ type: ErrorDto })
+@ApiBearerAuth()
 @ApiNotFoundResponse({ type: ErrorDto })
+@ApiTags('Catalogue et stock')
+@ApiUnauthorizedResponse({ type: ErrorDto })
 @Controller('api')
 export class CatalogController {
-  constructor(private readonly catalog: CatalogService) {}
+  constructor(
+    private readonly catalog: CatalogService,
+    private readonly openFoodFacts: OpenFoodFactsService,
+  ) {}
 
-  @Get('articles')
-  @ApiOkResponse({ type: ArticlesDto })
-  list(@Query() { after }: GencodCursor) {
-    return this.catalog.list(after);
+  @Admin()
+  @ApiOkResponse({ type: ArticleDto })
+  @ApiOperation({
+    description:
+      'expectedOnHand reprend le stock affiché lors de la saisie. Si une vente ou une autre modification l’a changé entre-temps, la requête est refusée avec 409 stock_changed et rien n’est enregistré.',
+    summary: 'Enregistrer le prix de vente, la TVA et le stock',
+  })
+  @ApiResponse({ status: 409, type: ErrorDto })
+  @Put('articles/:gencod/configuration')
+  configure(@Param() { gencod }: GencodParam, @Body() input: ConfigureArticleDto) {
+    return this.catalog.configure(gencod, input);
   }
 
-  @Get('articles/:gencod')
+  @Admin()
+  @ApiCreatedResponse({ type: ArticleDto })
+  @Post('articles')
+  create(@Body() product: ArticleCreateDto) {
+    return this.catalog.create(product);
+  }
+
   @ApiOkResponse({ type: ArticleDto })
+  @Get('articles/:gencod')
   find(@Param() { gencod }: GencodParam) {
     return this.catalog.find(gencod);
   }
 
   @Admin()
-  @Post('articles')
-  @ApiCreatedResponse({ type: ArticleDto })
-  create(@Body() product: ArticleDto) {
-    return this.catalog.create(product);
+  @ApiOkResponse({ type: ImportedArticleDto })
+  @ApiOperation({ summary: 'Importer un article Open Food Facts par GENCOD' })
+  @ApiResponse({ status: 429, type: ErrorDto })
+  @ApiResponse({ status: 503, type: ErrorDto })
+  @HttpCode(200)
+  @Post('articles/import')
+  importArticle(@Body() { gencod }: ArticleImportDto) {
+    return this.openFoodFacts.import(gencod);
   }
 
-  @Admin()
-  @Patch('articles/:gencod')
-  @ApiOkResponse({ type: ArticleDto })
-  update(@Param() { gencod }: GencodParam, @Body() patch: ArticlePatchDto) {
-    return this.catalog.update(gencod, patch);
-  }
-
-  @Get('stock')
   @ApiOkResponse({ type: StocksDto })
+  @Get('stock')
   inventory(@Query() { after }: GencodCursor) {
     return this.catalog.inventory(after);
   }
 
-  @Get('stock/:gencod')
+  @ApiOkResponse({ type: ArticlesDto })
+  @Get('articles')
+  list(@Query() { after }: GencodCursor) {
+    return this.catalog.list(after);
+  }
+
+  @Admin()
   @ApiOkResponse({ type: StockDto })
+  @Put('stock/:gencod')
+  setStock(@Param() { gencod }: GencodParam, @Body() { onHand }: StockInputDto) {
+    return this.catalog.setStock(gencod, onHand);
+  }
+
+  @ApiOkResponse({ type: StockDto })
+  @Get('stock/:gencod')
   stock(@Param() { gencod }: GencodParam) {
     return this.catalog.stock(gencod);
   }
 
   @Admin()
-  @Put('stock/:gencod')
-  @ApiOkResponse({ type: StockDto })
-  setStock(@Param() { gencod }: GencodParam, @Body() { onHand }: StockInputDto) {
-    return this.catalog.setStock(gencod, onHand);
+  @ApiOkResponse({ type: ArticleDto })
+  @Patch('articles/:gencod')
+  update(@Param() { gencod }: GencodParam, @Body() patch: ArticlePatchDto) {
+    return this.catalog.update(gencod, patch);
   }
 }
 
-@ApiTags('Fidélité')
 @ApiBearerAuth()
+@ApiTags('Fidélité')
 @Controller('api/loyalty-cards')
 export class LoyaltyController {
   constructor(private readonly catalog: CatalogService) {}
 
-  @Post()
   @ApiCreatedResponse({ type: LoyaltyDto })
+  @Post()
   create(@Body() { code, email }: LoyaltyInputDto) {
     return this.catalog.createCard(code, email);
   }
 
   @Admin()
-  @Patch(':code')
-  @ApiOkResponse({ type: LoyaltyDto })
-  update(@Param() { code }: CodeParam, @Body() { email }: LoyaltyUpdateDto) {
-    return this.catalog.updateCard(code, email);
-  }
-
-  @Admin()
+  @ApiResponse({ status: 204 })
   @Delete(':code')
   @HttpCode(204)
-  @ApiResponse({ status: 204 })
   remove(@Param() { code }: CodeParam) {
     return this.catalog.deleteCard(code);
   }
+
+  @Admin()
+  @ApiOkResponse({ type: LoyaltyDto })
+  @Patch(':code')
+  update(@Param() { code }: CodeParam, @Body() { email }: LoyaltyUpdateDto) {
+    return this.catalog.updateCard(code, email);
+  }
 }
 
-@ApiTags('Caisse')
 @ApiBadRequestResponse({ type: ErrorDto })
-@ApiUnauthorizedResponse({ type: ErrorDto })
+@ApiBearerAuth()
 @ApiConflictResponse({ type: ErrorDto })
 @ApiNotFoundResponse({ type: ErrorDto })
-@ApiBearerAuth()
+@ApiTags('Caisse')
+@ApiUnauthorizedResponse({ type: ErrorDto })
 @Controller('api/checkouts')
 export class SalesController {
   constructor(private readonly sales: SalesService) {}
 
-  @Post()
   @ApiCreatedResponse({ type: SaleDto })
+  @Post()
   create(@CurrentActor() actor: Actor) {
     return this.sales.create(actor);
   }
 
-  @Get()
-  @ApiOkResponse({ type: SalesDto })
-  list(@Query() { after }: SaleCursor, @CurrentActor() actor: Actor) {
-    return this.sales.list(actor, after);
+  @ApiOkResponse({ type: DeliveryDto })
+  @Get(':id/documents/:type/email')
+  delivery(@Param() { id, type }: DocumentParam, @CurrentActor() actor: Actor) {
+    return this.sales.delivery(id, type, actor);
   }
 
-  @Get(':id')
-  @ApiOkResponse({ type: SaleDto })
-  find(@Param() { id }: IdParam, @CurrentActor() actor: Actor) {
-    return this.sales.find(id, actor);
-  }
-
-  @Put(':id/lines/:gencod')
-  @ApiOkResponse({ type: SaleDto })
-  setLine(
-    @Param() { id, gencod }: LineParam,
-    @Body() { quantity }: QuantityDto,
-    @CurrentActor() actor: Actor,
-  ) {
-    return this.sales.setLine(id, gencod, quantity, actor);
-  }
-
-  @Delete(':id/lines/:gencod')
-  @ApiOkResponse({ type: SaleDto })
-  removeLine(@Param() { id, gencod }: LineParam, @CurrentActor() actor: Actor) {
-    return this.sales.removeLine(id, gencod, actor);
-  }
-
-  @Put(':id/loyalty-card')
-  @ApiOkResponse({ type: SaleDto })
-  link(@Param() { id }: IdParam, @Body() { code }: LoyaltyLinkDto, @CurrentActor() actor: Actor) {
-    return this.sales.linkCard(id, code, actor);
-  }
-
-  @Post(':id/finalize')
-  @HttpCode(200)
-  @ApiOperation({
-    summary:
-      'Encaisser la vente. Répéter le même corps pour obtenir le même résultat après une coupure.',
-  })
-  @ApiOkResponse({ type: SaleDto })
-  @ApiResponse({ status: 422, type: ErrorDto })
-  finalize(@Param() { id }: IdParam, @Body() body: PaymentDto, @CurrentActor() actor: Actor) {
-    return this.sales.finalize(id, body, actor);
-  }
-
-  @Put(':id/invoice')
-  @ApiOkResponse({ type: InvoiceDto })
-  issueInvoice(@Param() { id }: IdParam, @Body() input: BillingDto, @CurrentActor() actor: Actor) {
-    return this.sales.issueInvoice(id, input, actor);
-  }
-
-  @Get(':id/documents/:type')
+  @ApiOkResponse({ schema: { format: 'binary', type: 'string' } })
   @ApiProduces('application/pdf')
-  @ApiOkResponse({ schema: { type: 'string', format: 'binary' } })
+  @Get(':id/documents/:type')
   async document(@Param() { id, type }: DocumentParam, @CurrentActor() actor: Actor) {
     const pdf = await this.sales.pdf(id, type, actor);
     return new StreamableFile(pdf, {
-      type: 'application/pdf',
       disposition: `attachment; filename="${type}-${id}.pdf"`,
+      type: 'application/pdf',
     });
   }
 
-  @Post(':id/documents/:type/email')
-  @HttpCode(202)
   @ApiOperation({
     summary: 'Planifier l’envoi SMTP. Consulter la même URL avec GET pour suivre le job.',
   })
   @ApiResponse({ status: 202, type: DeliveryDto })
+  @HttpCode(202)
+  @Post(':id/documents/:type/email')
   enqueue(@Param() { id, type }: DocumentParam, @CurrentActor() actor: Actor) {
     return this.sales.enqueue(id, type, actor);
   }
 
-  @Get(':id/documents/:type/email')
-  @ApiOkResponse({ type: DeliveryDto })
-  delivery(@Param() { id, type }: DocumentParam, @CurrentActor() actor: Actor) {
-    return this.sales.delivery(id, type, actor);
+  @ApiOkResponse({ type: SaleDto })
+  @ApiOperation({
+    summary:
+      'Encaisser la vente. Répéter le même corps pour obtenir le même résultat après une coupure.',
+  })
+  @ApiResponse({ status: 422, type: ErrorDto })
+  @HttpCode(200)
+  @Post(':id/finalize')
+  finalize(@Param() { id }: IdParam, @Body() body: PaymentDto, @CurrentActor() actor: Actor) {
+    return this.sales.finalize(id, body, actor);
+  }
+
+  @ApiOkResponse({ type: SaleDto })
+  @Get(':id')
+  find(@Param() { id }: IdParam, @CurrentActor() actor: Actor) {
+    return this.sales.find(id, actor);
+  }
+
+  @ApiOkResponse({ type: InvoiceDto })
+  @Put(':id/invoice')
+  issueInvoice(@Param() { id }: IdParam, @Body() input: BillingDto, @CurrentActor() actor: Actor) {
+    return this.sales.issueInvoice(id, input, actor);
+  }
+
+  @ApiOkResponse({ type: SaleDto })
+  @Put(':id/loyalty-card')
+  link(@Param() { id }: IdParam, @Body() { code }: LoyaltyLinkDto, @CurrentActor() actor: Actor) {
+    return this.sales.linkCard(id, code, actor);
+  }
+
+  @ApiOkResponse({ type: SalesDto })
+  @Get()
+  list(@Query() { after }: SaleCursor, @CurrentActor() actor: Actor) {
+    return this.sales.list(actor, after);
+  }
+
+  @ApiOkResponse({ type: SaleDto })
+  @Delete(':id/lines/:gencod')
+  removeLine(@Param() { gencod, id }: LineParam, @CurrentActor() actor: Actor) {
+    return this.sales.removeLine(id, gencod, actor);
+  }
+
+  @ApiOkResponse({ type: SaleDto })
+  @Put(':id/lines/:gencod')
+  setLine(
+    @Param() { gencod, id }: LineParam,
+    @Body() { quantity }: QuantityDto,
+    @CurrentActor() actor: Actor,
+  ) {
+    return this.sales.setLine(id, gencod, quantity, actor);
   }
 }

@@ -1,7 +1,8 @@
-import { calculate } from '@checkoff/contracts';
-import type { Article, Delivery, Sale } from '@checkoff/contracts';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+
+import type { Delivery, PricedArticle, Sale } from '@checkoff/contracts';
+import { calculate } from '@checkoff/contracts';
 
 import { App } from './app.js';
 
@@ -9,32 +10,32 @@ const userId = 'de305d54-75b4-431b-adb2-eb6b9e546014';
 const saleId = '6e17c002-fd9d-4271-8204-a19aad5813bc';
 const deliveryId = '4f211367-807d-4f47-8b1d-40c174af441e';
 const date = '2026-11-20T10:00:00.000Z';
-const item: Article = {
+const item: PricedArticle = {
+  brand: 'Verger',
+  category: 'Fruits',
   gencod: '3760123456789',
   name: 'Pommes Pink Lady',
-  category: 'Fruits',
-  brand: 'Verger',
   unitPriceCents: 240,
   vatRateBps: 550,
 };
 
 function session() {
   return {
-    token: 'checkout-jwt',
-    user: { id: userId, username: 'admin', role: 'admin' },
     expiresAt: date,
+    token: 'checkout-jwt',
+    user: { id: userId, role: 'admin', username: 'admin' },
   };
 }
 
 function emptySale(): Sale {
   return {
-    id: saleId,
     cashierId: userId,
     createdAt: date,
-    paidAt: null,
-    status: 'open',
+    id: saleId,
     loyaltyCode: null,
+    paidAt: null,
     payment: null,
+    status: 'open',
     ...calculate([]),
   };
 }
@@ -53,11 +54,11 @@ afterEach(() => {
 it('encaisse un article scanné et suit la file du ticket après une erreur de paiement', async () => {
   let current = emptySale();
   const pending: Delivery = {
-    id: deliveryId,
-    status: 'pending',
     attempts: 0,
-    sentAt: null,
+    id: deliveryId,
     lastError: null,
+    sentAt: null,
+    status: 'pending',
     workerInstance: null,
   };
   const checkout = '/api/checkouts/' + saleId;
@@ -99,15 +100,15 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       expect(input).toEqual({ method: 'cash', tenderedCents: 300 });
       current = {
         ...current,
-        status: 'paid',
         paidAt: date,
         payment: {
-          method: 'cash',
           amountCents: 240,
-          tenderedCents: 300,
           changeCents: 60,
+          method: 'cash',
           processedAt: date,
+          tenderedCents: 300,
         },
+        status: 'paid',
       };
       return Response.json(current);
     }
@@ -115,20 +116,20 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       if (method === 'POST') return Response.json(pending, { status: 202 });
       return Response.json({
         ...pending,
-        status: 'sent',
         attempts: 1,
         sentAt: date,
+        status: 'sent',
         workerInstance: 'worker-1',
       });
     }
     if (path === checkout + '/invoice') {
-      expect(input).toEqual({ name: 'Client Test', address: 'Paris' });
+      expect(input).toEqual({ address: 'Paris', name: 'Client Test' });
       return Response.json({
-        saleId,
-        number: 1,
-        name: 'Client Test',
         address: 'Paris',
         issuedAt: date,
+        name: 'Client Test',
+        number: 1,
+        saleId,
       });
     }
     throw new Error('Unexpected request: ' + path);
@@ -140,11 +141,11 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   const scanner = await screen.findByLabelText('Saisie du code-barres');
   fireEvent.change(scanner, { target: { value: item.gencod } });
   fireEvent.click(screen.getByRole('button', { name: 'Entrée' }));
-  await waitFor(() =>
+  await waitFor(() => {
     expect(
       screen.getByRole<HTMLButtonElement>('button', { name: /Encaisser 2,40/u }).disabled,
-    ).toBe(false),
-  );
+    ).toBe(false);
+  });
 
   fireEvent.click(screen.getByRole('button', { name: 'Fidélité' }));
   fireEvent.change(screen.getByLabelText('Code de carte'), { target: { value: 'DEMO-24' } });

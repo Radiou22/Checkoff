@@ -1,3 +1,6 @@
+import type { SubmitEvent } from 'react';
+import { useRef, useState } from 'react';
+
 import type {
   Article,
   BillingDetails,
@@ -7,9 +10,8 @@ import type {
   SaleSummary,
   User,
 } from '@checkoff/contracts';
-import { useRef, useState } from 'react';
-import type { FormEvent } from 'react';
 
+import { AdminProducts } from './admin-products.js';
 import { ApiError, checkoutApi, login } from './api.js';
 import {
   ArticleCard,
@@ -18,6 +20,8 @@ import {
   Catalog,
   displayError,
   displayPrice,
+  formText,
+  isPriced,
   Keypad,
   LoginForm,
   tenderedCents,
@@ -26,12 +30,12 @@ import {
 type Api = ReturnType<typeof checkoutApi>;
 
 export function App() {
-  const [connection, setConnection] = useState<{
+  const [connection, setConnection] = useState<null | {
     api: Api;
-    user: User;
     articles: Article[];
-    initialSale: Sale | null;
-  } | null>(null);
+    initialSale: null | Sale;
+    user: User;
+  }>(null);
 
   async function connect(username: string, password: string): Promise<void> {
     const session = await login(username, password);
@@ -53,7 +57,12 @@ export function App() {
         <span>{connection ? 'Caisse ouverte · ' + connection.user.username : 'Caisse'}</span>
       </header>
       {connection ? (
-        <Register {...connection} exit={() => setConnection(null)} />
+        <Register
+          {...connection}
+          exit={() => {
+            setConnection(null);
+          }}
+        />
       ) : (
         <main>
           <LoginForm onLogin={connect} />
@@ -63,24 +72,27 @@ export function App() {
   );
 }
 
-type Panel = 'loyalty' | 'payment' | 'history' | null;
+type Panel = 'history' | 'loyalty' | 'payment' | 'products' | null;
 
 function Register({
   api,
-  articles,
-  initialSale,
+  articles: initialArticles,
   exit,
-}: {
+  initialSale,
+  user,
+}: Readonly<{
   api: Api;
   articles: Article[];
-  initialSale: Sale | null;
-  exit(): void;
-}) {
+  exit: () => void;
+  initialSale: null | Sale;
+  user: User;
+}>) {
+  const [articles, setArticles] = useState(initialArticles);
   const [sale, setSale] = useState(initialSale);
   const [selected, setSelected] = useState<Article | null>(initialSale?.lines.at(-1) ?? null);
   const [scan, setScan] = useState('');
   const [amount, setAmount] = useState('');
-  const [method, setMethod] = useState<'cash' | 'card'>('cash');
+  const [method, setMethod] = useState<'card' | 'cash'>('cash');
   const [panel, setPanel] = useState<Panel>(null);
   const [recent, setRecent] = useState<SaleSummary[]>([]);
   const [showInvoice, setShowInvoice] = useState(false);
@@ -102,9 +114,9 @@ function Register({
     setNotice('');
     try {
       await action();
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 401) exit();
-      else setError(displayError(reason));
+    } catch (error_) {
+      if (error_ instanceof ApiError && error_.status === 401) exit();
+      else setError(displayError(error_));
     } finally {
       setBusy(false);
       locked.current = false;
@@ -119,12 +131,22 @@ function Register({
   }
 
   async function add(article: Article) {
+    if (!isPriced(article))
+      throw new Error('Renseigne le prix et la TVA de cet article avant de le vendre.');
     const current = await ensureSale();
     const quantity = current.lines.find((line) => line.gencod === article.gencod)?.quantity ?? 0;
     setSale(await api.line(current.id, article.gencod, quantity + 1));
     setSelected(article);
     setScan('');
     entryRef.current?.focus();
+  }
+
+  function saveProduct(product: Article): void {
+    setArticles((existing) =>
+      [...existing.filter((article) => article.gencod !== product.gencod), product].sort(
+        (left, right) => left.gencod.localeCompare(right.gencod),
+      ),
+    );
   }
 
   function enter(): void {
@@ -178,11 +200,11 @@ function Register({
     });
   }
 
-  function attach(event: FormEvent<HTMLFormElement>): void {
+  function attach(event: SubmitEvent<HTMLFormElement>): void {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const code = String(data.get('code')).trim();
-    const email = String(data.get('email')).trim();
+    const code = formText(data, 'code').trim();
+    const email = formText(data, 'email').trim();
     void run(async () => {
       const current = await ensureSale();
       if (email) await api.createCard(code, email);
@@ -207,11 +229,13 @@ function Register({
     if (!sale) return;
     void run(async () => {
       const url = URL.createObjectURL(await api.pdf(sale.id, type));
-      const link = window.document.createElement('a');
+      const link = globalThis.document.createElement('a');
       link.href = url;
       link.download = `${type}-${sale.id}.pdf`;
       link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+      }, 30_000);
     });
   }
 
@@ -244,10 +268,10 @@ function Register({
     <main className="register">
       <div className="workspace">
         <Catalog
-          items={articles}
-          selected={selected?.gencod}
           choose={(product) => void run(() => add(product))}
           disabled={busy || paid || panel === 'payment'}
+          items={articles}
+          selected={selected?.gencod}
         />
         <div className="center">
           <ArticleCard article={selected} />
@@ -261,24 +285,24 @@ function Register({
             <label className="field">
               {cashMode ? 'Montant reçu en espèces (€)' : 'Saisie du code-barres'}
               <input
+                disabled={busy || paid || (panel === 'payment' && !cashMode)}
+                inputMode={cashMode ? 'decimal' : 'numeric'}
+                onChange={(event) => {
+                  (cashMode ? setAmount : setScan)(event.target.value.slice(0, 14));
+                }}
+                placeholder={cashMode ? '0,00' : 'Scanner ou saisir un GENCOD'}
                 ref={entryRef}
                 value={cashMode ? amount : scan}
-                inputMode={cashMode ? 'decimal' : 'numeric'}
-                placeholder={cashMode ? '0,00' : 'Scanner ou saisir un GENCOD'}
-                disabled={busy || paid || (panel === 'payment' && !cashMode)}
-                onChange={(event) =>
-                  (cashMode ? setAmount : setScan)(event.target.value.slice(0, 14))
-                }
               />
             </label>
           </form>
           <Keypad
-            onKey={keypress}
             decimal={cashMode}
             disabled={busy || paid || (panel === 'payment' && !cashMode)}
+            onKey={keypress}
           />
         </div>
-        <Basket sale={sale} change={change} busy={busy || panel === 'payment'} />
+        <Basket busy={busy || panel === 'payment'} change={change} sale={sale} />
       </div>
       {error && (
         <div className="message error" role="alert">
@@ -290,11 +314,16 @@ function Register({
           {notice}
         </div>
       )}
-      {paid && sale && (
-        <section className="panel subpanel" aria-label="Justificatifs">
+      {paid && (
+        <section aria-label="Justificatifs" className="panel subpanel">
           <h2>Justificatifs</h2>
           <div className="actions">
-            <button disabled={busy} onClick={() => document('ticket')}>
+            <button
+              disabled={busy}
+              onClick={() => {
+                document('ticket');
+              }}
+            >
               Télécharger le ticket
             </button>
             <button
@@ -307,7 +336,9 @@ function Register({
             </button>
             <button
               disabled={busy || !sale.loyaltyCode || deliveries.ticket?.status === 'sent'}
-              onClick={() => email('ticket')}
+              onClick={() => {
+                email('ticket');
+              }}
             >
               {deliveries.ticket?.status === 'pending'
                 ? 'Vérifier l’envoi du ticket'
@@ -315,12 +346,19 @@ function Register({
             </button>
             {(issued || showInvoice) && (
               <>
-                <button disabled={busy} onClick={() => document('invoice')}>
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    document('invoice');
+                  }}
+                >
                   Télécharger la facture
                 </button>
                 <button
                   disabled={busy || !sale.loyaltyCode || deliveries.invoice?.status === 'sent'}
-                  onClick={() => email('invoice')}
+                  onClick={() => {
+                    email('invoice');
+                  }}
                 >
                   {deliveries.invoice?.status === 'pending'
                     ? 'Vérifier l’envoi de la facture'
@@ -329,53 +367,61 @@ function Register({
               </>
             )}
           </div>
-          {showInvoice && !issued && <BillingForm submit={issue} disabled={busy} />}
+          {showInvoice && !issued && <BillingForm disabled={busy} submit={issue} />}
         </section>
       )}
       {panel === 'payment' && (
-        <section className="panel subpanel" aria-label="Paiement">
+        <section aria-label="Paiement" className="panel subpanel">
           <h2>Paiement</h2>
           <div className="actions">
             <button
               aria-pressed={method === 'cash'}
               disabled={busy}
-              onClick={() => setMethod('cash')}
+              onClick={() => {
+                setMethod('cash');
+              }}
             >
               Espèces
             </button>
             <button
               aria-pressed={method === 'card'}
               disabled={busy}
-              onClick={() => setMethod('card')}
+              onClick={() => {
+                setMethod('card');
+              }}
             >
               Carte (simulation)
             </button>
             <button className="primary" disabled={busy} onClick={pay}>
               Valider le paiement
             </button>
-            <button disabled={busy} onClick={() => setPanel(null)}>
+            <button
+              disabled={busy}
+              onClick={() => {
+                setPanel(null);
+              }}
+            >
               Retour
             </button>
           </div>
         </section>
       )}
       {panel === 'loyalty' && (
-        <section className="panel subpanel" aria-label="Carte de fidélité">
+        <section aria-label="Carte de fidélité" className="panel subpanel">
           <h2>Carte de fidélité</h2>
           {sale?.loyaltyCode && <p>Carte associée : {sale.loyaltyCode}</p>}
           <form className="inline-form" onSubmit={attach}>
             <label className="field">
               Code de carte
-              <input name="code" pattern="[A-Za-z0-9_\x2D]+" maxLength={64} required />
+              <input maxLength={64} name="code" pattern="[A-Za-z0-9_\u002D]+" required />
             </label>
             <label className="field">
               E-mail (nouvelle carte)
-              <input name="email" type="email" maxLength={254} />
+              <input maxLength={254} name="email" type="email" />
             </label>
             <button disabled={busy}>Associer la carte</button>
             {sale?.loyaltyCode && (
               <button
-                type="button"
                 disabled={busy}
                 onClick={() =>
                   void run(async () => {
@@ -383,6 +429,7 @@ function Register({
                     setPanel(null);
                   })
                 }
+                type="button"
               >
                 Détacher
               </button>
@@ -391,14 +438,18 @@ function Register({
         </section>
       )}
       {panel === 'history' && (
-        <section className="panel subpanel" aria-label="Ventes récentes">
+        <section aria-label="Ventes récentes" className="panel subpanel">
           <h2>Ventes récentes</h2>
           <ul className="history">
             {recent.map((record) => (
               <li key={record.id}>
                 <button
                   disabled={busy}
-                  onClick={() => void run(async () => chooseSale(await api.find(record.id)))}
+                  onClick={() =>
+                    void run(async () => {
+                      chooseSale(await api.find(record.id));
+                    })
+                  }
                 >
                   {new Date(record.createdAt).toLocaleString('fr-FR')} ·{' '}
                   {record.status === 'paid' ? 'Encaissée' : 'Ouverte'} ·{' '}
@@ -407,19 +458,40 @@ function Register({
               </li>
             ))}
           </ul>
-          {!recent.length && <p className="muted">Aucune vente enregistrée.</p>}
+          {recent.length === 0 && <p className="muted">Aucune vente enregistrée.</p>}
         </section>
       )}
+      {user.role === 'admin' && panel === 'products' && (
+        <AdminProducts api={api} onExpired={exit} onSaved={saveProduct} />
+      )}
       <footer className="panel actions command-bar">
+        {user.role === 'admin' && (
+          <button
+            aria-expanded={panel === 'products'}
+            disabled={busy || panel === 'payment'}
+            onClick={() => {
+              setPanel(panel === 'products' ? null : 'products');
+            }}
+            type="button"
+          >
+            Ajouter un produit
+          </button>
+        )}
         <button
           disabled={busy || paid || panel === 'payment'}
-          onClick={() => setPanel(panel === 'loyalty' ? null : 'loyalty')}
+          onClick={() => {
+            setPanel(panel === 'loyalty' ? null : 'loyalty');
+          }}
         >
           Fidélité
         </button>
         <button
           disabled={busy || panel === 'payment'}
-          onClick={() => void run(async () => chooseSale(await api.create()))}
+          onClick={() =>
+            void run(async () => {
+              chooseSale(await api.create());
+            })
+          }
         >
           Nouvelle vente
         </button>
@@ -429,7 +501,8 @@ function Register({
             void run(async () => {
               if (panel === 'history') setPanel(null);
               else {
-                setRecent((await api.recent()).items);
+                const recentSales = await api.recent();
+                setRecent(recentSales.items);
                 setPanel('history');
               }
             })

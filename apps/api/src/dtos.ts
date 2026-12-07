@@ -1,12 +1,18 @@
+import { createZodDto } from 'nestjs-zod';
+import { z } from 'zod';
+
 import {
   article,
   articlePatch,
   billingDetails,
   code,
+  configureArticle,
   delivery,
   documentType,
   errorEnvelope,
   gencod,
+  importArticle,
+  importedArticle,
   invoice,
   login,
   loyaltyInput,
@@ -15,6 +21,7 @@ import {
   loyaltyUpdate,
   page,
   paymentInput,
+  pricedArticle,
   quantityInput,
   queryCursor,
   sale,
@@ -28,40 +35,75 @@ import {
   userState,
   uuid,
 } from '@checkoff/contracts';
-import { createZodDto } from 'nestjs-zod';
-import { z } from 'zod';
 
 export class LoginDto extends createZodDto(login) {}
+
 export class SessionDto extends createZodDto(session) {}
+
 export class UserDto extends createZodDto(user) {}
+
 export class UserInputDto extends createZodDto(userInput) {}
+
 export class UserStateDto extends createZodDto(userState) {}
+
 export class UsersDto extends createZodDto(page(user)) {}
+
 export class UserCursor extends createZodDto(queryCursor(username)) {}
+
 export class IdParam extends createZodDto(z.object({ id: uuid })) {}
 
 export class ArticleDto extends createZodDto(article) {}
+
+export class ArticleCreateDto extends createZodDto(pricedArticle) {}
+
+export class ArticleImportDto extends createZodDto(importArticle) {}
+
+export class ImportedArticleDto extends createZodDto(importedArticle) {}
+
+export class ConfigureArticleDto extends createZodDto(configureArticle) {}
+
 export class ArticlesDto extends createZodDto(page(article)) {}
+
 export class ArticlePatchDto extends createZodDto(articlePatch) {}
+
 export class StockDto extends createZodDto(stock) {}
+
 export class StocksDto extends createZodDto(page(stock)) {}
+
 export class StockInputDto extends createZodDto(stockInput) {}
+
 export class GencodCursor extends createZodDto(queryCursor(gencod)) {}
+
 export class GencodParam extends createZodDto(z.object({ gencod })) {}
+
 export class LoyaltyInputDto extends createZodDto(loyaltyInput) {}
+
 export class LoyaltyDto extends createZodDto(loyaltyResult) {}
+
 export class LoyaltyUpdateDto extends createZodDto(loyaltyUpdate) {}
+
 export class LoyaltyLinkDto extends createZodDto(loyaltyLink) {}
+
 export class CodeParam extends createZodDto(z.object({ code })) {}
 
 export class SaleDto extends createZodDto(sale) {}
+
 export class SalesDto extends createZodDto(page(saleSummary)) {}
+
 export class SaleCursor extends createZodDto(queryCursor(uuid)) {}
-export class LineParam extends createZodDto(z.object({ id: uuid, gencod })) {}
+
+export class LineParam extends createZodDto(z.object({ gencod, id: uuid })) {}
+
 export class DocumentParam extends createZodDto(z.object({ id: uuid, type: documentType })) {}
+
 export class QuantityDto extends createZodDto(quantityInput) {}
+
 export class PaymentDto extends createZodDto(paymentInput) {}
+
 export class BillingDto extends createZodDto(billingDetails) {}
+
 export class InvoiceDto extends createZodDto(invoice) {}
+
 export class DeliveryDto extends createZodDto(delivery) {}
+
 export class ErrorDto extends createZodDto(errorEnvelope) {}

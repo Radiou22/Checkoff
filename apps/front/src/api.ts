@@ -1,16 +1,25 @@
+import type { z } from 'zod';
+
+import type {
+  Article,
+  ArticleConfiguration,
+  BillingDetails,
+  DocumentType,
+  PaymentInput,
+} from '@checkoff/contracts';
 import {
   article,
   delivery,
   errorEnvelope,
+  importedArticle,
   invoice,
   loyaltyResult,
   page,
   sale,
   saleSummary,
   session,
+  stock,
 } from '@checkoff/contracts';
-import type { Article, BillingDetails, DocumentType, PaymentInput } from '@checkoff/contracts';
-import type { z } from 'zod';
 
 export class ApiError extends Error {
   constructor(
@@ -27,9 +36,9 @@ function http(token?: string) {
     if (token) headers.set('Authorization', 'Bearer ' + token);
     if (body !== undefined) headers.set('Content-Type', 'application/json');
     const result = await fetch('/api' + path, {
-      method,
-      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      headers,
+      method,
       signal: AbortSignal.timeout(12_000),
     });
     if (!result.ok) {
@@ -55,21 +64,20 @@ function http(token?: string) {
 }
 
 export function login(username: string, password: string) {
-  return http().json(session, '/auth/login', 'POST', { username, password });
+  return http().json(session, '/auth/login', 'POST', { password, username });
 }
+
+const checkout = (id: string) => '/checkouts/' + encodeURIComponent(id);
+const document = (id: string, type: DocumentType) => checkout(id) + '/documents/' + type;
 
 export function checkoutApi(token: string) {
   const { json, response } = http(token);
-  const checkout = (id: string) => '/checkouts/' + encodeURIComponent(id);
-  const document = (id: string, type: DocumentType) => checkout(id) + '/documents/' + type;
   return {
-    logout: () => response('/auth/logout', 'POST'),
-    getArticle: (code: string) => json(article, '/articles/' + encodeURIComponent(code)),
     articles: async () => {
       const items = [];
-      let cursor: string | null = null;
+      let cursor: null | string = null;
       do {
-        const result: { items: Article[]; nextAfter: string | null } = await json(
+        const result: { items: Article[]; nextAfter: null | string } = await json(
           page(article),
           '/articles' + (cursor ? '?after=' + encodeURIComponent(cursor) : ''),
         );
@@ -78,24 +86,33 @@ export function checkoutApi(token: string) {
       } while (cursor);
       return items;
     },
-    recent: () => json(page(saleSummary), '/checkouts'),
-    find: (id: string) => json(sale, checkout(id)),
+    configureArticle: (gencod: string, input: ArticleConfiguration) =>
+      json(article, '/articles/' + encodeURIComponent(gencod) + '/configuration', 'PUT', input),
     create: () => json(sale, '/checkouts', 'POST'),
-    line: (id: string, code: string, quantity: number) =>
-      json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'PUT', { quantity }),
-    removeLine: (id: string, code: string) =>
-      json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
     createCard: (code: string, email: string) =>
       json(loyaltyResult, '/loyalty-cards', 'POST', { code, email }),
-    link: (id: string, code: string | null) =>
-      json(sale, checkout(id) + '/loyalty-card', 'PUT', { code }),
-    pay: (id: string, body: PaymentInput) => json(sale, checkout(id) + '/finalize', 'POST', body),
+    find: (id: string) => json(sale, checkout(id)),
+    getArticle: (code: string) => json(article, '/articles/' + encodeURIComponent(code)),
+    importArticle: (gencod: string) =>
+      json(importedArticle, '/articles/import', 'POST', { gencod }),
     issue: (id: string, body: BillingDetails) =>
       json(invoice, checkout(id) + '/invoice', 'PUT', body),
-    pdf: async (id: string, type: DocumentType) =>
-      (await response(document(id, type), 'GET')).blob(),
+    line: (id: string, code: string, quantity: number) =>
+      json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'PUT', { quantity }),
+    link: (id: string, code: null | string) =>
+      json(sale, checkout(id) + '/loyalty-card', 'PUT', { code }),
+    logout: () => response('/auth/logout', 'POST'),
+    pay: (id: string, body: PaymentInput) => json(sale, checkout(id) + '/finalize', 'POST', body),
+    pdf: async (id: string, type: DocumentType) => {
+      const file = await response(document(id, type), 'GET');
+      return file.blob();
+    },
     queue: (id: string, type: DocumentType) =>
       json(delivery, document(id, type) + '/email', 'POST'),
+    recent: () => json(page(saleSummary), '/checkouts'),
+    removeLine: (id: string, code: string) =>
+      json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
     status: (id: string, type: DocumentType) => json(delivery, document(id, type) + '/email'),
+    stock: (gencod: string) => json(stock, '/stock/' + encodeURIComponent(gencod)),
   };
 }

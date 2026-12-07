@@ -40,3 +40,24 @@ Les rapports HTML des tests locaux se trouvent sous `apps/api/coverage` et `apps
 Les branches d’intégration sont `develop` et `main`. Ouvrir les PR de fonctionnalité vers `develop`, puis une PR de `develop` vers `main` pour le rendu. Utiliser des Conventional Commits et créer un commit de fusion GitHub pour la PR vers `main`.
 
 Voir [l’architecture et la procédure de démonstration](docs/architecture.md).
+
+## Catalogue Open Food Facts
+
+Dans la caisse, un administrateur ouvre **Ajouter un produit**, saisit le GENCOD et lance l’import. La fiche est récupérée côté serveur puis ajoutée au catalogue avec un stock initial de zéro. Pour la vendre, renseigner le prix TTC, le taux de TVA et le stock. Réimporter un GENCOD existant conserve les données commerciales du magasin. Les mêmes actions sont disponibles dans Swagger.
+
+Le référentiel PostgreSQL `open_food_facts` contient les fiches alimentaires de l’export de masse. Le catalogue de caisse contient les articles sélectionnés pour le magasin. L’import unitaire enrichit une fiche avec les champs disponibles via l’API et utilise le référentiel local en cas d’indisponibilité. Les données produit proviennent d’[Open Food Facts](https://world.openfoodfacts.org/data) sous [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). Les prix et les stocks restent des données du magasin.
+
+Pour recharger le référentiel, utiliser DuckDB 2 et Docker Compose. La projection lit les colonnes nécessaires de l’export officiel et conserve les fiches alimentaires actives avec un nom et un GENCOD de 8 à 14 chiffres.
+
+```sh
+duckdb <<'SQL'
+INSTALL httpfs;
+LOAD httpfs;
+SET VARIABLE source = 'https://huggingface.co/datasets/openfoodfacts/product-database/resolve/main/food.parquet';
+.read scripts/project-open-food-facts.sql
+COPY checkoff_off_catalog TO '/tmp/checkoff-off.csv' (FORMAT csv, HEADER true);
+SQL
+bash scripts/load-open-food-facts.sh /tmp/checkoff-off.csv
+```
+
+L’import de masse peut être relancé. Les fiches déjà présentes, notamment celles enrichies par l’API, sont conservées. L’identifiant HTTP de Checkoff peut être personnalisé dans `OPEN_FOOD_FACTS_USER_AGENT`. Un quota Redis partagé entre les réplicas limite les lectures à 15 requêtes par minute.

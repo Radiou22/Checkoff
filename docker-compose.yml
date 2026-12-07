@@ -75,6 +75,7 @@ services:
       STORE_NAME: '${STORE_NAME:-Checkoff}'
       STORE_ADDRESS: '${STORE_ADDRESS:-}'
       STORE_TAX_ID: '${STORE_TAX_ID:-}'
+      OPEN_FOOD_FACTS_USER_AGENT: '${OPEN_FOOD_FACTS_USER_AGENT:-}'
     depends_on: *backend-dependencies
     healthcheck: *http-health
 
