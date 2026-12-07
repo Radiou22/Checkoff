@@ -12,7 +12,10 @@ export default defineConfig({
     coverage: {
       exclude: ['src/main.tsx'],
       include: ['src/**/*.{ts,tsx}'],
-      reporter: ['text', 'lcov', 'html'],
+      reporter: ['text', 'lcov', 'html', 'json-summary'],
+      // Seuil du projet : 90 % des lignes et des instructions, sinon la CI échoue et la PR est bloquée.
+      // Branches et fonctions : plancher au niveau actuel pour interdire toute régression.
+      thresholds: { branches: 80, functions: 70, lines: 90, statements: 90 },
     },
     environment: 'jsdom',
   },

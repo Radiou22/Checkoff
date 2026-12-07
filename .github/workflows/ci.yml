@@ -40,10 +40,39 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
+  coverage:
+    name: coverage (90 %)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm install --global pnpm@12.15.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
       - name: Services des tests d'intégration
         run: pnpm test:services
-      - run: pnpm coverage
+      # Les seuils sont dans la config Vitest de chaque application : sous 90 % le job échoue.
+      - name: Tests et seuils de couverture
+        run: pnpm coverage
+      - name: Rapport de couverture par fichier
+        if: success() || failure()
+        run: node scripts/coverage-report.ts
+      - name: Commentaire de couverture sur la PR
+        if: (success() || failure()) && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr comment "$PR" --body-file coverage-report.md --edit-last --create-if-none
       - uses: actions/upload-artifact@v4
+        if: success() || failure()
         with:
           name: checkoff-coverage
           path: apps/*/coverage
