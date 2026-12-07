@@ -9,11 +9,11 @@ export default defineConfig({
     },
   },
   test: {
-    environment: 'jsdom',
     coverage: {
-      include: ['src/**/*.{ts,tsx}'],
       exclude: ['src/main.tsx'],
+      include: ['src/**/*.{ts,tsx}'],
       reporter: ['text', 'lcov', 'html'],
     },
+    environment: 'jsdom',
   },
 });

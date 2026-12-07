@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './app.js';
 import './style.css';
 
-const root = document.getElementById('root');
+const root = document.querySelector('#root');
 if (!root) throw new Error('Élément racine introuvable.');
 createRoot(root).render(
   <StrictMode>

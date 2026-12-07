@@ -35,9 +35,9 @@ async function call(
   if (token) headers.set('authorization', `Bearer ${token}`);
   if (body !== undefined) headers.set('content-type', 'application/json');
   const response = await fetch(base + path, {
-    method,
-    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+    headers,
+    method,
     signal: AbortSignal.timeout(10_000),
   });
   const instance = response.headers.get('x-checkoff-instance');
@@ -67,7 +67,7 @@ assert.match(await docs.text(), /swagger-ui/u);
 const spec = await call('/docs/openapi.json');
 assert.equal(spec.status, 200);
 const openapi = (await spec.json()) as {
-  paths: Record<string, { post?: { requestBody?: object; parameters?: unknown[] } }>;
+  paths: Record<string, { post?: { parameters?: unknown[]; requestBody?: object } }>;
 };
 const finalizeDocs = openapi.paths['/api/checkouts/{id}/finalize']?.post;
 assert.ok(finalizeDocs?.requestBody);
@@ -83,8 +83,8 @@ const login = session.parse(
     '/api/auth/login',
     'POST',
     {
-      username: process.env.ADMIN_USERNAME || 'admin',
       password: secret,
+      username: process.env.ADMIN_USERNAME || 'admin',
     },
     201,
   ),
@@ -99,9 +99,9 @@ assert.ok(
 
 const unique = randomUUID().slice(0, 8);
 const cashierInput = {
-  username: 'test-' + unique,
   password: 'demo-cashier-password',
   role: 'cashier',
+  username: 'test-' + unique,
 };
 const cashier = user.parse(await data('/api/users', 'POST', cashierInput, 201));
 const cashierToken = session.parse(
@@ -109,18 +109,18 @@ const cashierToken = session.parse(
     '/api/auth/login',
     'POST',
     {
-      username: cashierInput.username,
       password: cashierInput.password,
+      username: cashierInput.username,
     },
     201,
   ),
 ).token;
 const gencod = String(randomInt(1_000_000, 10_000_000)).padStart(13, '0');
 const product = {
-  gencod,
-  name: 'Article de test',
   brand: 'Checkoff',
   category: 'Démo',
+  gencod,
+  name: 'Article de test',
   unitPriceCents: 1199,
   vatRateBps: 2000,
 };
@@ -168,7 +168,7 @@ const payment = { method: 'card', tenderedCents: 1200 };
 const results = await Promise.all(
   [first, second].map(async (path) => {
     const result = await call(path + '/finalize', 'POST', payment, cashierToken);
-    return { path, status: result.status, body: (await result.json()) as unknown };
+    return { body: (await result.json()) as unknown, path, status: result.status };
   }),
 );
 const paid = results.find((result) => result.status === 200);
@@ -189,7 +189,7 @@ assert.equal(recentSales.items.find((item) => item.status === 'paid')?.totals.to
 
 for (const type of ['ticket', 'invoice']) {
   if (type === 'invoice') {
-    const invoiceDetails = { name: 'Client de démonstration', address: '5 rue du Test, Paris' };
+    const invoiceDetails = { address: '5 rue du Test, Paris', name: 'Client de démonstration' };
     invoice.parse(await data(paid.path + '/invoice', 'PUT', invoiceDetails, 200, cashierToken));
   }
   const pdf = await call(paid.path + '/documents/' + type, 'GET', undefined, cashierToken);
@@ -219,10 +219,10 @@ assert.equal(
   deliveryStatus?.lastError || 'Le worker doit livrer le ticket.',
 );
 assert.ok(deliveryStatus.workerInstance);
-const mailbox = await fetch(mail + '/api/v1/messages', { signal: AbortSignal.timeout(5_000) });
+const mailbox = await fetch(mail + '/api/v1/messages', { signal: AbortSignal.timeout(5000) });
 assert.equal(mailbox.status, 200);
 const listing = (await mailbox.json()) as {
-  messages: Array<{ To: Array<{ Address: string }>; Attachments: number }>;
+  messages: { Attachments: number; To: { Address: string }[] }[];
 };
 const delivered = listing.messages.filter((message) =>
   message.To.some(({ Address }) => Address === recipient),

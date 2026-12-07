@@ -1,19 +1,19 @@
 import { spawnSync } from 'node:child_process';
 import { copyFile, mkdir, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = '/app/coverage-v8';
-const input = join(root, 'input');
+const input = path.join(root, 'input');
 await mkdir(input, { recursive: true });
 
 let count = 0;
 for (const entry of await readdir(root, { withFileTypes: true })) {
   if (!entry.isDirectory() || entry.name === 'input' || entry.name === 'report') continue;
-  const folder = join(root, entry.name);
+  const folder = path.join(root, entry.name);
   for (const report of await readdir(folder)) {
     if (!/^coverage-\d+-\d+-\d+\.json$/u.test(report)) continue;
-    await copyFile(join(folder, report), join(input, entry.name + '-' + report));
+    await copyFile(path.join(folder, report), path.join(input, entry.name + '-' + report));
     count += 1;
   }
 }
@@ -27,7 +27,7 @@ const result = spawnSync(
     '--temp-directory',
     input,
     '--reports-dir',
-    join(root, 'report'),
+    path.join(root, 'report'),
     '--reporter',
     'text-summary',
     '--reporter',

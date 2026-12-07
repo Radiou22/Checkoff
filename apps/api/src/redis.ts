@@ -1,10 +1,11 @@
-import { required } from '@checkoff/infra';
 import { Redis } from 'ioredis';
+
+import { required } from '@checkoff/infra';
 
 export class SharedRedis {
   readonly client = new Redis(required('REDIS_URL'), {
+    commandTimeout: 2000,
     maxRetriesPerRequest: 1,
-    commandTimeout: 2_000,
   });
 
   onApplicationShutdown(): void {

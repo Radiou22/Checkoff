@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 
-const keys = ['ADMIN_PASSWORD', 'POSTGRES_PASSWORD', 'JWT_SECRET', 'INTERNAL_TOKEN'];
+const keys = new Set(['ADMIN_PASSWORD', 'INTERNAL_TOKEN', 'JWT_SECRET', 'POSTGRES_PASSWORD']);
 const template = await readFile(new URL('../.env.example', import.meta.url), 'utf8');
-const config = template.replace(/^([A-Z_]+)=$/gm, (line, key: string) => {
-  return keys.includes(key) ? key + '=' + randomBytes(32).toString('hex') : line;
+const config = template.replaceAll(/^([A-Z_]+)=$/gm, (line, key: string) => {
+  return keys.has(key) ? key + '=' + randomBytes(32).toString('hex') : line;
 });
 
 try {

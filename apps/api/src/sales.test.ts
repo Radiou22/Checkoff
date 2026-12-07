@@ -1,5 +1,6 @@
-import { calculate, paymentInput } from '@checkoff/contracts';
 import { describe, expect, it } from 'vitest';
+
+import { calculate, paymentInput } from '@checkoff/contracts';
 
 import { paymentDecision } from './sales.js';
 
@@ -18,7 +19,7 @@ describe('encaissement', () => {
     for (const invalid of [
       { method: 'cash', tenderedCents: 1.2 },
       { method: 'cash', tenderedCents: -1 },
-      { method: 'card', tenderedCents: 100, cardNumber: '1234' },
+      { cardNumber: '1234', method: 'card', tenderedCents: 100 },
     ])
       expect(paymentInput.safeParse(invalid).success).toBe(false);
   });
@@ -32,13 +33,13 @@ describe('encaissement', () => {
     expect(totals).toEqual({
       currency: 'EUR',
       itemCount: 3,
-      totalCents: 2788,
       netCents: 2368,
-      vatCents: 420,
+      totalCents: 2788,
       vatBreakdown: [
-        { rateBps: 550, amountCents: 20 },
-        { rateBps: 2000, amountCents: 400 },
+        { amountCents: 20, rateBps: 550 },
+        { amountCents: 400, rateBps: 2000 },
       ],
+      vatCents: 420,
     });
   });
 });

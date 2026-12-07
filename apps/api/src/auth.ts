@@ -1,25 +1,34 @@
+import type { CanActivate, ExecutionContext, OnModuleInit } from '@nestjs/common';
+import { createParamDecorator, Injectable, SetMetadata } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { JwtService } from '@nestjs/jwt';
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 
 import type { User } from '@checkoff/contracts';
 import { DomainError, username as usernameSchema, user as userSchema } from '@checkoff/contracts';
 import { Database, required, userColumns } from '@checkoff/infra';
-import { createParamDecorator, Injectable, SetMetadata } from '@nestjs/common';
-import type { CanActivate, ExecutionContext, OnModuleInit } from '@nestjs/common';
-import { Reflector } from '@nestjs/core';
-import { JwtService } from '@nestjs/jwt';
 
 import { SharedRedis } from './redis.js';
 
 const derive = promisify<string, Buffer, number, Buffer>(scrypt);
 const sessionHours = 8;
-type Account = User & { active: boolean; salt: Buffer; hash: Buffer };
-type Identity = { sub: string; jti: string };
+type Account = User & { active: boolean; hash: Buffer; salt: Buffer };
+interface Identity {
+  jti: string;
+  sub: string;
+}
+
 export type Actor = User & { sessionId: string };
-type Request = { headers: { authorization?: string }; actor?: Actor };
+interface Request {
+  actor?: Actor;
+  headers: { authorization?: string };
+}
 
 export const Public = () => SetMetadata('public', true);
+
 export const Admin = () => SetMetadata('admin', true);
+
 export const CurrentActor = createParamDecorator((_data: unknown, ctx: ExecutionContext): Actor => {
   const actor = ctx.switchToHttp().getRequest<Request>().actor;
   if (!actor) throw new DomainError(401, 'auth_required', 'Authentification requise.');
@@ -34,27 +43,32 @@ export class AuthService implements OnModuleInit {
     private readonly redis: SharedRedis,
   ) {}
 
-  async onModuleInit(): Promise<void> {
-    const { rowCount } = await this.db.pool.query(
-      "SELECT id FROM accounts WHERE role = 'admin' LIMIT 1",
-    );
-    if (rowCount) return;
-    const username = usernameSchema.parse(required('ADMIN_USERNAME'));
-    const password = required('ADMIN_PASSWORD', 12);
-    if (password.length > 128) throw new Error('ADMIN_PASSWORD dépasse 128 caractères.');
+  async create(input: { password: string; role: User['role']; username: string }): Promise<User> {
     const salt = randomBytes(16);
-    const hash = await derive(password, salt, 64);
-    await this.db.transaction(async (tx) => {
-      await tx.query('SELECT pg_advisory_xact_lock(520421)');
-      await tx.query(
-        `INSERT INTO accounts (username, role, salt, password_hash)
-         SELECT $1, 'admin', $2, $3 WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE role = 'admin')`,
-        [username, salt, hash],
-      );
-    });
+    const hash = await derive(input.password, salt, 64);
+    const {
+      rows: [user],
+    } = await this.db.pool.query<User>(
+      `INSERT INTO accounts (username, role, salt, password_hash) VALUES ($1,$2,$3,$4)
+       ON CONFLICT (username) DO NOTHING RETURNING ${userColumns}`,
+      [input.username, input.role, salt, hash],
+    );
+    if (!user) throw new DomainError(409, 'user_exists', 'Ce nom d’utilisateur est déjà utilisé.');
+    return user;
   }
 
-  async login(ip: string, input: { username: string; password: string }) {
+  async list(after = '') {
+    const { rows } = await this.db.pool.query<User>(
+      `SELECT ${userColumns} FROM accounts WHERE username > $1 ORDER BY username LIMIT 101`,
+      [after],
+    );
+    return {
+      items: rows.slice(0, 100),
+      nextAfter: rows[100] ? (rows[99]?.username ?? null) : null,
+    };
+  }
+
+  async login(ip: string, input: { password: string; username: string }) {
     const fingerprint = createHash('sha256').update(ip).digest('hex').slice(0, 32);
     const key = `checkoff:login:${Math.floor(Date.now() / 60_000)}:${fingerprint}`;
     const count = await this.redis.client.eval(
@@ -100,56 +114,31 @@ export class AuthService implements OnModuleInit {
       return session;
     });
     const token = await this.jwt.signAsync(session, { expiresIn: `${sessionHours}h` });
-    return { token, expiresAt: expires.toISOString(), user: userSchema.parse(account) };
-  }
-
-  async verify(authorization?: string): Promise<Actor> {
-    const token = /^Bearer ([\w.-]+)$/i.exec(authorization ?? '')?.[1];
-    if (!token) throw new DomainError(401, 'auth_required', 'Authentification requise.');
-    let identity: Identity;
-    try {
-      identity = await this.jwt.verifyAsync<Identity>(token);
-    } catch {
-      throw new DomainError(401, 'invalid_session', 'Session invalide ou expirée.');
-    }
-    const {
-      rows: [account],
-    } = await this.db.pool.query<User>(
-      `SELECT a.id, a.username, a.role, a.active FROM sessions s JOIN accounts a ON a.id=s.account_id
-       WHERE s.id=$1 AND a.id=$2 AND a.active AND s.expires_at > now()`,
-      [identity.jti, identity.sub],
-    );
-    if (!account) throw new DomainError(401, 'invalid_session', 'Session invalide ou expirée.');
-    return { ...account, sessionId: identity.jti };
+    return { expiresAt: expires.toISOString(), token, user: userSchema.parse(account) };
   }
 
   async logout(actor: Actor): Promise<void> {
     await this.db.pool.query('DELETE FROM sessions WHERE id=$1', [actor.sessionId]);
   }
 
-  async create(input: { username: string; password: string; role: User['role'] }): Promise<User> {
+  async onModuleInit(): Promise<void> {
+    const { rowCount } = await this.db.pool.query(
+      "SELECT id FROM accounts WHERE role = 'admin' LIMIT 1",
+    );
+    if (rowCount) return;
+    const username = usernameSchema.parse(required('ADMIN_USERNAME'));
+    const password = required('ADMIN_PASSWORD', 12);
+    if (password.length > 128) throw new Error('ADMIN_PASSWORD dépasse 128 caractères.');
     const salt = randomBytes(16);
-    const hash = await derive(input.password, salt, 64);
-    const {
-      rows: [user],
-    } = await this.db.pool.query<User>(
-      `INSERT INTO accounts (username, role, salt, password_hash) VALUES ($1,$2,$3,$4)
-       ON CONFLICT (username) DO NOTHING RETURNING ${userColumns}`,
-      [input.username, input.role, salt, hash],
-    );
-    if (!user) throw new DomainError(409, 'user_exists', 'Ce nom d’utilisateur est déjà utilisé.');
-    return user;
-  }
-
-  async list(after = '') {
-    const { rows } = await this.db.pool.query<User>(
-      `SELECT ${userColumns} FROM accounts WHERE username > $1 ORDER BY username LIMIT 101`,
-      [after],
-    );
-    return {
-      items: rows.slice(0, 100),
-      nextAfter: rows[100] ? (rows[99]?.username ?? null) : null,
-    };
+    const hash = await derive(password, salt, 64);
+    await this.db.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(520421)');
+      await tx.query(
+        `INSERT INTO accounts (username, role, salt, password_hash)
+         SELECT $1, 'admin', $2, $3 WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE role = 'admin')`,
+        [username, salt, hash],
+      );
+    });
   }
 
   async setActive(id: string, active: boolean): Promise<User> {
@@ -171,6 +160,26 @@ export class AuthService implements OnModuleInit {
       if (!active) await tx.query('DELETE FROM sessions WHERE account_id=$1', [id]);
       return { ...account, active };
     });
+  }
+
+  async verify(authorization?: string): Promise<Actor> {
+    const token = /^Bearer ([\w.-]+)$/i.exec(authorization ?? '')?.[1];
+    if (!token) throw new DomainError(401, 'auth_required', 'Authentification requise.');
+    let identity: Identity;
+    try {
+      identity = await this.jwt.verifyAsync<Identity>(token);
+    } catch {
+      throw new DomainError(401, 'invalid_session', 'Session invalide ou expirée.');
+    }
+    const {
+      rows: [account],
+    } = await this.db.pool.query<User>(
+      `SELECT a.id, a.username, a.role, a.active FROM sessions s JOIN accounts a ON a.id=s.account_id
+       WHERE s.id=$1 AND a.id=$2 AND a.active AND s.expires_at > now()`,
+      [identity.jti, identity.sub],
+    );
+    if (!account) throw new DomainError(401, 'invalid_session', 'Session invalide ou expirée.');
+    return { ...account, sessionId: identity.jti };
   }
 }
 
