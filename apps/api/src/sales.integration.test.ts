@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Delivery, Sale } from '@checkoff/contracts';
+import { stock } from '@checkoff/contracts';
 
 import type { TestApi } from './testing.js';
 import { errorCode, startApi } from './testing.js';
@@ -31,6 +32,18 @@ async function pay(sale: Sale, tenderedCents: number, method = 'cash', token = c
     method: 'POST',
     token,
   });
+}
+
+async function setStock(gencod: string, onHand: number): Promise<void> {
+  const path = `/api/stock/${gencod}`;
+  const current = await api.request(path, { token: admin });
+  const { onHand: expectedOnHand } = stock.parse(await current.json());
+  const saved = await api.request(path, {
+    body: { expectedOnHand, onHand },
+    method: 'PUT',
+    token: admin,
+  });
+  expect(saved.status).toBe(200);
 }
 
 beforeAll(async () => {
@@ -141,14 +154,14 @@ describe('encaissement', () => {
   });
 
   it('ne vend pas plus que le stock disponible', async () => {
-    await api.request(`/api/stock/${apples}`, { body: { onHand: 1 }, method: 'PUT', token: admin });
+    await setStock(apples, 1);
     const sale = await newSale();
     await setLine(sale, apples, 2);
     expect(await errorCode(await pay(sale, 10_000))).toBe('insufficient_stock');
   });
 
   it('accepte un seul encaissement quand deux caisses vendent le dernier article', async () => {
-    await api.request(`/api/stock/${bread}`, { body: { onHand: 1 }, method: 'PUT', token: admin });
+    await setStock(bread, 1);
     const first = await newSale();
     const second = await newSale();
     await setLine(first, bread, 1);
@@ -164,11 +177,7 @@ describe('justificatifs', () => {
   let sale: Sale;
 
   beforeAll(async () => {
-    await api.request(`/api/stock/${apples}`, {
-      body: { onHand: 10 },
-      method: 'PUT',
-      token: admin,
-    });
+    await setStock(apples, 10);
     sale = await newSale();
     await setLine(sale, apples, 1);
   });

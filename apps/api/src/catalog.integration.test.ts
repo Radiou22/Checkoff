@@ -77,8 +77,15 @@ describe('catalogue', () => {
   it('expose et corrige le stock', async () => {
     const stock = await api.request(`/api/stock/${apples}`, { token: admin });
     expect(await stock.json()).toEqual({ available: 30, gencod: apples, onHand: 30, reserved: 0 });
-    const updated = await api.request(`/api/stock/${apples}`, {
+    const unchecked = await api.request(`/api/stock/${apples}`, {
       body: { onHand: 12 },
+      method: 'PUT',
+      token: admin,
+    });
+    expect(await errorCode(unchecked)).toBe('invalid_input');
+
+    const updated = await api.request(`/api/stock/${apples}`, {
+      body: { expectedOnHand: 30, onHand: 12 },
       method: 'PUT',
       token: admin,
     });
@@ -105,7 +112,7 @@ describe('catalogue', () => {
       'article_not_found',
     );
     const missing = await api.request('/api/stock/00000000', {
-      body: { onHand: 1 },
+      body: { expectedOnHand: 0, onHand: 1 },
       method: 'PUT',
       token: admin,
     });

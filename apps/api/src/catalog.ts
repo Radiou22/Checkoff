@@ -147,13 +147,13 @@ export class CatalogService {
     return pageOf(rows);
   }
 
-  async setStock(gencod: string, onHand: number, expectedOnHand?: number) {
+  async setStock(gencod: string, onHand: number, expectedOnHand: number) {
     const {
       rows: [stock],
     } = await this.db.pool.query<StockResult>(
-      `UPDATE inventory SET on_hand=$2 WHERE gencod=$1 AND ($3::integer IS NULL OR on_hand=$3)
+      `UPDATE inventory SET on_hand=$2 WHERE gencod=$1 AND on_hand=$3
        RETURNING ${stockColumns}`,
-      [gencod, onHand, expectedOnHand ?? null],
+      [gencod, onHand, expectedOnHand],
     );
     if (stock) return stock;
 

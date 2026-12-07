@@ -136,7 +136,7 @@ assert.equal(
   1200,
   'Le cache est invalidé entre réplicas.',
 );
-await data('/api/stock/' + gencod, 'PUT', { onHand: 1 });
+await data('/api/stock/' + gencod, 'PUT', { expectedOnHand: 0, onHand: 1 });
 
 const card = 'TEST-' + unique;
 const recipient = unique + '@example.test';

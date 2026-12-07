@@ -83,7 +83,7 @@ export const configureArticle = articleFields
 
 export const stockInput = z.strictObject({ onHand });
 
-export const stockUpdate = stockInput.extend({ expectedOnHand: onHand.optional() });
+export const stockUpdate = stockInput.extend({ expectedOnHand: onHand });
 
 export const stock = stockInput.extend({
   available: z.int().min(0),
