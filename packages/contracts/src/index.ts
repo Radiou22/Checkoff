@@ -116,10 +116,14 @@ export const paymentInput = z.strictObject({
   tenderedCents: cents,
 });
 
+/** Référence d'un paiement, attribuée par le service payment et imprimée sur les justificatifs. */
+export const paymentReference = z.string().regex(/^PAY-[\dA-F]{12}$/u);
+
 export const payment = paymentInput.extend({
   amountCents: cents,
   changeCents: cents,
   processedAt: date,
+  reference: paymentReference,
 });
 
 export const billingDetails = z.strictObject({ address: z.string().trim().min(1).max(240), name });
@@ -217,6 +221,9 @@ export const stockLines = z.strictObject({
     .min(1)
     .max(100),
 });
+
+/** Contrôle avant paiement : une vente dont la sortie est déjà enregistrée est toujours servie. */
+export const stockCheck = stockLines.extend({ saleId: uuid });
 
 export const paymentRequest = paymentInput.extend({ amountCents: cents, saleId: uuid });
 

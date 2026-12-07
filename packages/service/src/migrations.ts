@@ -10,6 +10,7 @@ export const migrations = [
   '003-store-settings',
   '004-product-photos',
   '005-service-boundaries',
+  '006-payment-references',
 ];
 
 /**

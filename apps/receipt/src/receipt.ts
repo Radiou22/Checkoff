@@ -60,6 +60,7 @@ export function render({ invoice, sale, seller, type }: Receipt): PDFKit.PDFDocu
         ? `Espèces · Monnaie rendue : ${money(sale.payment.changeCents)}`
         : 'Carte (simulation)',
     );
+  if (sale.payment) document.text(`Référence de paiement : ${sale.payment.reference}`);
   document.end();
   return document;
 }

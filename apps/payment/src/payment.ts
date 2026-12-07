@@ -1,6 +1,7 @@
 import { Body, Controller, HttpCode, Injectable, Module, Param, Post } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { createZodDto } from 'nestjs-zod';
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
 import type { PaymentInput } from '@checkoff/contracts';
@@ -16,6 +17,7 @@ interface StoredAttempt {
   id: string;
   method: PaymentInput['method'];
   processedAt: Date;
+  reference: string;
   tenderedCents: number;
 }
 
@@ -23,7 +25,7 @@ class AttemptParam extends createZodDto(z.object({ id: uuid })) {}
 class PaymentRequestDto extends createZodDto(paymentRequest) {}
 
 const attemptColumns = `id, method, amount_cents AS "amountCents", tendered_cents AS "tenderedCents",
-  change_cents AS "changeCents", accepted, processed_at AS "processedAt"`;
+  change_cents AS "changeCents", accepted, processed_at AS "processedAt", reference`;
 
 /** Contrôle rudimentaire : les espèces couvrent le montant, la carte (simulée) le règle exactement. */
 export function paymentDecision(input: PaymentInput, amount: number) {
@@ -74,8 +76,9 @@ export class PaymentService {
       const {
         rows: [attempt],
       } = await tx.query<StoredAttempt>(
-        `INSERT INTO payment_attempts (sale_id, method, amount_cents, tendered_cents, change_cents, accepted)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING ${attemptColumns}`,
+        `INSERT INTO payment_attempts
+           (sale_id, method, amount_cents, tendered_cents, change_cents, accepted, reference)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING ${attemptColumns}`,
         [
           input.saleId,
           input.method,
@@ -83,6 +86,8 @@ export class PaymentService {
           input.tenderedCents,
           decision.changeCents,
           decision.accepted,
+          // Référence remise au client, comme celle d'un prestataire de paiement.
+          `PAY-${randomBytes(6).toString('hex').toUpperCase()}`,
         ],
       );
       if (!attempt) throw new Error('Payment attempt was not registered.');

@@ -41,6 +41,7 @@ function ticket(lineCount = 2, method: 'card' | 'cash' = 'cash'): Receipt {
         changeCents: method === 'cash' ? 20 : 0,
         method,
         processedAt: paidAt,
+        reference: 'PAY-0123456789AB',
         tenderedCents: priced.totals.totalCents + (method === 'cash' ? 20 : 0),
       },
       status: 'paid',

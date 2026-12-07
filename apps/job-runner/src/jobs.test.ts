@@ -41,7 +41,7 @@ async function paidSaleWithDelivery(
     `INSERT INTO sales (cashier_id, loyalty_id, paid_at, seller, payment)
      VALUES ($1, $2, now(), '{"address":"","name":"Checkoff","taxId":""}',
        jsonb_build_object('method', 'card', 'amountCents', 240, 'tenderedCents', 240,
-         'changeCents', 0, 'processedAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
+         'changeCents', 0, 'reference', 'PAY-0123456789AB', 'processedAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
      RETURNING id`,
     [account?.id, card?.id],
   );
@@ -83,6 +83,7 @@ beforeAll(async () => {
     '003-store-settings',
     '004-product-photos',
     '005-service-boundaries',
+    '006-payment-references',
   ]) {
     await db.query(
       await readFile(new URL(`../../../infra/db/${migration}.sql`, import.meta.url), 'utf8'),

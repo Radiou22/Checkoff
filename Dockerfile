@@ -21,7 +21,7 @@ COPY apps apps
 COPY packages packages
 COPY scripts scripts
 COPY infra/db/002-openfoodfacts.sql infra/db/003-store-settings.sql infra/db/004-product-photos.sql \
-     infra/db/005-service-boundaries.sql infra/db/
+     infra/db/005-service-boundaries.sql infra/db/006-payment-references.sql infra/db/
 RUN pnpm build
 
 FROM workspace AS server

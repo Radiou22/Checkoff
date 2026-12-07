@@ -116,6 +116,7 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
           changeCents: 60,
           method: 'cash',
           processedAt: date,
+          reference: 'PAY-0123456789AB',
           tenderedCents: 300,
         },
         status: 'paid',

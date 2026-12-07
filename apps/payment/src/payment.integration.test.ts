@@ -12,6 +12,7 @@ interface Attempt {
   accepted: boolean;
   changeCents: number;
   id: string;
+  reference: string;
 }
 
 let payment: TestService;
@@ -56,8 +57,9 @@ describe('service payment', () => {
     const saleId = await newSale();
     const first = (await (await pay(saleId, 1000)).json()) as Attempt;
     expect(first).toMatchObject({ accepted: true, amountCents: 780, changeCents: 220 });
+    expect(first.reference).toMatch(/^PAY-[\dA-F]{12}$/u);
     const replay = (await (await pay(saleId, 1000)).json()) as Attempt;
-    expect(replay.id).toBe(first.id);
+    expect(replay).toEqual(first);
     expect(await errorCode(await pay(saleId, 780, 'card'))).toBe('payment_attempt_conflict');
     expect(await errorCode(await pay(saleId, 1000, 'cash', 900))).toBe('payment_attempt_conflict');
   });
