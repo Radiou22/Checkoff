@@ -2,7 +2,9 @@ import sharp from 'sharp';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import type { Sale, StoreProfile } from '@checkoff/contracts';
+import { Database } from '@checkoff/infra';
 
+import { DatabaseMigrations } from './migrations.js';
 import type { TestApi } from './testing.js';
 import { errorCode, startApi } from './testing.js';
 
@@ -52,6 +54,19 @@ it('gère la fiche magasin et conserve le logo et l’adresse du paiement sur le
   const profile = (await saved.json()) as StoreProfile;
   expect(profile).toMatchObject(identity);
   expect(profile.logo).toMatch(/^iVBORw0KGgo/u);
+
+  const db = new Database();
+  try {
+    await new DatabaseMigrations(db).onModuleInit();
+    const { rows } = await db.pool.query<{ name: string }>(
+      'SELECT name FROM schema_migrations ORDER BY name',
+    );
+    expect(rows.map(({ name }) => name)).toEqual(['002-openfoodfacts', '003-store-settings']);
+  } finally {
+    await db.onApplicationShutdown();
+  }
+  const reloaded = await api.request('/api/store', { token: admin });
+  expect(await reloaded.json()).toEqual(profile);
 
   const opened = await api.request('/api/checkouts', { method: 'POST', token: cashier });
   const sale = (await opened.json()) as Sale;

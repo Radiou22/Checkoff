@@ -29,6 +29,7 @@ import {
   SalesController,
   UsersController,
 } from './controllers.js';
+import { DatabaseMigrations } from './migrations.js';
 import { OpenFoodFactsService } from './open-food-facts.js';
 import { SharedRedis } from './redis.js';
 import { SalesService } from './sales.js';
@@ -148,6 +149,7 @@ class OperationalController {
   ],
   providers: [
     Database,
+    DatabaseMigrations,
     SharedRedis,
     CatalogService,
     OpenFoodFactsService,

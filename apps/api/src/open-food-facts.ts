@@ -1,7 +1,5 @@
-import type { OnModuleInit } from '@nestjs/common';
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 
 import type { Article, ArticlePreview, ImportedArticle } from '@checkoff/contracts';
@@ -132,7 +130,7 @@ const rateLimit = `
 `;
 
 @Injectable()
-export class OpenFoodFactsService implements OnModuleInit {
+export class OpenFoodFactsService {
   constructor(
     private readonly db: Database,
     private readonly redis: SharedRedis,
@@ -213,22 +211,6 @@ export class OpenFoodFactsService implements OnModuleInit {
             }
           : null,
       };
-    });
-  }
-
-  async onModuleInit(): Promise<void> {
-    await this.db.transaction(async (tx) => {
-      await tx.query('SELECT pg_advisory_xact_lock(520422)');
-      await tx.query('CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY)');
-      const name = '002-openfoodfacts';
-      const done = await tx.query('SELECT 1 FROM schema_migrations WHERE name=$1', [name]);
-      if (done.rowCount) return;
-      const sql = await readFile(
-        new URL('../../../infra/db/002-openfoodfacts.sql', import.meta.url),
-        'utf8',
-      );
-      await tx.query(sql);
-      await tx.query('INSERT INTO schema_migrations (name) VALUES ($1)', [name]);
     });
   }
 
