@@ -1,0 +1,137 @@
+import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import type { Receipt } from '@checkoff/contracts';
+import { calculate } from '@checkoff/contracts';
+import { internalToken, testEnvironment } from '@checkoff/testing';
+
+import { configureReceipt, ReceiptModule } from './receipt.js';
+
+const saleId = '6e17c002-fd9d-4271-8204-a19aad5813bc';
+const paidAt = '2026-12-07T10:00:00.000Z';
+let app: NestExpressApplication;
+let url: string;
+
+function ticket(lineCount = 2, method: 'card' | 'cash' = 'cash'): Receipt {
+  const priced = calculate(
+    Array.from({ length: lineCount }, (_, index) => ({
+      brand: 'Verger',
+      category: 'Fruits',
+      gencod: String(3_760_123_456_000 + index),
+      name: `Article ${index}`,
+      quantity: 1,
+      unitPriceCents: 240,
+      vatRateBps: index % 2 ? 2000 : 550,
+    })),
+  );
+  return {
+    invoice: null,
+    sale: {
+      ...priced,
+      cashierId: 'de305d54-75b4-431b-adb2-eb6b9e546014',
+      createdAt: paidAt,
+      id: saleId,
+      loyaltyCode: null,
+      paidAt,
+      payment: {
+        amountCents: priced.totals.totalCents,
+        changeCents: method === 'cash' ? 20 : 0,
+        method,
+        processedAt: paidAt,
+        tenderedCents: priced.totals.totalCents + (method === 'cash' ? 20 : 0),
+      },
+      status: 'paid',
+    },
+    seller: { address: '1 place du Marché', name: 'Checkoff', taxId: 'FR00123456789' },
+    type: 'ticket',
+  };
+}
+
+function render(body: unknown, token = internalToken) {
+  return fetch(`${url}/internal/receipt`, {
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', 'x-checkoff-internal': token },
+    method: 'POST',
+  });
+}
+
+beforeAll(async () => {
+  Object.assign(process.env, testEnvironment);
+  app = await NestFactory.create<NestExpressApplication>(ReceiptModule, {
+    bodyParser: false,
+    logger: false,
+  });
+  configureReceipt(app);
+  await app.listen(0, '127.0.0.1');
+  url = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await app.close();
+});
+
+describe('microservice receipt', () => {
+  it('se signale disponible', async () => {
+    const response = await fetch(`${url}/health`);
+    expect(await response.json()).toMatchObject({ service: 'receipt', status: 'ok' });
+  });
+
+  it('rend un ticket PDF à partir de l’instantané de vente', async () => {
+    const response = await render(ticket());
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/pdf');
+    expect(response.headers.get('content-disposition')).toContain(`ticket-${saleId}.pdf`);
+    expect(
+      Buffer.from(await response.arrayBuffer())
+        .subarray(0, 5)
+        .toString(),
+    ).toBe('%PDF-');
+  });
+
+  it('pagine une longue facture payée par carte', async () => {
+    const long = ticket(60, 'card');
+    const invoice: Receipt = {
+      ...long,
+      invoice: {
+        address: '2 rue des Clients',
+        issuedAt: paidAt,
+        name: 'Client',
+        number: 7,
+        saleId,
+      },
+      seller: { address: '', name: 'Checkoff', taxId: '' },
+      type: 'invoice',
+    };
+    const response = await render(invoice);
+    expect(response.status).toBe(200);
+    const pdf = Buffer.from(await response.arrayBuffer()).toString('latin1');
+    expect(pdf.match(/\/Type \/Page\b/g)?.length).toBeGreaterThan(1);
+  });
+
+  it('refuse un appel sans le jeton interne', async () => {
+    expect((await render(ticket(), 'mauvais-jeton')).status).toBe(401);
+    expect((await render(ticket(), internalToken.replace('x', 'y'))).status).toBe(401);
+  });
+
+  it('refuse une vente non payée, une facture d’une autre vente ou un corps invalide', async () => {
+    const unpaid = ticket();
+    unpaid.sale.paidAt = null;
+    unpaid.sale.payment = null;
+    const mismatch: Receipt = {
+      ...ticket(),
+      invoice: {
+        address: 'x',
+        issuedAt: paidAt,
+        name: 'Client',
+        number: 1,
+        saleId: 'de305d54-75b4-431b-adb2-eb6b9e546014',
+      },
+      type: 'invoice',
+    };
+    for (const body of [unpaid, mismatch, { type: 'ticket' }]) {
+      expect((await render(body)).status).toBe(400);
+    }
+  });
+});

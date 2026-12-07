@@ -1,0 +1,32 @@
+{
+  "name": "@checkoff/testing",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./vite-plugin": {
+      "types": "./dist/vite-plugin.d.ts",
+      "default": "./dist/vite-plugin.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "ioredis": "*",
+    "pg": "*",
+    "typescript": "*"
+  },
+  "devDependencies": {
+    "@checkoff/tsconfig": "workspace:*",
+    "@types/pg": "^8.15.0",
+    "ioredis": "^5.8.0",
+    "pg": "^8.16.0",
+    "typescript": "~5.9.3"
+  }
+}

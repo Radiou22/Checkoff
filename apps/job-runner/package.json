@@ -4,9 +4,11 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@nestjs/common": "^11.1.0",
@@ -22,6 +24,10 @@
   },
   "devDependencies": {
     "@types/nodemailer": "^7.0.0",
-    "@checkoff/tsconfig": "workspace:*"
+    "@checkoff/tsconfig": "workspace:*",
+    "vitest": "^3.2.4",
+    "@vitest/coverage-v8": "^3.2.4",
+    "@checkoff/testing": "workspace:*",
+    "@types/pg": "^8.15.0"
   }
 }

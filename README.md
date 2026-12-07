@@ -31,11 +31,16 @@ pnpm build
 pnpm typecheck
 pnpm lint
 pnpm format:check
+pnpm test:services
 pnpm coverage
 NODE_EXTRA_CA_CERTS=/tmp/checkoff-ca.crt pnpm smoke
 ```
 
-Les rapports HTML des tests locaux se trouvent sous `apps/api/coverage` et `apps/front/coverage`. Le test `smoke` exerce l’application via HTTPS avec une base de démonstration et Mailpit. Il contrôle le catalogue prérempli, Swagger, les autorisations, les deux réplicas API, l’encaissement concurrent, l’idempotence, les PDF et la livraison SMTP. La CI publie aussi un rapport de couverture du back-end mesuré pendant cette démonstration.
+`pnpm test:services` démarre `docker-compose.test.yml` : PostgreSQL, Redis et Mailpit en mémoire, sur des ports dédiés. Les tests d’intégration de l’API, du job runner et du microservice receipt démarrent les vraies applications Nest sur ces services, chacun avec sa propre base. Le paquet `@checkoff/testing` regroupe la remise à zéro des bases et un faux service PDF. `pnpm test:services:stop` arrête ces services.
+
+Les rapports HTML se trouvent sous `apps/*/coverage`. Le code de démarrage des processus (`main.ts`) est exclu de la mesure par un commentaire `v8 ignore` : les modules qu’il démarre sont testés directement.
+
+Les configurations ESLint partagées sont dans `packages/eslint` : `base.js` applique les jeux recommandés de typescript-eslint (strict et typé), sonarjs, unicorn et perfectionist, avec quelques règles stylistic compatibles avec Prettier. `nest.js` et `react.js` en héritent. Chaque exception est justifiée par un commentaire dans la configuration. Le test `smoke` exerce l’application via HTTPS avec une base de démonstration et Mailpit. Il contrôle le catalogue prérempli, Swagger, les autorisations, les deux réplicas API, l’encaissement concurrent, l’idempotence, les PDF et la livraison SMTP. La CI publie aussi un rapport de couverture du back-end mesuré pendant cette démonstration.
 
 Les branches d’intégration sont `develop` et `main`. Ouvrir les PR de fonctionnalité vers `develop`, puis une PR de `develop` vers `main` pour le rendu. Utiliser des Conventional Commits et créer un commit de fusion GitHub pour la PR vers `main`.
 

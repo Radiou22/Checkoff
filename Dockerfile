@@ -9,6 +9,7 @@ COPY apps/receipt/package.json apps/receipt/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/eslint/package.json packages/eslint/
 COPY packages/infra/package.json packages/infra/
+COPY packages/testing/package.json packages/testing/
 COPY packages/tsconfig/package.json packages/tsconfig/
 RUN pnpm install --frozen-lockfile
 COPY apps apps
