@@ -29,9 +29,9 @@ async function newSale(): Promise<string> {
   return sale.id;
 }
 
-function pay(saleId: string, tenderedCents: number, method = 'cash', amountCents = 780) {
+function pay(saleId: string, tenderedCents: number, amountCents = 780) {
   return payment.request('/internal/payments', {
-    body: { amountCents, method, saleId, tenderedCents },
+    body: { amountCents, saleId, tenderedCents },
     method: 'POST',
   });
 }
@@ -52,36 +52,50 @@ afterAll(async () => {
 });
 
 describe('service payment', () => {
-  it('accepte un paiement en espèces et rejoue la même réponse pour la même vente', async () => {
+  it('autorise une carte et rejoue la même réponse pour la même vente', async () => {
     expect((await payment.request('/health', { token: null })).status).toBe(200);
     const saleId = await newSale();
-    const first = (await (await pay(saleId, 1000)).json()) as Attempt;
-    expect(first).toMatchObject({ accepted: true, amountCents: 780, changeCents: 220 });
+    const first = (await (await pay(saleId, 780)).json()) as Attempt;
+    expect(first).toMatchObject({
+      accepted: true,
+      amountCents: 780,
+      changeCents: 0,
+      method: 'card',
+    });
     expect(first.reference).toMatch(/^PAY-[\dA-F]{12}$/u);
-    const replay = (await (await pay(saleId, 1000)).json()) as Attempt;
+    const replay = (await (await pay(saleId, 780)).json()) as Attempt;
     expect(replay).toEqual(first);
-    expect(await errorCode(await pay(saleId, 780, 'card'))).toBe('payment_attempt_conflict');
-    expect(await errorCode(await pay(saleId, 1000, 'cash', 900))).toBe('payment_attempt_conflict');
+    expect(await errorCode(await pay(saleId, 900, 900))).toBe('payment_attempt_conflict');
+    expect(await errorCode(await pay(saleId, 780, 900))).toBe('payment_attempt_conflict');
+  });
+
+  it('ne traite pas les espèces, réglées par la caisse', async () => {
+    const cash = await payment.request('/internal/payments', {
+      body: { amountCents: 780, method: 'cash', saleId: await newSale(), tenderedCents: 1000 },
+      method: 'POST',
+    });
+    expect(await errorCode(cash)).toBe('invalid_input');
   });
 
   it('enregistre un refus sans bloquer une nouvelle tentative', async () => {
     const saleId = await newSale();
     const declined = (await (await pay(saleId, 500)).json()) as Attempt;
     expect(declined).toMatchObject({ accepted: false, changeCents: 0 });
-    const accepted = (await (await pay(saleId, 780, 'card')).json()) as Attempt;
+    const accepted = (await (await pay(saleId, 780)).json()) as Attempt;
     expect(accepted.accepted).toBe(true);
     expect(accepted.id).not.toBe(declined.id);
   });
 
   it('annule un paiement accepté, ce qui permet de payer à nouveau la vente', async () => {
     const saleId = await newSale();
-    const first = (await (await pay(saleId, 780, 'card')).json()) as Attempt;
+    const first = (await (await pay(saleId, 780)).json()) as Attempt;
     const voided = await payment.request(`/internal/payments/${first.id}/void`, {
       method: 'POST',
     });
     expect(voided.status).toBe(204);
-    const second = (await (await pay(saleId, 1000)).json()) as Attempt;
-    expect(second).toMatchObject({ accepted: true, changeCents: 220 });
+    const second = (await (await pay(saleId, 780)).json()) as Attempt;
+    expect(second).toMatchObject({ accepted: true, changeCents: 0 });
+    expect(second.reference).not.toBe(first.reference);
     expect(second.id).not.toBe(first.id);
     const { rows } = await db.query<{ voided: boolean }>(
       'SELECT voided_at IS NOT NULL AS voided FROM payment_attempts WHERE sale_id=$1 ORDER BY processed_at',
@@ -92,7 +106,7 @@ describe('service payment', () => {
 
   it('refuse une demande invalide ou sans secret interne', async () => {
     const invalid = await payment.request('/internal/payments', {
-      body: { method: 'cheque' },
+      body: { tenderedCents: -1 },
       method: 'POST',
     });
     expect(await errorCode(invalid)).toBe('invalid_input');

@@ -143,6 +143,8 @@ describe('encaissement', () => {
     const sale = await newSale();
     await setLine(sale, bread, 2);
     const paid = (await (await pay(sale, 1000)).json()) as Sale;
+    // Espèces réglées par la caisse : pas de passage par le service payment, pas de référence.
+    expect(paid.payment?.reference).toBeNull();
     expect(paid).toMatchObject({ payment: { changeCents: 220 }, status: 'paid' });
 
     const replay = (await (await pay(sale, 1000)).json()) as Sale;

@@ -4,7 +4,6 @@ import { createZodDto } from 'nestjs-zod';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
-import type { PaymentInput } from '@checkoff/contracts';
 import { DomainError, paymentRequest, uuid } from '@checkoff/contracts';
 import { Database } from '@checkoff/infra';
 import { healthController, InternalGuard, Migrations } from '@checkoff/service';
@@ -15,7 +14,7 @@ interface StoredAttempt {
   amountCents: number;
   changeCents: number;
   id: string;
-  method: PaymentInput['method'];
+  method: 'card';
   processedAt: Date;
   reference: string;
   tenderedCents: number;
@@ -27,11 +26,9 @@ class PaymentRequestDto extends createZodDto(paymentRequest) {}
 const attemptColumns = `id, method, amount_cents AS "amountCents", tendered_cents AS "tenderedCents",
   change_cents AS "changeCents", accepted, processed_at AS "processedAt", reference`;
 
-/** Contrôle rudimentaire : les espèces couvrent le montant, la carte (simulée) le règle exactement. */
-export function paymentDecision(input: PaymentInput, amount: number) {
-  const accepted =
-    input.method === 'cash' ? input.tenderedCents >= amount : input.tenderedCents === amount;
-  return { accepted, changeCents: accepted ? input.tenderedCents - amount : 0 };
+/** Prestataire de carte simulé : l'autorisation porte exactement sur le montant de la vente. */
+export function cardDecision(tenderedCents: number, amountCents: number): boolean {
+  return tenderedCents === amountCents;
 }
 
 function present({ processedAt, ...attempt }: StoredAttempt) {
@@ -39,8 +36,9 @@ function present({ processedAt, ...attempt }: StoredAttempt) {
 }
 
 /**
- * Tentatives de paiement d'une vente. Seul ce service lit et écrit payment_attempts : la caisse
- * lui soumet le montant à régler, puis annule le paiement si le stock manque au dernier moment.
+ * Paiements par carte (prestataire simulé). Seul ce service lit et écrit payment_attempts : la
+ * caisse lui soumet le montant à régler, puis annule le paiement si le stock manque au dernier
+ * moment. Les espèces sont réglées par la caisse elle-même.
  */
 @Injectable()
 export class PaymentService {
@@ -54,12 +52,11 @@ export class PaymentService {
         rows: [accepted],
       } = await tx.query<StoredAttempt>(
         `SELECT ${attemptColumns} FROM payment_attempts
-         WHERE sale_id=$1 AND accepted AND voided_at IS NULL`,
+         WHERE sale_id=$1 AND method='card' AND accepted AND voided_at IS NULL`,
         [input.saleId],
       );
       if (accepted) {
         if (
-          accepted.method !== input.method ||
           accepted.tenderedCents !== input.tenderedCents ||
           accepted.amountCents !== input.amountCents
         ) {
@@ -72,20 +69,18 @@ export class PaymentService {
         return present(accepted);
       }
 
-      const decision = paymentDecision(input, input.amountCents);
+      const authorized = cardDecision(input.tenderedCents, input.amountCents);
       const {
         rows: [attempt],
       } = await tx.query<StoredAttempt>(
         `INSERT INTO payment_attempts
            (sale_id, method, amount_cents, tendered_cents, change_cents, accepted, reference)
-         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING ${attemptColumns}`,
+         VALUES ($1,'card',$2,$3,0,$4,$5) RETURNING ${attemptColumns}`,
         [
           input.saleId,
-          input.method,
           input.amountCents,
           input.tenderedCents,
-          decision.changeCents,
-          decision.accepted,
+          authorized,
           // Référence remise au client, comme celle d'un prestataire de paiement.
           `PAY-${randomBytes(6).toString('hex').toUpperCase()}`,
         ],

@@ -19,6 +19,16 @@ import {
 import { ArticlesClient, PaymentClient, StockClient } from './clients.js';
 import { StoreService } from './store.js';
 
+type Payment = NonNullable<Sale['payment']>;
+
+function declined(): DomainError {
+  return new DomainError(
+    422,
+    'payment_declined',
+    'Le montant présenté ne permet pas de valider le paiement.',
+  );
+}
+
 function open(sale: SaleRow): void {
   if (sale.paidAt)
     throw new DomainError(409, 'checkout_locked', 'La caisse n’est plus modifiable.');
@@ -102,21 +112,11 @@ export class SalesService {
 
       const lines = sale.lines.map(({ gencod, quantity }) => ({ gencod, quantity }));
       await this.stock.available(id, lines);
-      const {
-        accepted,
-        id: attemptId,
-        ...payment
-      } = await this.payments.pay(id, sale.totals.totalCents, input);
-      if (!accepted)
-        throw new DomainError(
-          422,
-          'payment_declined',
-          'Le montant présenté ne permet pas de valider le paiement.',
-        );
+      const { payment, voidable } = await this.settle(id, sale.totals.totalCents, input);
       await this.stock.exit(id, lines).catch(async (error: unknown) => {
         // Compensation, seulement quand le stock a confirmé n'avoir rien sorti.
-        if (error instanceof DomainError && error.code === 'insufficient_stock')
-          await this.payments.void(attemptId);
+        if (voidable && error instanceof DomainError && error.code === 'insufficient_stock')
+          await this.payments.void(voidable);
         throw error;
       });
 
@@ -250,5 +250,32 @@ export class SalesService {
       );
       return saleDetails(tx, row);
     });
+  }
+
+  /**
+   * Règlement de la vente. Les espèces sont réglées en caisse (monnaie rendue, sans référence) ;
+   * la carte passe par le service payment, qui attribue la référence et peut être annulé.
+   */
+  private async settle(saleId: string, amountCents: number, input: PaymentInput) {
+    if (input.method === 'cash') {
+      if (input.tenderedCents < amountCents) throw declined();
+      const payment: Payment = {
+        amountCents,
+        changeCents: input.tenderedCents - amountCents,
+        method: 'cash',
+        processedAt: new Date().toISOString(),
+        reference: null,
+        tenderedCents: input.tenderedCents,
+      };
+      return { payment, voidable: null };
+    }
+
+    const { accepted, id, ...payment } = await this.payments.pay(
+      saleId,
+      amountCents,
+      input.tenderedCents,
+    );
+    if (!accepted) throw declined();
+    return { payment, voidable: id };
   }
 }
