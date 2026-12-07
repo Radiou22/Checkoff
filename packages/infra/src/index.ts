@@ -6,6 +6,7 @@ import type {
   Delivery,
   DocumentType,
   Invoice,
+  PaymentInput,
   PricedArticle,
   Receipt,
   Sale,
@@ -17,6 +18,8 @@ export type Queryable = Pick<PoolClient, 'query'>;
 
 export interface SaleRow {
   cashierId: string;
+  /** Demande de paiement de l'encaissement en cours : un rejeu doit la reprendre à l'identique. */
+  checkoutAttempt: null | PaymentInput;
   /** Début de l'encaissement : le panier est figé jusqu'au paiement ou à l'abandon sans effet. */
   checkoutStartedAt: Date | null;
   createdAt: Date;
@@ -52,7 +55,7 @@ export const productColumns =
 
 export const saleColumns = `s.id, s.cashier_id AS "cashierId", s.created_at AS "createdAt", s.paid_at AS "paidAt",
   s.loyalty_id AS "loyaltyId", c.code AS "loyaltyCode", s.payment, s.seller,
-  s.checkout_started_at AS "checkoutStartedAt"`;
+  s.checkout_started_at AS "checkoutStartedAt", s.checkout_attempt AS "checkoutAttempt"`;
 
 export const userColumns = 'id, username, role, active';
 

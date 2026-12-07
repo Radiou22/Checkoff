@@ -21,6 +21,18 @@ import { StoreService } from './store.js';
 
 type Payment = NonNullable<Sale['payment']>;
 
+function conflict(): DomainError {
+  return new DomainError(
+    409,
+    'payment_attempt_conflict',
+    'La vente est déjà payée avec un autre montant ou mode.',
+  );
+}
+
+function sameRequest(previous: PaymentInput, input: PaymentInput): boolean {
+  return previous.method === input.method && previous.tenderedCents === input.tenderedCents;
+}
+
 function declined(): DomainError {
   return new DomainError(
     422,
@@ -105,19 +117,31 @@ export class SalesService {
    * appel aux services) : tant que la vente n'est pas payée, ses lignes ne changent plus, et le
    * rejeu porte forcément sur les articles déjà payés ou sortis. Il n'est libéré que sur un refus
    * confirmé, quand ni le paiement ni le stock n'ont été touchés.
+   *
+   * La demande de paiement (mode et montant présenté) est enregistrée en même temps : tant que la
+   * vente n'est ni close ni libérée, un rejeu avec un autre mode ou montant est refusé. Sinon un
+   * débit carte déjà accepté pourrait rester actif pendant que la vente est close en espèces.
    */
   async finalize(id: string, input: PaymentInput, actor: User): Promise<Sale> {
     await this.db.transaction(async (tx) => {
       const row = await readSale(tx, id, actor, true);
-      if (row.paidAt || row.checkoutStartedAt) return;
-      await tx.query('UPDATE sales SET checkout_started_at=now() WHERE id=$1', [id]);
+      if (row.paidAt) return;
+      if (row.checkoutAttempt) {
+        if (!sameRequest(row.checkoutAttempt, input)) throw conflict();
+        return;
+      }
+      await tx.query(
+        `UPDATE sales SET checkout_started_at=coalesce(checkout_started_at, now()), checkout_attempt=$2
+         WHERE id=$1`,
+        [id, JSON.stringify({ method: input.method, tenderedCents: input.tenderedCents })],
+      );
     });
     try {
       return await this.complete(id, input, actor);
     } catch (error) {
       if (error instanceof DomainError && settledWithoutEffect.has(error.code)) {
         await this.db.pool.query(
-          'UPDATE sales SET checkout_started_at=NULL WHERE id=$1 AND paid_at IS NULL',
+          'UPDATE sales SET checkout_started_at=NULL, checkout_attempt=NULL WHERE id=$1 AND paid_at IS NULL',
           [id],
         );
       }
@@ -251,16 +275,7 @@ export class SalesService {
     return this.db.transaction(async (tx) => {
       const sale = await saleDetails(tx, await readSale(tx, id, actor, true));
       if (sale.payment) {
-        if (
-          sale.payment.method !== input.method ||
-          sale.payment.tenderedCents !== input.tenderedCents
-        ) {
-          throw new DomainError(
-            409,
-            'payment_attempt_conflict',
-            'La vente est déjà payée avec un autre montant ou mode.',
-          );
-        }
+        if (!sameRequest(sale.payment, input)) throw conflict();
         return sale;
       }
       if (sale.lines.length === 0)

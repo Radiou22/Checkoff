@@ -1,6 +1,6 @@
 # Base de données
 
-PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `009`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
+PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `010`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
 
 Chaque table appartient à un seul service, qui est le seul à la lire et à l’écrire (voir [Architecture](architecture.md)). La migration `005-service-boundaries.sql` a fixé ces frontières :
 
@@ -9,7 +9,7 @@ Chaque table appartient à un seul service, qui est le seul à la lire et à l�
 - `inventory` n’a plus de clé étrangère vers `catalog` : le service articles demande le stock initial avant de valider sa propre transaction. La création est idempotente, une ligne orpheline reste à zéro et sera réutilisée.
 - `stock_movements` enregistre une ligne par vente sortie du stock, avec les lignes sorties : rejouer la sortie ne décrémente pas deux fois, et le contrôle de disponibilité d’une vente déjà sortie passe si ses lignes sont les mêmes ; sinon le service répond `409 stock_exit_mismatch`.
 
-La migration `007-article-deletion.sql` retire la clé étrangère de `sale_lines` vers `catalog` : un article peut être supprimé par l’administrateur, les ventes passées gardent leurs lignes figées. La migration `008-card-payments.sql` retire la référence des ventes réglées en espèces, désormais réglées par la caisse et non par le service payment. La migration `009-checkout-resumption.sql` ajoute `sales.checkout_started_at`, qui fige le panier pendant un encaissement en cours ou à reprendre, et `stock_movements.lines`, qui garde les lignes sorties pour chaque vente.
+La migration `007-article-deletion.sql` retire la clé étrangère de `sale_lines` vers `catalog` : un article peut être supprimé par l’administrateur, les ventes passées gardent leurs lignes figées. La migration `008-card-payments.sql` retire la référence des ventes réglées en espèces, désormais réglées par la caisse et non par le service payment. La migration `009-checkout-resumption.sql` ajoute `sales.checkout_started_at`, qui fige le panier pendant un encaissement en cours ou à reprendre, et `stock_movements.lines`, qui garde les lignes sorties pour chaque vente. La migration `010-checkout-attempt.sql` ajoute `sales.checkout_attempt`, la demande de paiement de l’encaissement en cours.
 
 La migration `006-payment-references.sql` ajoute `payment_attempts.reference` (unique, de la forme `PAY-` suivi de 12 caractères hexadécimaux). Les tentatives existantes reçoivent une référence dérivée de leur identifiant, et les ventes déjà payées la reçoivent dans `sales.payment`.
 
@@ -79,6 +79,7 @@ erDiagram
     timestamptz created_at
     timestamptz paid_at
     timestamptz checkout_started_at "panier figé pendant l’encaissement"
+    jsonb checkout_attempt "mode et montant de l’encaissement en cours"
     jsonb seller "identité du magasin figée au paiement"
   }
   sale_lines {
@@ -148,12 +149,12 @@ Les pages de liste utilisent une clé unique comme curseur : le GENCOD pour `cat
 
 ## Concurrence
 
-| Situation                                         | Mécanisme                                                                                                                                                                                 |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deux caisses vendent le dernier article           | L’encaissement verrouille les lignes de stock dans l’ordre des GENCOD (`FOR UPDATE`), vérifie la quantité puis décrémente dans la même transaction. L’ordre fixe évite les interblocages. |
-| Paiement rejoué après une coupure                 | La vente est verrouillée ; un paiement identique renvoie la vente déjà payée, un paiement différent est refusé (`payment_attempt_conflict`).                                              |
-| Panier modifié avant la reprise d’un encaissement | Le panier est figé dès le début de l’encaissement (`409 checkout_in_progress`) ; le service stock refuse une sortie rejouée avec d’autres lignes (`409 stock_exit_mismatch`).             |
-| Un admin enregistre un stock pendant une vente    | `configure` verrouille la ligne de stock et compare `expectedOnHand` au stock réel : `409 stock_changed` au lieu d’écraser la vente.                                                      |
-| Plusieurs job runners publient les envois         | `FOR UPDATE SKIP LOCKED` répartit les envois entre instances ; l’identifiant BullMQ `<id>-<génération>` déduplique les publications.                                                      |
-| Modification du catalogue et cache Redis          | La révision `catalog_revision` est incrémentée dans la même transaction que l’article ; la clé de cache contient la révision.                                                             |
-| Erreurs de sérialisation PostgreSQL               | L’API répond `503 retry_transaction` : le client peut rejouer la requête.                                                                                                                 |
+| Situation                                         | Mécanisme                                                                                                                                                                                        |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Deux caisses vendent le dernier article           | L’encaissement verrouille les lignes de stock dans l’ordre des GENCOD (`FOR UPDATE`), vérifie la quantité puis décrémente dans la même transaction. L’ordre fixe évite les interblocages.        |
+| Paiement rejoué après une coupure                 | La vente est verrouillée ; un paiement identique renvoie la vente déjà payée ou reprend l’encaissement en cours, un paiement d’un autre mode ou montant est refusé (`payment_attempt_conflict`). |
+| Panier modifié avant la reprise d’un encaissement | Le panier est figé dès le début de l’encaissement (`409 checkout_in_progress`) ; le service stock refuse une sortie rejouée avec d’autres lignes (`409 stock_exit_mismatch`).                    |
+| Un admin enregistre un stock pendant une vente    | `configure` verrouille la ligne de stock et compare `expectedOnHand` au stock réel : `409 stock_changed` au lieu d’écraser la vente.                                                             |
+| Plusieurs job runners publient les envois         | `FOR UPDATE SKIP LOCKED` répartit les envois entre instances ; l’identifiant BullMQ `<id>-<génération>` déduplique les publications.                                                             |
+| Modification du catalogue et cache Redis          | La révision `catalog_revision` est incrémentée dans la même transaction que l’article ; la clé de cache contient la révision.                                                                    |
+| Erreurs de sérialisation PostgreSQL               | L’API répond `503 retry_transaction` : le client peut rejouer la requête.                                                                                                                        |

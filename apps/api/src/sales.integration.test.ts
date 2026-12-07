@@ -36,6 +36,31 @@ async function pay(sale: Sale, tenderedCents: number, method = 'cash', token = c
   });
 }
 
+/** Le service stock enregistre la sortie de la vente, mais sa réponse n'arrive jamais à la caisse. */
+function loseStockExit(sale: Sale): void {
+  const realFetch = globalThis.fetch;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const response = await realFetch(input, init);
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes(`/internal/exits/${sale.id}`)) throw new TypeError('fetch failed');
+    return response;
+  });
+}
+
+async function acceptedPayments(saleId: string) {
+  const db = new Database();
+  try {
+    const { rows } = await db.pool.query<{ reference: string; voided: boolean }>(
+      `SELECT reference, voided_at IS NOT NULL AS voided FROM payment_attempts
+       WHERE sale_id=$1 AND accepted`,
+      [saleId],
+    );
+    return rows;
+  } finally {
+    await db.onApplicationShutdown();
+  }
+}
+
 async function setStock(gencod: string, onHand: number): Promise<void> {
   const path = `/api/stock/${gencod}`;
   const current = await api.request(path, { token: admin });
@@ -204,14 +229,7 @@ describe('reprise après une coupure', () => {
     const sale = await newSale();
     await setLine(sale, bread, 1);
 
-    // Le service stock enregistre la sortie, mais sa réponse n'arrive jamais à la caisse.
-    const realFetch = globalThis.fetch;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const response = await realFetch(input, init);
-      const url = input instanceof Request ? input.url : String(input);
-      if (url.includes(`/internal/exits/${sale.id}`)) throw new TypeError('fetch failed');
-      return response;
-    });
+    loseStockExit(sale);
     const lost = await pay(sale, 390, 'card');
     expect(lost.status).toBe(503);
     expect(await errorCode(lost)).toBe('service_unavailable');
@@ -235,17 +253,50 @@ describe('reprise après une coupure', () => {
       },
     );
 
-    const db = new Database();
-    try {
-      const { rows } = await db.pool.query<{ reference: string; voided: boolean }>(
-        `SELECT reference, voided_at IS NOT NULL AS voided FROM payment_attempts
-         WHERE sale_id=$1 AND accepted`,
-        [sale.id],
-      );
-      expect(rows).toEqual([{ reference: paid.payment?.reference, voided: false }]);
-    } finally {
-      await db.onApplicationShutdown();
-    }
+    expect(await acceptedPayments(sale.id)).toEqual([
+      { reference: paid.payment?.reference, voided: false },
+    ]);
+  });
+
+  it('refuse de clôturer en espèces une vente dont le débit carte est déjà accepté', async () => {
+    await setStock(apples, 5);
+    const sale = await newSale();
+    await setLine(sale, apples, 2);
+    loseStockExit(sale);
+    expect((await pay(sale, 480, 'card')).status).toBe(503);
+    vi.restoreAllMocks();
+
+    const cash = await pay(sale, 500);
+    expect(cash.status).toBe(409);
+    expect(await errorCode(cash)).toBe('payment_attempt_conflict');
+    expect(await errorCode(await pay(sale, 600, 'card'))).toBe('payment_attempt_conflict');
+
+    const resumed = await pay(sale, 480, 'card');
+    expect(resumed.status).toBe(200);
+    const paid = (await resumed.json()) as Sale;
+    expect(paid.payment).toMatchObject({ method: 'card', tenderedCents: 480 });
+    expect(await acceptedPayments(sale.id)).toEqual([
+      { reference: paid.payment?.reference, voided: false },
+    ]);
+  });
+
+  it('refuse de débiter la carte quand un encaissement en espèces est en suspens', async () => {
+    await setStock(apples, 5);
+    const sale = await newSale();
+    await setLine(sale, apples, 2);
+    loseStockExit(sale);
+    expect((await pay(sale, 500)).status).toBe(503);
+    vi.restoreAllMocks();
+
+    expect(await errorCode(await pay(sale, 480, 'card'))).toBe('payment_attempt_conflict');
+    expect(await acceptedPayments(sale.id)).toEqual([]);
+
+    const resumed = await pay(sale, 500);
+    expect(resumed.status).toBe(200);
+    expect(((await resumed.json()) as Sale).payment).toMatchObject({
+      changeCents: 20,
+      method: 'cash',
+    });
   });
 
   it('fige le panier pendant la reprise : la vente clôturée correspond au stock sorti', async () => {
@@ -254,13 +305,7 @@ describe('reprise après une coupure', () => {
     const sale = await newSale();
     await setLine(sale, apples, 2);
 
-    const realFetch = globalThis.fetch;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const response = await realFetch(input, init);
-      const url = input instanceof Request ? input.url : String(input);
-      if (url.includes(`/internal/exits/${sale.id}`)) throw new TypeError('fetch failed');
-      return response;
-    });
+    loseStockExit(sale);
     expect((await pay(sale, 480, 'card')).status).toBe(503);
     vi.restoreAllMocks();
 

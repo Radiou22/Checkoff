@@ -70,6 +70,7 @@ it('gère la fiche magasin et conserve le logo et l’adresse du paiement sur le
       '007-article-deletion',
       '008-card-payments',
       '009-checkout-resumption',
+      '010-checkout-attempt',
     ]);
   } finally {
     await db.onApplicationShutdown();
