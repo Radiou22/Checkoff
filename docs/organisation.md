@@ -31,8 +31,14 @@ Responsabilités de chaque rôle :
 ## Flux Git
 
 - `main` est la branche évaluée. Elle ne reçoit que des pull requests de `develop`, fusionnées par un commit de fusion GitHub (pas de squash, pas d’avance rapide).
-- `develop` reçoit les pull requests des branches de fonctionnalité (`feat/…`, `fix/…`, `docs/…`).
+- `develop` reçoit les pull requests des branches de travail, nommées d’après le type de Conventional Commits :
+  `feat/…`, `fix/…`, `docs/…`, `ci/…`, etc.
+- `archive/…` conserve du code abandonné qui n’a pas été fusionné (par exemple
+  `archive/checkoff-backend-express`, l’ancien back Express/SQLite). Une branche d’archive n’est jamais fusionnée.
 - Chaque commit suit les [Conventional Commits](https://www.conventionalcommits.org/fr/) : `type(portée): description`, par exemple `feat(api): add authentication feature (#231)`. La CI refuse une pull request qui contient un commit non conforme.
+- `main` et `develop` sont protégées sur GitHub, administrateurs compris : une pull request ne peut être fusionnée
+  que si la CI est verte (`checks`, `replicas`, `coverage (90 %)`), qu’un autre membre l’a approuvée et
+  qu’aucun fil de discussion n’est ouvert. Push forcé et suppression de ces branches sont interdits.
 - Préférer plusieurs petits commits à un gros commit. Chaque membre commite avec son propre compte GitHub.
 
 Avant d’ouvrir une pull request :
