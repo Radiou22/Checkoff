@@ -19,6 +19,7 @@ import {
   DomainError,
   gencod,
   queryCursor,
+  stockCheck,
   stockLines,
   stockUpdate,
   uuid,
@@ -32,6 +33,7 @@ type Lines = z.infer<typeof stockLines>['lines'];
 class GencodCursor extends createZodDto(queryCursor(gencod)) {}
 class GencodParam extends createZodDto(z.object({ gencod })) {}
 class SaleParam extends createZodDto(z.object({ saleId: uuid })) {}
+class StockCheckDto extends createZodDto(stockCheck) {}
 class StockLinesDto extends createZodDto(stockLines) {}
 class StockUpdateDto extends createZodDto(stockUpdate) {}
 
@@ -61,7 +63,16 @@ async function shortage(db: Queryable, lines: Lines, lock: boolean): Promise<voi
 export class StockService {
   constructor(private readonly db: Database) {}
 
-  async available(lines: Lines): Promise<void> {
+  /**
+   * Contrôle avant paiement. Si la sortie de cette vente est déjà enregistrée (réponse perdue
+   * puis encaissement rejoué), ses articles lui sont acquis : le contrôle passe.
+   */
+  async available(saleId: string, lines: Lines): Promise<void> {
+    const { rowCount } = await this.db.pool.query(
+      'SELECT 1 FROM stock_movements WHERE sale_id=$1',
+      [saleId],
+    );
+    if (rowCount) return;
     await shortage(this.db.pool, lines, false);
   }
 
@@ -135,8 +146,8 @@ class StockController {
 
   @HttpCode(204)
   @Post('availability')
-  available(@Body() { lines }: StockLinesDto) {
-    return this.stock.available(lines);
+  available(@Body() { lines, saleId }: StockCheckDto) {
+    return this.stock.available(saleId, lines);
   }
 
   @HttpCode(204)

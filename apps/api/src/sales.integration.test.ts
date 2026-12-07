@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { Delivery, Sale } from '@checkoff/contracts';
 import { stock } from '@checkoff/contracts';
@@ -56,6 +56,10 @@ beforeAll(async () => {
     token: admin,
   });
   cashier = await api.login('caissier', 'caissier-password');
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 afterAll(async () => {
@@ -183,6 +187,57 @@ describe('encaissement', () => {
       );
       expect(rows[0]?.accepted).toBe(1);
       expect(rows[0]?.voided).toBeLessThanOrEqual(1);
+    } finally {
+      await db.onApplicationShutdown();
+    }
+  });
+});
+
+describe('reprise après une coupure', () => {
+  it('garde le paiement quand la réponse du stock se perd, puis termine la vente au rejeu', async () => {
+    await setStock(bread, 1);
+    const sale = await newSale();
+    await setLine(sale, bread, 1);
+
+    // Le service stock enregistre la sortie, mais sa réponse n'arrive jamais à la caisse.
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const response = await realFetch(input, init);
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.includes(`/internal/exits/${sale.id}`)) throw new TypeError('fetch failed');
+      return response;
+    });
+    const lost = await pay(sale, 390, 'card');
+    expect(lost.status).toBe(503);
+    expect(await errorCode(lost)).toBe('service_unavailable');
+    vi.restoreAllMocks();
+
+    const stock = await api.request(`/api/stock/${bread}`, { token: admin });
+    expect(await stock.json()).toMatchObject({ onHand: 0 });
+    const open = (await (
+      await api.request(`/api/checkouts/${sale.id}`, { token: cashier })
+    ).json()) as Sale;
+    expect(open.status).toBe('open');
+
+    const resumed = await pay(sale, 390, 'card');
+    expect(resumed.status).toBe(200);
+    const paid = (await resumed.json()) as Sale;
+    expect(paid).toMatchObject({ payment: { method: 'card' }, status: 'paid' });
+    expect(paid.payment?.reference).toMatch(/^PAY-[\dA-F]{12}$/u);
+    expect(await (await api.request(`/api/stock/${bread}`, { token: admin })).json()).toMatchObject(
+      {
+        onHand: 0,
+      },
+    );
+
+    const db = new Database();
+    try {
+      const { rows } = await db.pool.query<{ reference: string; voided: boolean }>(
+        `SELECT reference, voided_at IS NOT NULL AS voided FROM payment_attempts
+         WHERE sale_id=$1 AND accepted`,
+        [sale.id],
+      );
+      expect(rows).toEqual([{ reference: paid.payment?.reference, voided: false }]);
     } finally {
       await db.onApplicationShutdown();
     }

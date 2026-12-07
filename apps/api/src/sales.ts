@@ -75,8 +75,11 @@ export class SalesService {
   /**
    * Encaissement coordonné par la caisse, sur la vente verrouillée : contrôle du stock, paiement
    * (rejouable pour une même vente), sortie de stock (rejouable aussi), puis vente marquée payée.
-   * Si le stock manque entre-temps, le paiement accepté est annulé avant de répondre. Rejouer le
-   * même corps après une coupure termine l'encaissement sans payer ni décrémenter deux fois.
+   *
+   * Seul un refus confirmé du stock (409 insufficient_stock : rien n'a été sorti) annule le
+   * paiement. Si le résultat de la sortie est inconnu (coupure, délai, erreur du service), le
+   * paiement est gardé et l'erreur remonte : rejouer le même corps reprend à partir du mouvement
+   * déjà enregistré, sans payer ni décrémenter deux fois.
    */
   async finalize(id: string, input: PaymentInput, actor: User): Promise<Sale> {
     return this.db.transaction(async (tx) => {
@@ -98,7 +101,7 @@ export class SalesService {
         throw new DomainError(409, 'empty_checkout', 'Le panier est vide.');
 
       const lines = sale.lines.map(({ gencod, quantity }) => ({ gencod, quantity }));
-      await this.stock.available(lines);
+      await this.stock.available(id, lines);
       const {
         accepted,
         id: attemptId,
@@ -111,8 +114,9 @@ export class SalesService {
           'Le montant présenté ne permet pas de valider le paiement.',
         );
       await this.stock.exit(id, lines).catch(async (error: unknown) => {
-        // Compensation : la vente n'aboutit pas, le paiement accepté ne doit pas rester acquis.
-        await this.payments.void(attemptId);
+        // Compensation, seulement quand le stock a confirmé n'avoir rien sorti.
+        if (error instanceof DomainError && error.code === 'insufficient_stock')
+          await this.payments.void(attemptId);
         throw error;
       });
 

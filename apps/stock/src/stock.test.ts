@@ -10,6 +10,7 @@ import { StockModule } from './stock.js';
 
 const apples = '3760123456789';
 const bread = '3760123456796';
+const otherSale = '9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f';
 let stock: TestService;
 
 async function onHand(gencod: string): Promise<number> {
@@ -69,7 +70,10 @@ describe('service stock', () => {
 
   it('contrôle la disponibilité sans rien modifier', async () => {
     const available = (lines: { gencod: string; quantity: number }[]) =>
-      stock.request('/internal/availability', { body: { lines }, method: 'POST' });
+      stock.request('/internal/availability', {
+        body: { lines, saleId: otherSale },
+        method: 'POST',
+      });
     expect((await available([{ gencod: apples, quantity: 20 }])).status).toBe(204);
     expect(await errorCode(await available([{ gencod: apples, quantity: 21 }]))).toBe(
       'insufficient_stock',
@@ -78,7 +82,7 @@ describe('service stock', () => {
       'insufficient_stock',
     );
     const empty = await stock.request('/internal/availability', {
-      body: { lines: [] },
+      body: { lines: [], saleId: otherSale },
       method: 'POST',
     });
     expect(await errorCode(empty)).toBe('invalid_input');
@@ -95,6 +99,13 @@ describe('service stock', () => {
     expect((await exit(saleId, lines)).status).toBe(204);
     expect(await onHand(apples)).toBe(18);
     expect(await onHand(bread)).toBe(breadBefore - 1);
+
+    // Encaissement rejoué après une réponse perdue : la vente garde les articles déjà sortis.
+    const replay = await stock.request('/internal/availability', {
+      body: { lines: [{ gencod: apples, quantity: 1000 }], saleId },
+      method: 'POST',
+    });
+    expect(replay.status).toBe(204);
   });
 
   it('ne sort rien quand une ligne manque, et accepte la vente une fois le stock revenu', async () => {

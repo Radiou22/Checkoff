@@ -104,8 +104,8 @@ export class ArticlesClient {
 export class StockClient {
   private readonly client = ServiceClient.fromEnv('stock', 'STOCK_URL');
 
-  async available(lines: Lines): Promise<void> {
-    await this.client.send('/internal/availability', { body: { lines }, method: 'POST' });
+  async available(saleId: string, lines: Lines): Promise<void> {
+    await this.client.send('/internal/availability', { body: { lines, saleId }, method: 'POST' });
   }
 
   async exit(saleId: string, lines: Lines): Promise<void> {
