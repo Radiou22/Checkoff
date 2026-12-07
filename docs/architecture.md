@@ -3,32 +3,53 @@
 ```mermaid
 flowchart LR
   Poste["Caisse React"] -->|"HTTPS"| Gateway["Caddy"]
-  Gateway -->|"Round robin"| API["API NestJS (2 réplicas)"]
-  API --> PG[("PostgreSQL")]
-  API --> Redis[("Redis")]
-  API -->|"Rendu PDF interne"| Receipt["Microservice Receipt NestJS"]
+  Gateway -->|"Round robin"| API["API caisse NestJS (2 réplicas)"]
+  API -->|"Jeton, comptes"| Users["users"]
+  API -->|"Fiches"| Articles["articles"]
+  API -->|"Contrôle et sortie"| Stock["stock"]
+  API -->|"Paiement, annulation"| Payment["payment"]
+  API -->|"Rendu PDF"| Receipt["receipt"]
+  Articles -->|"Stock initial"| Stock
+  Articles -->|"HTTPS"| OFF["Open Food Facts"]
+  API & Users & Articles & Stock & Payment --> PG[("PostgreSQL principale")]
+  API & Users & Articles --> Redis[("Redis")]
   Worker["Job runner NestJS (2 réplicas)"] -->|"Outbox et suivi"| PG
   Worker -->|"BullMQ"| Redis
-  Worker -->|"Rendu PDF interne"| Receipt
+  Worker -->|"Rendu PDF"| Receipt
   Worker -->|"SMTP"| Mail["Mailpit ou serveur SMTP"]
 ```
 
-| Application       | Responsabilité                                                                                                                           |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/front`      | Caisse React et client HTTP typé.                                                                                                        |
-| `apps/api`        | Catalogue, import Open Food Facts, inventaire, comptes, fidélité, panier, encaissement, émission des factures, API Swagger.              |
-| `apps/receipt`    | Rendu PDF à partir d’un instantané de vente et d’une facture facultative. Ce service interne valide la requête et son jeton avant rendu. |
-| `apps/job-runner` | Publication depuis PostgreSQL, traitement BullMQ, rendu et envoi SMTP.                                                                   |
+L’API est la seule application exposée par Caddy. Elle porte le panier, les totaux et la TVA, la coordination de l’encaissement, l’authentification des requêtes et Swagger. Elle appelle les microservices en HTTP sur le réseau Docker, avec l’en-tête `x-checkoff-internal` qui porte `INTERNAL_TOKEN`. Chaque microservice refuse un appel sans ce secret et n’expose sans jeton que `GET /health`. Les mails restent asynchrones : l’API inscrit la demande, le job runner la publie dans BullMQ.
 
-Les contrats Zod et les calculs en centimes sont dans `packages/contracts`. Les outils des tests d’intégration sont dans `packages/testing`. Les transactions PostgreSQL et les contrats de travail du runner sont dans `packages/infra`. Les configurations TypeScript strictes et ESLint flat sont partagées dans `packages/tsconfig` et `packages/eslint`.
+| Application       | Responsabilité                                                                                                                                 | Tables possédées                                                                                  |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `apps/front`      | Caisse React et client HTTP typé.                                                                                                              | —                                                                                                 |
+| `apps/api`        | Passerelle publique `/api/...` et Swagger, panier, totaux et TVA, encaissement coordonné, fidélité, factures, fiche magasin, demandes d’envoi. | `sales`, `sale_lines`, `loyalty_cards`, `invoices`, `deliveries`, `store_settings`, `store_logos` |
+| `apps/users`      | Comptes, mots de passe scrypt, sessions et JWT, limitation des connexions, administrateur initial.                                             | `accounts`, `sessions`                                                                            |
+| `apps/articles`   | Base articles, cache Redis des fiches, import et aperçu Open Food Facts avec quota partagé.                                                    | `catalog`, `catalog_revision`, `open_food_facts`                                                  |
+| `apps/stock`      | Quantités, corrections avec contrôle de la valeur affichée, contrôle de disponibilité et sortie idempotente des articles d’une vente.          | `inventory`, `stock_movements`                                                                    |
+| `apps/payment`    | Décision de paiement (espèces, carte simulée), paiement rejouable par vente, annulation.                                                       | `payment_attempts`                                                                                |
+| `apps/receipt`    | Rendu PDF à partir d’un instantané de vente et d’une facture facultative. Ce service interne valide la requête et son jeton avant rendu.       | —                                                                                                 |
+| `apps/job-runner` | Publication depuis PostgreSQL, traitement BullMQ, rendu et envoi SMTP.                                                                         | lit `deliveries` et les ventes                                                                    |
+
+Toutes les applications partagent la base PostgreSQL principale ; chacune n’y lit et n’écrit que ses tables. Au démarrage, chaque service applique les migrations manquantes sous le même verrou consultatif : une seule instance les exécute, même quand tous les réplicas démarrent ensemble.
+
+Les contrats Zod et les calculs en centimes sont dans `packages/contracts`. Les outils des tests d’intégration sont dans `packages/testing`. Les transactions PostgreSQL et les contrats de travail du runner sont dans `packages/infra`. Le socle commun des microservices (garde interne, client HTTP, enveloppe d’erreur, `/health`, migrations) est dans `packages/service`. Les configurations TypeScript strictes et ESLint flat sont partagées dans `packages/tsconfig` et `packages/eslint`.
 
 ## Données et concurrence
 
 - `catalog` et `inventory` ont pour clé le GENCOD. Le navigateur traite ce code comme une chaîne pour conserver ses zéros initiaux.
 - `sales` appartient à un compte et peut référencer une carte de fidélité. Les index `sales_recent` et `sales_cashier_recent` servent aux deux accès à l’historique. `sale_lines` fige le prix TTC et le taux de TVA par article. Les totaux HT et TVA sont arrondis au centime par ligne.
-- L’encaissement verrouille le panier et les lignes de stock dans l’ordre des GENCOD. Le paiement accepté, la mise à jour du stock et la clôture de vente sont validés dans la même transaction. Un index unique partiel interdit un deuxième paiement accepté sur la même vente. La même requête de paiement retourne la vente existante après une réponse perdue. Un paiement refusé est historisé et laisse le panier ouvert.
+- L’encaissement est coordonné par l’API, sur la vente verrouillée (`FOR NO KEY UPDATE`) :
+  1. le service stock contrôle la disponibilité ;
+  2. le service payment enregistre le paiement, une seule fois par vente ;
+  3. le service stock sort les articles, une seule fois par vente grâce à `stock_movements`, en verrouillant les lignes dans l’ordre des GENCOD ;
+  4. l’API recopie le paiement dans `sales.payment` et clôt la vente.
+
+  Si le stock manque à l’étape 3, l’API annule le paiement accepté (compensation) et répond `409`. Rejouer la même requête après une réponse perdue termine l’encaissement sans payer ni décrémenter deux fois. Un index unique partiel interdit un deuxième paiement accepté et non annulé sur la même vente. Un paiement refusé est historisé et laisse le panier ouvert.
+
 - `invoices` associe un seul numéro de facture à une vente. `deliveries` associe un seul suivi à une vente et à un type de document. Sa clé étrangère de vente évite la duplication. Le retrait d’une carte supprime l’association avec les ventes et bloque les futurs envois.
-- Les comptes utilisent des mots de passe hachés avec scrypt et des JWT de huit heures. Chaque instance vérifie la session et le rôle en base. Une déconnexion ou désactivation révoque l’accès sur tous les réplicas. Les requêtes SQL utilisent des paramètres préparés.
+- Les comptes utilisent des mots de passe hachés avec scrypt et des JWT de huit heures. Pour chaque requête, l’API fait vérifier le jeton par le service users, qui contrôle la signature puis la session en base ; l’API applique ensuite le rôle. Une déconnexion ou désactivation révoque l’accès sur tous les réplicas. Les requêtes SQL utilisent des paramètres préparés.
 
 Le schéma détaillé, les index et les mécanismes de concurrence sont décrits dans [Base de données](base-de-donnees.md). L’initialisation PostgreSQL est dans `infra/db/001-init.sql` et s’exécute lors de la création du volume. L’ancienne version SQLite a un schéma distinct. Les données SQLite éventuelles ne sont pas importées par cette initialisation.
 
@@ -62,7 +83,7 @@ docker compose exec api node -e "fetch('http://127.0.0.1:8080/metrics').then(r=>
 
 Caddy distribue les requêtes aux deux instances API. Le test relève `X-Checkoff-Instance`, tente deux ventes sur le dernier article, rejoue le paiement gagnant, demande deux fois l’envoi d’un ticket et confirme la présence d’un seul message dans Mailpit. Les deux workers partagent la même file. Le statut d’envoi indique l’instance qui a traité le travail.
 
-`GET /health` vérifie PostgreSQL et Redis. L’API expose sur le réseau Docker un endpoint Prometheus `/metrics` avec le total des ventes payées, les envois en attente et les échecs. Ces compteurs SQL sont communs à tous les réplicas. La CI lance le lint, le build, les tests front et back avec couverture, puis une démonstration Compose de bout en bout.
+`GET /health` de chaque service vérifie PostgreSQL et, s’il l’utilise, Redis. L’API expose sur le réseau Docker un endpoint Prometheus `/metrics` avec le total des ventes payées, les envois en attente et les échecs. Ces compteurs SQL sont communs à tous les réplicas. La CI lance le lint, le build, les tests front et back avec couverture, puis une démonstration Compose de bout en bout.
 
 ## Couverture d’intégration
 
@@ -73,7 +94,7 @@ export COMPOSE_FILE=docker-compose.yml:docker-compose.coverage.yml
 docker compose up --build --wait
 docker compose cp gateway:/data/caddy/pki/authorities/local/root.crt /tmp/checkoff-ca.crt
 NODE_EXTRA_CA_CERTS=/tmp/checkoff-ca.crt pnpm smoke
-docker compose stop api job-runner receipt
+docker compose stop api job-runner receipt users articles stock payment
 docker compose run --rm --no-deps api node scripts/coverage-backend.ts
 mkdir -p coverage
 docker compose cp --index 1 api:/app/coverage-v8/report coverage/backend-e2e
@@ -81,11 +102,11 @@ docker compose cp --index 1 api:/app/coverage-v8/report coverage/backend-e2e
 
 ## Stratégie de tests
 
-| Niveau               | Outil                                                     | Ce qui est vérifié                                                                                                                                                                                                                                                |
-| -------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unitaire             | Vitest                                                    | Calculs de TVA et de monnaie, décodage des fiches Open Food Facts, règles de configuration du stock.                                                                                                                                                              |
-| Composants front     | Vitest, Testing Library, jsdom                            | Composants purs (catalogue, panier, pavé numérique) et parcours de caisse avec un `fetch` simulé.                                                                                                                                                                 |
-| Intégration back-end | Vitest, PostgreSQL, Redis, Mailpit (`pnpm test:services`) | Les vraies applications Nest démarrent sur une base créée depuis `001-init.sql` : authentification et rôles, limitation Redis, cache du catalogue, conflits de stock, paiements concurrents, factures, PDF, import Open Food Facts, envoi BullMQ jusqu’à Mailpit. |
-| Bout en bout         | `pnpm smoke` sur Docker Compose                           | Parcours HTTPS sur les deux réplicas API, course sur le dernier article, idempotence, PDF et SMTP. La CI mesure aussi la couverture du back-end pendant ce parcours.                                                                                              |
+| Niveau               | Outil                                                     | Ce qui est vérifié                                                                                                                                                                                                                                                                                                            |
+| -------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unitaire             | Vitest                                                    | Calculs de TVA et de monnaie, décision de paiement, décodage des fiches Open Food Facts.                                                                                                                                                                                                                                      |
+| Composants front     | Vitest, Testing Library, jsdom                            | Composants purs (catalogue, panier, pavé numérique) et parcours de caisse avec un `fetch` simulé.                                                                                                                                                                                                                             |
+| Intégration back-end | Vitest, PostgreSQL, Redis, Mailpit (`pnpm test:services`) | Chaque microservice est testé seul sur sa base ; l’API est testée avec les vrais services users, articles, stock et payment : authentification et rôles, limitation Redis, cache du catalogue, conflits de stock, paiements concurrents et compensation, factures, PDF, import Open Food Facts, envoi BullMQ jusqu’à Mailpit. |
+| Bout en bout         | `pnpm smoke` sur Docker Compose                           | Parcours HTTPS sur les deux réplicas API, course sur le dernier article, idempotence, PDF et SMTP. La CI mesure aussi la couverture du back-end pendant ce parcours.                                                                                                                                                          |
 
 Seuls les appels sortants vers Open Food Facts et le rendu PDF (dans les tests de l’API et du job runner) sont simulés ; le microservice `receipt` a ses propres tests sur le vrai rendu. Les `main.ts`, qui ne font que démarrer les processus, sont exclus de la mesure par un commentaire `v8 ignore`.
