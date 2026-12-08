@@ -7,6 +7,10 @@ import {
   articlePatch,
   articlePreview,
   billingDetails,
+  businessDate,
+  closingReport,
+  closingReportQueued,
+  closingReportRequest,
   code,
   delivery,
   documentType,
@@ -113,3 +117,11 @@ export class InvoiceDto extends createZodDto(invoice) {}
 export class DeliveryDto extends createZodDto(delivery) {}
 
 export class ErrorDto extends createZodDto(errorEnvelope) {}
+
+export class ClosingReportsDto extends createZodDto(page(closingReport)) {}
+
+export class ClosingCursor extends createZodDto(queryCursor(businessDate)) {}
+
+export class ClosingRequestDto extends createZodDto(closingReportRequest) {}
+
+export class ClosingQueuedDto extends createZodDto(closingReportQueued) {}

@@ -3,6 +3,8 @@ import type { PoolClient } from 'pg';
 import { Pool } from 'pg';
 
 import type {
+  ClosingReport,
+  ClosingReportEmail,
   Delivery,
   DocumentType,
   Invoice,
@@ -40,6 +42,51 @@ export interface RenderJob {
 }
 
 export const queueName = 'receipt-email';
+
+/** Rapport de clôture : sans date, le job planifié porte sur la journée de son déclenchement. */
+export interface ClosingJob {
+  businessDate?: string;
+}
+
+export const closingQueueName = 'closing-report';
+
+/** Files connues du job runner, sélectionnées par instance avec JOB_QUEUES. */
+export const jobQueues = [queueName, closingQueueName] as const;
+
+export const closingQueueOptions: JobsOptions = {
+  attempts: 3,
+  backoff: { delay: 5000, type: 'exponential' },
+  removeOnComplete: true,
+  removeOnFail: { age: 604_800 },
+};
+
+export function storeTimeZone(): string {
+  return process.env.STORE_TIME_ZONE || 'Europe/Paris';
+}
+
+/** Journée du magasin (AAAA-MM-JJ) à un instant donné, dans le fuseau du magasin. */
+export function businessDateOf(at: number, timeZone = storeTimeZone()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    day: '2-digit',
+    month: '2-digit',
+    timeZone,
+    year: 'numeric',
+  }).format(at);
+}
+
+/** Connexion BullMQ à partir de REDIS_URL : partagée par le job runner et l'API. */
+export function redisConnection(value = required('REDIS_URL')) {
+  const redis = new URL(value);
+  if (!['redis:', 'rediss:'].includes(redis.protocol)) throw new Error('REDIS_URL invalide.');
+  return {
+    db: Number(redis.pathname.slice(1) || 0),
+    host: redis.hostname,
+    password: redis.password ? decodeURIComponent(redis.password) : undefined,
+    port: Number(redis.port || 6379),
+    tls: redis.protocol === 'rediss:' ? {} : undefined,
+    username: redis.username ? decodeURIComponent(redis.username) : undefined,
+  };
+}
 
 export const queuePrefix = 'checkoff:queue';
 
@@ -232,16 +279,12 @@ export async function renderReceipt(payload: Receipt): Promise<Buffer> {
 }
 
 /**
- * Envoi d'un justificatif par le service receipt, qui le rend et le transmet en SMTP. Un refus
- * du serveur de messagerie (502) se distingue d'un service receipt injoignable (503).
+ * Envoi d'un document par le service receipt, qui le rend et le transmet en SMTP. Un refus du
+ * serveur de messagerie (502) se distingue d'un service receipt injoignable (503).
  */
-export async function sendReceiptEmail(
-  payload: Receipt,
-  to: string,
-  messageId: string,
-): Promise<void> {
-  const response = await fetch(new URL('/internal/receipt/email', required('RECEIPT_URL')), {
-    body: JSON.stringify({ messageId, receipt: payload, to }),
+async function sendByReceipt(path: string, body: unknown): Promise<void> {
+  const response = await fetch(new URL(path, required('RECEIPT_URL')), {
+    body: JSON.stringify(body),
     headers: {
       'content-type': 'application/json',
       'x-checkoff-internal': required('INTERNAL_TOKEN', 32),
@@ -262,6 +305,18 @@ export async function sendReceiptEmail(
     'receipt_unavailable',
     'Le service de justificatifs est momentanément indisponible.',
   );
+}
+
+export async function sendReceiptEmail(
+  payload: Receipt,
+  to: string,
+  messageId: string,
+): Promise<void> {
+  await sendByReceipt('/internal/receipt/email', { messageId, receipt: payload, to });
+}
+
+export async function sendClosingReportEmail(payload: ClosingReportEmail): Promise<void> {
+  await sendByReceipt('/internal/reports/closing/email', payload);
 }
 
 type DeliveryRow = Omit<Delivery, 'sentAt'> & { sentAt: Date | null };
@@ -286,4 +341,37 @@ export async function deliveryFor(
   );
   if (!row) throw new DomainError(404, 'delivery_not_found', 'Aucun envoi demandé.');
   return publicDelivery(row);
+}
+
+export const closingReportColumns = `to_char(business_date, 'YYYY-MM-DD') AS "businessDate",
+  sales_count AS "salesCount", item_count AS "itemCount", net_cents AS "netCents",
+  vat_cents AS "vatCents", total_cents AS "totalCents", vat_breakdown AS "vatBreakdown",
+  by_method AS "byMethod", generated_at AS "generatedAt", sent_at AS "sentAt"`;
+
+export interface ClosingReportRow extends Omit<ClosingReport, 'generatedAt' | 'sentAt'> {
+  generatedAt: Date;
+  sentAt: Date | null;
+}
+
+export function presentClosingReport({
+  generatedAt,
+  sentAt,
+  ...report
+}: ClosingReportRow): ClosingReport {
+  return {
+    ...report,
+    generatedAt: generatedAt.toISOString(),
+    sentAt: sentAt?.toISOString() ?? null,
+  };
+}
+
+/** Rapports de clôture, du plus récent au plus ancien, par pages de 31 journées. */
+export async function readClosingReports(db: Queryable, before?: string) {
+  const { rows } = await db.query<ClosingReportRow>(
+    `SELECT ${closingReportColumns} FROM closing_reports
+     WHERE ($1::date IS NULL OR business_date < $1) ORDER BY business_date DESC LIMIT 32`,
+    [before ?? null],
+  );
+  const items = rows.slice(0, 31).map((row) => presentClosingReport(row));
+  return { items, nextAfter: rows[31] ? (items[30]?.businessDate ?? null) : null };
 }

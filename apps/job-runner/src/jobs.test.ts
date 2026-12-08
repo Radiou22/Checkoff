@@ -1,15 +1,18 @@
 import type { INestApplicationContext } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Queue } from 'bullmq';
 import { readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import type { ClosingJob } from '@checkoff/infra';
+import { closingQueueName, queuePrefix, redisConnection } from '@checkoff/infra';
 import { configureReceipt, ReceiptModule } from '@checkoff/receipt';
 import { mailpitUrl, resetDatabase, resetRedis, testEnvironment } from '@checkoff/testing';
 
-import { JobsModule } from './jobs.js';
+import { JobsModule, selectedQueues, workerMode } from './jobs.js';
 
 let db: pg.Pool;
 let receipt: NestExpressApplication;
@@ -85,7 +88,12 @@ async function waitForError(id: string): Promise<Record<string, unknown>> {
 }
 
 beforeAll(async () => {
-  Object.assign(process.env, testEnvironment, { DISPATCH_INTERVAL_MS: '100', WORKER_MODE: 'both' });
+  Object.assign(process.env, testEnvironment, {
+    CLOSING_REPORT_TO: 'direction@example.test',
+    DISPATCH_INTERVAL_MS: '100',
+    STORE_TIME_ZONE: 'Europe/Paris',
+    WORKER_MODE: 'both',
+  });
   db = new pg.Pool({ connectionString: await resetDatabase('jobs') });
   // Schéma complet : en production, l'API et les microservices appliquent ces migrations.
   for (const migration of [
@@ -98,12 +106,13 @@ beforeAll(async () => {
     '008-card-payments',
     '009-checkout-resumption',
     '010-checkout-attempt',
+    '011-closing-reports',
   ]) {
     await db.query(
       await readFile(new URL(`../../../infra/db/${migration}.sql`, import.meta.url), 'utf8'),
     );
   }
-  await resetRedis(5);
+  await resetRedis(8);
   // Vrai service receipt : il rend le PDF et l'envoie à Mailpit.
   receipt = await NestFactory.create<NestExpressApplication>(ReceiptModule, {
     bodyParser: false,
@@ -168,6 +177,106 @@ describe('job runner', () => {
   });
 });
 
+/** Vente payée à un instant donné, avec ses lignes, pour le rapport de clôture. */
+async function paidSaleAt(
+  paidAt: string,
+  method: 'card' | 'cash',
+  lines: { price: number; quantity: number; vat: number }[],
+): Promise<void> {
+  const {
+    rows: [account],
+  } = await db.query<{ id: string }>(
+    `INSERT INTO accounts (username, role, salt, password_hash)
+     VALUES ('cloture-' || gen_random_uuid(), 'cashier', '\\x00', '\\x00') RETURNING id`,
+  );
+  const {
+    rows: [sale],
+  } = await db.query<{ id: string }>(
+    `INSERT INTO sales (cashier_id, paid_at, payment) VALUES ($1, $2::timestamptz,
+       jsonb_build_object('method', $3::text, 'amountCents', 0, 'tenderedCents', 0,
+         'changeCents', 0, 'reference', null, 'processedAt', $2::text))
+     RETURNING id`,
+    [account?.id, paidAt, method],
+  );
+  for (const [index, line] of lines.entries()) {
+    await db.query(
+      `INSERT INTO sale_lines (sale_id, gencod, name, brand, category, unit_price_cents, vat_rate_bps, quantity)
+       VALUES ($1, $2, 'Article', 'Marque', 'Rayon', $3, $4, $5)`,
+      [sale?.id, String(3_760_000_000_000 + index), line.price, line.vat, line.quantity],
+    );
+  }
+}
+
+async function waitForReport(businessDate: string): Promise<Record<string, unknown>> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const {
+      rows: [row],
+    } = await db.query<Record<string, unknown>>(
+      `SELECT sales_count AS "salesCount", item_count AS "itemCount", total_cents AS "totalCents",
+         vat_cents AS "vatCents", vat_breakdown AS "vatBreakdown", by_method AS "byMethod",
+         sent_at AS "sentAt" FROM closing_reports WHERE business_date=$1`,
+      [businessDate],
+    );
+    if (row?.sentAt) return row;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Le rapport du ${businessDate} n’a pas été envoyé.`);
+}
+
+describe('rapports de clôture', () => {
+  it('calcule la journée du magasin, enregistre le rapport et l’envoie à la direction', async () => {
+    // Journée du 10 mars 2026 à Paris (UTC+1) : de 23:00 UTC la veille à 23:00 UTC le jour même.
+    await paidSaleAt('2026-03-09T23:30:00Z', 'cash', [{ price: 240, quantity: 2, vat: 550 }]);
+    await paidSaleAt('2026-03-10T18:00:00Z', 'card', [
+      { price: 390, quantity: 1, vat: 550 },
+      { price: 1200, quantity: 1, vat: 2000 },
+    ]);
+    await paidSaleAt('2026-03-10T23:30:00Z', 'card', [{ price: 999, quantity: 1, vat: 2000 }]);
+
+    const queue = new Queue<ClosingJob>(closingQueueName, {
+      connection: redisConnection(),
+      prefix: queuePrefix,
+    });
+    try {
+      await queue.add('closing-report', { businessDate: '2026-03-10' });
+      const report = await waitForReport('2026-03-10');
+      expect(report).toMatchObject({
+        byMethod: { card: 1590, cash: 480 },
+        itemCount: 4,
+        salesCount: 2,
+        totalCents: 2070,
+        // TVA arrondie au centime par ligne : 25 + 20 à 5,5 %, puis 200 à 20 %.
+        vatBreakdown: [
+          { amountCents: 45, rateBps: 550 },
+          { amountCents: 200, rateBps: 2000 },
+        ],
+        vatCents: 245,
+      });
+
+      // Le planificateur quotidien n'existe qu'une fois, même avec plusieurs instances.
+      const second = await NestFactory.createApplicationContext(JobsModule, { logger: false });
+      await second.close();
+      const schedulers = await queue.getJobSchedulers();
+      expect(schedulers).toMatchObject([
+        { key: 'daily-closing', pattern: '0 22 * * *', tz: 'Europe/Paris' },
+      ]);
+    } finally {
+      await queue.close();
+    }
+
+    const search = await fetch(
+      `${mailpitUrl}/api/v1/search?query=${encodeURIComponent('to:direction@example.test')}`,
+    );
+    const { messages } = (await search.json()) as {
+      messages: { Attachments: number; Subject: string }[];
+    };
+    expect(messages[0]).toMatchObject({
+      Attachments: 1,
+      Subject: 'Clôture de caisse du mardi 10 mars 2026',
+    });
+  });
+});
+
 describe('configuration du job runner', () => {
   it('refuse un mode de travail inconnu', async () => {
     process.env.WORKER_MODE = 'tout';
@@ -175,5 +284,24 @@ describe('configuration du job runner', () => {
       NestFactory.createApplicationContext(JobsModule, { logger: false }),
     ).rejects.toThrow('WORKER_MODE invalide.');
     process.env.WORKER_MODE = 'both';
+    expect(workerMode('dispatch')).toBe('dispatch');
+  });
+
+  it('sélectionne les files de l’instance avec JOB_QUEUES', async () => {
+    expect(selectedQueues()).toEqual(['receipt-email', 'closing-report']);
+    expect(selectedQueues(' closing-report , closing-report ')).toEqual(['closing-report']);
+    expect(() => selectedQueues('receipt-email,exports')).toThrow('JOB_QUEUES invalide : exports.');
+    expect(() => selectedQueues(' , ')).toThrow('JOB_QUEUES invalide : (vide).');
+
+    // Une instance limitée aux envois n'a pas besoin du destinataire des rapports.
+    process.env.JOB_QUEUES = 'receipt-email';
+    delete process.env.CLOSING_REPORT_TO;
+    try {
+      const deliveries = await NestFactory.createApplicationContext(JobsModule, { logger: false });
+      await deliveries.close();
+    } finally {
+      delete process.env.JOB_QUEUES;
+      process.env.CLOSING_REPORT_TO = 'direction@example.test';
+    }
   });
 });

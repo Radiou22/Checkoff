@@ -38,6 +38,10 @@ import {
   ArticlePreviewDto,
   ArticlesDto,
   BillingDto,
+  ClosingCursor,
+  ClosingQueuedDto,
+  ClosingReportsDto,
+  ClosingRequestDto,
   CodeParam,
   DeliveryDto,
   DocumentParam,
@@ -69,6 +73,7 @@ import {
   UserStateDto,
 } from './dtos.js';
 import { LoyaltyService } from './loyalty.js';
+import { ReportsService } from './reports.js';
 import { SalesService } from './sales.js';
 
 @ApiBadRequestResponse({ type: ErrorDto })
@@ -125,6 +130,32 @@ export class UsersController {
   @Patch(':id')
   setActive(@Param() { id }: IdParam, @Body() { active }: UserStateDto) {
     return this.users.setActive(id, active);
+  }
+}
+
+@Admin()
+@ApiBadRequestResponse({ type: ErrorDto })
+@ApiBearerAuth()
+@ApiForbiddenResponse({ type: ErrorDto })
+@ApiTags('Rapports')
+@ApiUnauthorizedResponse({ type: ErrorDto })
+@Controller('api/reports/closing')
+export class ReportsController {
+  constructor(private readonly reports: ReportsService) {}
+
+  @ApiOkResponse({ type: ClosingReportsDto })
+  @ApiOperation({ summary: 'Rapports de clôture, du plus récent au plus ancien' })
+  @Get()
+  all(@Query() { after }: ClosingCursor) {
+    return this.reports.list(after);
+  }
+
+  @ApiOperation({ summary: 'Calcule et envoie le rapport de clôture d’une journée' })
+  @ApiResponse({ status: 202, type: ClosingQueuedDto })
+  @HttpCode(202)
+  @Post()
+  request(@Body() { businessDate }: ClosingRequestDto) {
+    return this.reports.request(businessDate);
   }
 }
 
