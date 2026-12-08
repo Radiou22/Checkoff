@@ -33,7 +33,7 @@ export function Register({
 }>) {
   const entryRef = useRef<HTMLInputElement>(null);
   const register = useRegister({ api, entryRef, exit, initialSale, onArticle });
-  const { busy, cashMode, frozen, paid, panel, pending, sale } = register;
+  const { action, busy, cashMode, frozen, paid, panel, pending, sale } = register;
   const paying = panel === 'payment';
   const customer = sale?.loyaltyCustomer;
   const customerName =
@@ -45,6 +45,7 @@ export function Register({
     <main className="register" hidden={!active}>
       <div className="workspace">
         <Catalog
+          action={action}
           choose={register.choose}
           disabled={busy || frozen || paying}
           items={articles}
@@ -80,10 +81,16 @@ export function Register({
           <Keypad
             decimal={cashMode}
             disabled={busy || frozen || (paying && !cashMode)}
+            enterBusy={action === 'scan' || action === 'pay'}
             onKey={register.keypress}
           />
         </div>
-        <Basket busy={busy || paying || pending !== null} change={register.change} sale={sale} />
+        <Basket
+          action={action}
+          busy={busy || paying || pending !== null}
+          change={register.change}
+          sale={sale}
+        />
       </div>
       <Messages error={register.error} notice={register.notice} />
       {pending && <PendingNotice pending={pending} />}
@@ -92,6 +99,7 @@ export function Register({
           <h2>Justificatifs</h2>
           {customer && <p>Adresse d’envoi du client&nbsp;: {customer.email}</p>}
           <DocumentsPanel
+            action={action}
             busy={busy}
             deliveries={register.deliveries}
             hasCard={Boolean(sale?.loyaltyCode)}
@@ -101,7 +109,9 @@ export function Register({
             onToggleInvoice={register.toggleInvoice}
             showBillingForm={register.showBillingForm}
           />
-          {register.showBillingForm && <BillingForm disabled={busy} submit={register.issue} />}
+          {register.showBillingForm && (
+            <BillingForm busy={action === 'issue'} disabled={busy} submit={register.issue} />
+          )}
         </section>
       )}
       {paying && (
@@ -113,11 +123,12 @@ export function Register({
           }}
           onMethod={register.setMethod}
           onPay={register.pay}
+          paying={action === 'pay'}
         />
       )}
       {panel === 'loyalty' && (
         <LoyaltyPanel
-          action={register.loyaltyAction}
+          action={action}
           busy={busy}
           createdCode={register.createdCardCode}
           onAttach={register.attachCard}
@@ -126,10 +137,16 @@ export function Register({
         />
       )}
       {panel === 'history' && (
-        <HistoryPanel busy={busy} onChoose={register.openSale} sales={register.recent} />
+        <HistoryPanel
+          action={action}
+          busy={busy}
+          onChoose={register.openSale}
+          sales={register.recent}
+        />
       )}
       <footer className="panel actions command-bar">
         <button
+          aria-expanded={panel === 'loyalty'}
           disabled={busy || frozen || paying}
           onClick={() => {
             register.togglePanel('loyalty');
@@ -137,13 +154,26 @@ export function Register({
         >
           Fidélité
         </button>
-        <button disabled={busy || paying} onClick={register.newSale}>
+        <button
+          aria-busy={action === 'newSale'}
+          disabled={busy || paying}
+          onClick={register.newSale}
+        >
           Nouvelle vente
         </button>
-        <button disabled={busy || paying} onClick={register.toggleHistory}>
+        <button
+          aria-busy={action === 'history'}
+          aria-expanded={panel === 'history'}
+          disabled={busy || paying}
+          onClick={register.toggleHistory}
+        >
           Ventes récentes
         </button>
-        <button disabled={busy} onClick={register.closeRegister}>
+        <button
+          aria-busy={action === 'closeRegister'}
+          disabled={busy}
+          onClick={register.closeRegister}
+        >
           Clôturer la caisse
         </button>
         <div className="actions command-end">
@@ -152,6 +182,7 @@ export function Register({
               <span>{customerName}</span>
               {!frozen && (
                 <button
+                  aria-busy={action === 'detachCard'}
                   aria-label="Dissocier le client de la vente"
                   disabled={busy || paying}
                   onClick={register.detach}
@@ -163,7 +194,12 @@ export function Register({
             </div>
           )}
           {pending ? (
-            <button className="primary checkout-action" disabled={busy} onClick={register.resume}>
+            <button
+              aria-busy={action === 'resume'}
+              className="primary checkout-action"
+              disabled={busy}
+              onClick={register.resume}
+            >
               Reprendre l’encaissement
             </button>
           ) : (

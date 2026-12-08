@@ -142,9 +142,11 @@ export function StoreSettings({
           {notice}
         </p>
       )}
-      {!loading && !profile && (
+      {!profile && (!loading || attempt > 0) && (
         <button
+          aria-busy={loading}
           className="store-retry"
+          disabled={loading}
           onClick={() => {
             setError('');
             setLoading(true);

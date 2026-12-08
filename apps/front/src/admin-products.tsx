@@ -66,10 +66,12 @@ function ArticleFields({ article, disabled }: Readonly<{ article?: Article; disa
 function DeleteButton({
   disabled,
   onConfirm,
-}: Readonly<{ disabled: boolean; onConfirm: () => void }>) {
+  removing,
+}: Readonly<{ disabled: boolean; onConfirm: () => void; removing: boolean }>) {
   const [confirming, setConfirming] = useState(false);
   return (
     <button
+      aria-busy={removing}
       className="danger"
       disabled={disabled}
       onClick={() => {
@@ -100,7 +102,8 @@ export function ArticlesPage({
   const [lookupCode, setLookupCode] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<'lookup' | 'remove' | 'save' | null>(null);
+  const busy = action !== null;
   const locked = useRef(false);
   const selected = editor && typeof editor === 'object' ? editor : undefined;
   const current = selected?.article;
@@ -111,16 +114,19 @@ export function ArticlesPage({
     setEditor(next);
   }
 
-  async function run(action: () => Promise<void>): Promise<boolean> {
+  async function run(
+    nextAction: NonNullable<typeof action>,
+    work: () => Promise<void>,
+  ): Promise<boolean> {
     if (locked.current) return false;
 
     locked.current = true;
-    setBusy(true);
+    setAction(nextAction);
     setError('');
     setNotice('');
 
     try {
-      await action();
+      await work();
       return true;
     } catch (error_) {
       if (error_ instanceof ApiError && error_.status === 401) onExpired();
@@ -129,12 +135,12 @@ export function ArticlesPage({
       return false;
     } finally {
       locked.current = false;
-      setBusy(false);
+      setAction(null);
     }
   }
 
   function lookup(code: null | string): Promise<boolean> {
-    return run(async () => {
+    return run('lookup', async () => {
       if (!code) throw new Error('Ce code ne contient pas de GENCOD de 8 à 14 chiffres.');
 
       setLookupCode(code);
@@ -163,7 +169,7 @@ export function ArticlesPage({
   }
 
   function remove(article: Article): void {
-    void run(async () => {
+    void run('remove', async () => {
       await api.deleteArticle(article.gencod);
       onDeleted(article.gencod);
       open(null);
@@ -175,7 +181,7 @@ export function ArticlesPage({
     event.preventDefault();
     const form = new FormData(event.currentTarget);
 
-    void run(async () => {
+    void run('save', async () => {
       const fields = articleFields.safeParse({
         brand: formText(form, 'brand'),
         category: formText(form, 'category'),
@@ -288,7 +294,7 @@ export function ArticlesPage({
                 )}
               </>
             ) : (
-              <div aria-label="Mode d’ajout" className="management-modes" role="group">
+              <div aria-label="Mode d’ajout" className="segmented" role="group">
                 <button
                   aria-pressed={editor === 'lookup'}
                   disabled={busy}
@@ -346,7 +352,11 @@ export function ArticlesPage({
                 </label>
               )}
               {editor !== 'lookup' && <ArticleFields article={current} disabled={busy} />}
-              <button aria-busy={busy} className="primary" disabled={busy}>
+              <button
+                aria-busy={action === 'save' || action === 'lookup'}
+                className="primary"
+                disabled={busy}
+              >
                 {editor === 'lookup' ? 'Rechercher le produit' : 'Enregistrer la fiche'}
               </button>
             </form>
@@ -357,6 +367,7 @@ export function ArticlesPage({
                 onConfirm={() => {
                   remove(current);
                 }}
+                removing={action === 'remove'}
               />
             )}
           </section>

@@ -31,7 +31,8 @@ it('signale un accès caméra refusé et coupe une autorisation reçue après d�
   fireEvent.click(camera);
   expect(getUserMedia).toHaveBeenCalledTimes(2);
   expect(camera.getAttribute('aria-busy')).toBe('true');
-  fireEvent.click(camera);
+  expect(camera).toHaveProperty('disabled', true);
+  fireEvent.click(screen.getByRole('button', { name: 'Annuler' }));
   await act(async () => {
     if (!grant) throw new Error('Le flux de caméra n’a pas été préparé.');
     grant(stream);

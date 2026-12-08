@@ -9,6 +9,7 @@ import type {
 } from '@checkoff/contracts';
 
 import { displayPrice, formText, LoyaltyFields, readLoyaltyFields } from './components.js';
+import type { RegisterAction } from './use-register.js';
 
 type Method = PaymentInput['method'];
 type Deliveries = Partial<Record<DocumentType, Delivery>>;
@@ -33,7 +34,7 @@ export function Messages({ error, notice }: Readonly<{ error: string; notice: st
 /** Encaissement interrompu : rappelle le mode et le montant qui seront rejoués. */
 export function PendingNotice({ pending }: Readonly<{ pending: PaymentInput }>) {
   return (
-    <p className="message">
+    <p className="message warning">
       Encaissement {pending.method === 'card' ? 'par carte' : 'en espèces'} de{' '}
       {displayPrice(pending.tenderedCents)} interrompu : reprends-le pour terminer la vente. Le
       panier ne peut plus être modifié.
@@ -47,36 +48,40 @@ export function PaymentPanel({
   onBack,
   onMethod,
   onPay,
+  paying,
 }: Readonly<{
   busy: boolean;
   method: Method;
   onBack: () => void;
   onMethod: (method: Method) => void;
   onPay: () => void;
+  paying?: boolean;
 }>) {
   return (
     <section aria-label="Paiement" className="panel subpanel">
       <h2>Paiement</h2>
       <div className="actions">
-        <button
-          aria-pressed={method === 'cash'}
-          disabled={busy}
-          onClick={() => {
-            onMethod('cash');
-          }}
-        >
-          Espèces
-        </button>
-        <button
-          aria-pressed={method === 'card'}
-          disabled={busy}
-          onClick={() => {
-            onMethod('card');
-          }}
-        >
-          Carte (simulation)
-        </button>
-        <button className="primary" disabled={busy} onClick={onPay}>
+        <div aria-label="Mode de paiement" className="segmented" role="group">
+          <button
+            aria-pressed={method === 'cash'}
+            disabled={busy}
+            onClick={() => {
+              onMethod('cash');
+            }}
+          >
+            Espèces
+          </button>
+          <button
+            aria-pressed={method === 'card'}
+            disabled={busy}
+            onClick={() => {
+              onMethod('card');
+            }}
+          >
+            Carte (simulation)
+          </button>
+        </div>
+        <button aria-busy={paying} className="primary" disabled={busy} onClick={onPay}>
           Valider le paiement
         </button>
         <button disabled={busy} onClick={onBack}>
@@ -95,7 +100,7 @@ export function LoyaltyPanel({
   onCreate,
   onDownload,
 }: Readonly<{
-  action: 'create' | 'download' | null;
+  action: null | RegisterAction;
   busy: boolean;
   createdCode: string;
   onAttach: (code: string) => void;
@@ -112,14 +117,14 @@ export function LoyaltyPanel({
       <h2>Carte de fidélité</h2>
       <form className="actions inline-form" key={createdCode} onSubmit={submit}>
         <LoyaltyFields disabled={busy} />
-        <button aria-busy={action === 'create'} className="primary" disabled={busy}>
+        <button aria-busy={action === 'createCard'} className="primary" disabled={busy}>
           Créer la carte
         </button>
       </form>
       {createdCode && (
         <div className="actions">
           <span>Code de la carte {createdCode}</span>
-          <button aria-busy={action === 'download'} disabled={busy} onClick={onDownload}>
+          <button aria-busy={action === 'downloadCard'} disabled={busy} onClick={onDownload}>
             Télécharger la carte
           </button>
         </div>
@@ -135,17 +140,25 @@ export function LoyaltyPanel({
           Code d’une carte existante
           <input disabled={busy} maxLength={64} name="code" required />
         </label>
-        <button disabled={busy}>Associer la carte</button>
+        <button aria-busy={action === 'attachCard'} disabled={busy}>
+          Associer la carte
+        </button>
       </form>
     </section>
   );
 }
 
 export function HistoryPanel({
+  action,
   busy,
   onChoose,
   sales,
-}: Readonly<{ busy: boolean; onChoose: (id: string) => void; sales: SaleSummary[] }>) {
+}: Readonly<{
+  action?: null | RegisterAction;
+  busy: boolean;
+  onChoose: (id: string) => void;
+  sales: SaleSummary[];
+}>) {
   return (
     <section aria-label="Ventes récentes" className="panel subpanel">
       <h2>Ventes récentes</h2>
@@ -153,6 +166,7 @@ export function HistoryPanel({
         {sales.map((record) => (
           <li key={record.id}>
             <button
+              aria-busy={action === `sale:${record.id}`}
               disabled={busy}
               onClick={() => {
                 onChoose(record.id);
@@ -181,16 +195,19 @@ function SendButton({
   delivery,
   hasCard,
   onEmail,
+  sending,
   type,
 }: Readonly<{
   busy: boolean;
   delivery: Delivery | undefined;
   hasCard: boolean;
   onEmail: (type: DocumentType) => void;
+  sending: boolean;
   type: DocumentType;
 }>) {
   return (
     <button
+      aria-busy={sending}
       disabled={busy || !hasCard || delivery?.status === 'sent'}
       onClick={() => {
         onEmail(type);
@@ -202,6 +219,7 @@ function SendButton({
 }
 
 export function DocumentsPanel({
+  action,
   busy,
   deliveries,
   hasCard,
@@ -211,6 +229,7 @@ export function DocumentsPanel({
   onToggleInvoice,
   showBillingForm,
 }: Readonly<{
+  action?: null | RegisterAction;
   busy: boolean;
   deliveries: Deliveries;
   hasCard: boolean;
@@ -223,6 +242,7 @@ export function DocumentsPanel({
   return (
     <div className="actions">
       <button
+        aria-busy={action === 'download:ticket'}
         disabled={busy}
         onClick={() => {
           onDownload('ticket');
@@ -240,11 +260,13 @@ export function DocumentsPanel({
         delivery={deliveries.ticket}
         hasCard={hasCard}
         onEmail={onEmail}
+        sending={action === 'email:ticket'}
         type="ticket"
       />
       {invoiceIssued && (
         <>
           <button
+            aria-busy={action === 'download:invoice'}
             disabled={busy}
             onClick={() => {
               onDownload('invoice');
@@ -257,6 +279,7 @@ export function DocumentsPanel({
             delivery={deliveries.invoice}
             hasCard={hasCard}
             onEmail={onEmail}
+            sending={action === 'email:invoice'}
             type="invoice"
           />
         </>
