@@ -23,6 +23,7 @@ import { z } from 'zod';
 
 import type { Actor, User } from '@checkoff/contracts';
 import {
+  actor as actorSchema,
   actorHeader,
   DomainError,
   loginRequest,
@@ -38,10 +39,21 @@ import { healthController, InternalGuard, Migrations, SharedRedis } from '@check
 
 const derive = promisify<string, Buffer, number, Buffer>(scrypt);
 const sessionHours = 8;
+/**
+ * Durée de vie d'une session en cache Redis, et du marqueur de révocation qui la remplace : passé
+ * ce délai, la vérification relit PostgreSQL, qui reste la référence.
+ */
+const sessionCacheSeconds = 60;
+const revoked = 'revoked';
+const sessionKey = (id: string) => `checkoff:session:${id}`;
 type Account = User & { active: boolean; hash: Buffer; salt: Buffer };
 interface Identity {
   jti: string;
   sub: string;
+}
+
+function invalidSession(): DomainError {
+  return new DomainError(401, 'invalid_session', 'Session invalide ou expirée.');
 }
 
 class LoginDto extends createZodDto(loginRequest) {}
@@ -79,6 +91,7 @@ export class UsersService implements OnModuleInit {
 
   async end(sessionId: string): Promise<void> {
     await this.db.pool.query('DELETE FROM sessions WHERE id=$1', [sessionId]);
+    await this.revoke([sessionId]);
   }
 
   async list(after = '') {
@@ -163,7 +176,8 @@ export class UsersService implements OnModuleInit {
   }
 
   async setActive(id: string, active: boolean): Promise<User> {
-    return this.db.transaction(async (tx) => {
+    let ended: string[] = [];
+    const result = await this.db.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(520421)');
       const {
         rows: [account],
@@ -178,19 +192,39 @@ export class UsersService implements OnModuleInit {
           throw new DomainError(409, 'last_admin', 'Au moins un administrateur doit rester actif.');
       }
       await tx.query('UPDATE accounts SET active=$2 WHERE id=$1', [id, active]);
-      if (!active) await tx.query('DELETE FROM sessions WHERE account_id=$1', [id]);
+      if (!active) {
+        const { rows } = await tx.query<{ id: string }>(
+          'DELETE FROM sessions WHERE account_id=$1 RETURNING id',
+          [id],
+        );
+        ended = rows.map((row) => row.id);
+      }
       return { ...account, active };
     });
+    await this.revoke(ended);
+    return result;
   }
 
-  /** Signature du jeton, puis session encore ouverte en base : une déconnexion le révoque aussitôt. */
+  /**
+   * Signature du jeton, puis session encore ouverte. La passerelle vérifie chaque requête : la
+   * session est gardée une minute dans Redis pour ne pas interroger PostgreSQL à chaque fois. Une
+   * déconnexion ou une désactivation remplace l'entrée par un marqueur de révocation, que le cache
+   * ne peut pas écraser (SET NX) : le jeton est refusé dès la requête suivante. Si Redis est
+   * indisponible, la vérification lit PostgreSQL.
+   */
   async verify(token: string): Promise<Actor> {
     let identity: Identity;
     try {
       identity = await this.jwt.verifyAsync<Identity>(token);
     } catch {
-      throw new DomainError(401, 'invalid_session', 'Session invalide ou expirée.');
+      throw invalidSession();
     }
+    const key = sessionKey(identity.jti);
+    const cached = await this.redis.client.get(key).catch((): null => null);
+    if (cached === revoked) throw invalidSession();
+    const hit = cached ? actorSchema.safeParse(JSON.parse(cached)) : null;
+    if (hit?.success && hit.data.id === identity.sub) return hit.data;
+
     const {
       rows: [account],
     } = await this.db.pool.query<User>(
@@ -198,8 +232,20 @@ export class UsersService implements OnModuleInit {
        WHERE s.id=$1 AND a.id=$2 AND a.active AND s.expires_at > now()`,
       [identity.jti, identity.sub],
     );
-    if (!account) throw new DomainError(401, 'invalid_session', 'Session invalide ou expirée.');
-    return { ...account, sessionId: identity.jti };
+    if (!account) throw invalidSession();
+    const actor = { ...account, sessionId: identity.jti };
+    await this.redis.client
+      .set(key, JSON.stringify(actor), 'EX', sessionCacheSeconds, 'NX')
+      .catch(() => undefined);
+    return actor;
+  }
+
+  /** Marqueurs de révocation : écrasent la session en cache, pour la durée du cache. */
+  private async revoke(sessionIds: string[]): Promise<void> {
+    if (sessionIds.length === 0) return;
+    const pipeline = this.redis.client.pipeline();
+    for (const id of sessionIds) pipeline.set(sessionKey(id), revoked, 'EX', sessionCacheSeconds);
+    await pipeline.exec().catch(() => undefined);
   }
 }
 
