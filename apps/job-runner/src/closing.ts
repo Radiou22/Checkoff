@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { Job } from 'bullmq';
 import { Queue, Worker } from 'bullmq';
 
-import type { ClosingReport, SaleSummary } from '@checkoff/contracts';
+import type { ClosingReport, RegisterReport, SaleSummary } from '@checkoff/contracts';
 import type { ClosingJob, ClosingReportRow, SaleRow } from '@checkoff/infra';
 import {
   businessDateOf,
@@ -17,12 +17,21 @@ import {
   saleColumns,
   saleSummaries,
   sendClosingReportEmail,
+  sendRegisterReportEmail,
   storeTimeZone,
 } from '@checkoff/infra';
 
 import type { Connection, JobHandler, WorkerMode } from './handler.js';
 
 type Totals = Omit<ClosingReport, 'businessDate' | 'generatedAt' | 'sentAt'>;
+
+interface RegisterClosingRow {
+  cashier: string;
+  cashierId: string;
+  closedAt: Date;
+  id: string;
+  openedAt: Date;
+}
 
 /** Cumuls d'une journée à partir des ventes payées : totaux, TVA par taux, montant par mode. */
 export function summarize(sales: SaleSummary[]): Totals {
@@ -105,6 +114,59 @@ export class ClosingReports implements JobHandler {
     });
   }
 
+  /**
+   * Calcule le rapport d'une caisse clôturée : ventes payées par son caissier pendant la période.
+   * L'API dépose la tâche dans la transaction de la clôture : tant que celle-ci n'est pas validée,
+   * la ligne est introuvable et la tâche échoue, puis BullMQ la relance.
+   */
+  async generateRegister(id: string): Promise<RegisterReport> {
+    return this.db.transaction(async (tx) => {
+      const {
+        rows: [closing],
+      } = await tx.query<RegisterClosingRow>(
+        `SELECT id, cashier_id AS "cashierId", cashier_username AS cashier,
+           opened_at AS "openedAt", closed_at AS "closedAt"
+         FROM register_closings WHERE id=$1 FOR UPDATE`,
+        [id],
+      );
+      if (!closing) throw new Error(`Register closing ${id} is not committed yet.`);
+      const { rows } = await tx.query<SaleRow>(
+        `SELECT ${saleColumns} FROM sales s LEFT JOIN loyalty_cards c ON c.id=s.loyalty_id
+         WHERE s.cashier_id=$1 AND s.paid_at >= $2 AND s.paid_at < $3 ORDER BY s.paid_at`,
+        [closing.cashierId, closing.openedAt, closing.closedAt],
+      );
+      const totals = summarize(await saleSummaries(tx, rows));
+      const {
+        rows: [saved],
+      } = await tx.query<{ generatedAt: Date; sentAt: Date | null }>(
+        `UPDATE register_closings SET sales_count=$2, item_count=$3, net_cents=$4, vat_cents=$5,
+           total_cents=$6, vat_breakdown=$7, by_method=$8, generated_at=now(), worker_instance=$9
+         WHERE id=$1 RETURNING generated_at AS "generatedAt", sent_at AS "sentAt"`,
+        [
+          id,
+          totals.salesCount,
+          totals.itemCount,
+          totals.netCents,
+          totals.vatCents,
+          totals.totalCents,
+          JSON.stringify(totals.vatBreakdown),
+          JSON.stringify(totals.byMethod),
+          instanceId(),
+        ],
+      );
+      if (!saved) throw new Error('Register report was not saved.');
+      return {
+        ...totals,
+        cashier: closing.cashier,
+        closedAt: closing.closedAt.toISOString(),
+        generatedAt: saved.generatedAt.toISOString(),
+        id,
+        openedAt: closing.openedAt.toISOString(),
+        sentAt: saved.sentAt?.toISOString() ?? null,
+      };
+    });
+  }
+
   async start(connection: Connection, mode: WorkerMode): Promise<void> {
     if (mode !== 'email') {
       this.queue = new Queue<ClosingJob>(closingQueueName, {
@@ -144,24 +206,46 @@ export class ClosingReports implements JobHandler {
 
   /** Une tâche planifiée porte sur la journée de son déclenchement prévu, pas de sa création. */
   private async process(job: Job<ClosingJob>): Promise<void> {
+    if (job.data.registerClosingId) {
+      await this.processRegister(job.data.registerClosingId);
+      return;
+    }
     const scheduledAt = job.timestamp + (job.opts.delay ?? 0);
     const businessDate = job.data.businessDate ?? businessDateOf(scheduledAt);
     const report = await this.generate(businessDate);
-    const {
-      rows: [store],
-    } = await this.db.pool.query<{ name: string }>(
-      'SELECT name FROM store_settings WHERE singleton',
-    );
     await sendClosingReportEmail({
       // Même Message-ID pour toutes les tentatives d'une même tâche.
       messageId: `<closing-${businessDate}-${scheduledAt}@checkoff.local>`,
       report,
-      storeName: store?.name ?? 'Checkoff',
+      storeName: await this.storeName(),
       to: this.recipient,
     });
     await this.db.pool.query(
       'UPDATE closing_reports SET sent_at=now(), worker_instance=$2 WHERE business_date=$1',
       [businessDate, instanceId()],
     );
+  }
+
+  private async processRegister(id: string): Promise<void> {
+    const report = await this.generateRegister(id);
+    await sendRegisterReportEmail({
+      messageId: `<register-${id}@checkoff.local>`,
+      report,
+      storeName: await this.storeName(),
+      to: this.recipient,
+    });
+    await this.db.pool.query(
+      'UPDATE register_closings SET sent_at=now(), worker_instance=$2 WHERE id=$1',
+      [id, instanceId()],
+    );
+  }
+
+  private async storeName(): Promise<string> {
+    const {
+      rows: [store],
+    } = await this.db.pool.query<{ name: string }>(
+      'SELECT name FROM store_settings WHERE singleton',
+    );
+    return store?.name ?? 'Checkoff';
   }
 }

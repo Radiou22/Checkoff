@@ -28,6 +28,7 @@ import {
   paymentInput,
   quantityInput,
   queryCursor,
+  registerClosed,
   sale,
   saleSummary,
   session,
@@ -125,3 +126,5 @@ export class ClosingCursor extends createZodDto(queryCursor(businessDate)) {}
 export class ClosingRequestDto extends createZodDto(closingReportRequest) {}
 
 export class ClosingQueuedDto extends createZodDto(closingReportQueued) {}
+
+export class RegisterClosedDto extends createZodDto(registerClosed) {}

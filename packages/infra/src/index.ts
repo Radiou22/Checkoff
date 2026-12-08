@@ -11,6 +11,7 @@ import type {
   PaymentInput,
   PricedArticle,
   Receipt,
+  RegisterReportEmail,
   Sale,
   User,
 } from '@checkoff/contracts';
@@ -43,9 +44,13 @@ export interface RenderJob {
 
 export const queueName = 'receipt-email';
 
-/** Rapport de clôture : sans date, le job planifié porte sur la journée de son déclenchement. */
+/**
+ * Rapport de clôture. Journée du magasin : sans date, le job planifié porte sur la journée de son
+ * déclenchement. Clôture d'une caisse : registerClosingId désigne la ligne de register_closings.
+ */
 export interface ClosingJob {
   businessDate?: string;
+  registerClosingId?: string;
 }
 
 export const closingQueueName = 'closing-report';
@@ -317,6 +322,10 @@ export async function sendReceiptEmail(
 
 export async function sendClosingReportEmail(payload: ClosingReportEmail): Promise<void> {
   await sendByReceipt('/internal/reports/closing/email', payload);
+}
+
+export async function sendRegisterReportEmail(payload: RegisterReportEmail): Promise<void> {
+  await sendByReceipt('/internal/reports/register/email', payload);
 }
 
 type DeliveryRow = Omit<Delivery, 'sentAt'> & { sentAt: Date | null };

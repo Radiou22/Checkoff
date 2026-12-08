@@ -27,7 +27,7 @@ export function Register({
   active: boolean;
   api: Api;
   articles: Article[];
-  exit: () => void;
+  exit: (message?: string) => void;
   initialSale: null | Sale;
   onArticle: (article: Article) => void;
 }>) {
@@ -133,7 +133,7 @@ export function Register({
         <button disabled={busy || paying} onClick={register.toggleHistory}>
           Ventes récentes
         </button>
-        <button disabled={busy} onClick={register.logout}>
+        <button disabled={busy} onClick={register.closeRegister}>
           Clôturer la caisse
         </button>
         {pending ? (

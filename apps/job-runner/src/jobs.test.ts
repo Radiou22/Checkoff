@@ -107,6 +107,7 @@ beforeAll(async () => {
     '009-checkout-resumption',
     '010-checkout-attempt',
     '011-closing-reports',
+    '012-register-closings',
   ]) {
     await db.query(
       await readFile(new URL(`../../../infra/db/${migration}.sql`, import.meta.url), 'utf8'),
@@ -177,18 +178,21 @@ describe('job runner', () => {
   });
 });
 
-/** Vente payée à un instant donné, avec ses lignes, pour le rapport de clôture. */
+/** Vente payée à un instant donné, avec ses lignes, pour les rapports de clôture. */
 async function paidSaleAt(
   paidAt: string,
   method: 'card' | 'cash',
   lines: { price: number; quantity: number; vat: number }[],
-): Promise<void> {
-  const {
-    rows: [account],
-  } = await db.query<{ id: string }>(
-    `INSERT INTO accounts (username, role, salt, password_hash)
-     VALUES ('cloture-' || gen_random_uuid(), 'cashier', '\\x00', '\\x00') RETURNING id`,
-  );
+  cashierId?: string,
+): Promise<string> {
+  const created = cashierId
+    ? undefined
+    : await db.query<{ id: string }>(
+        `INSERT INTO accounts (username, role, salt, password_hash)
+         VALUES ('cloture-' || gen_random_uuid(), 'cashier', '\\x00', '\\x00') RETURNING id`,
+      );
+  const cashier = cashierId ?? created?.rows[0]?.id;
+  if (!cashier) throw new Error('Caissier de test manquant.');
   const {
     rows: [sale],
   } = await db.query<{ id: string }>(
@@ -196,7 +200,7 @@ async function paidSaleAt(
        jsonb_build_object('method', $3::text, 'amountCents', 0, 'tenderedCents', 0,
          'changeCents', 0, 'reference', null, 'processedAt', $2::text))
      RETURNING id`,
-    [account?.id, paidAt, method],
+    [cashier, paidAt, method],
   );
   for (const [index, line] of lines.entries()) {
     await db.query(
@@ -205,6 +209,7 @@ async function paidSaleAt(
       [sale?.id, String(3_760_000_000_000 + index), line.price, line.vat, line.quantity],
     );
   }
+  return cashier;
 }
 
 async function waitForReport(businessDate: string): Promise<Record<string, unknown>> {
@@ -273,6 +278,78 @@ describe('rapports de clôture', () => {
     expect(messages[0]).toMatchObject({
       Attachments: 1,
       Subject: 'Clôture de caisse du mardi 10 mars 2026',
+    });
+  });
+});
+
+describe('clôture d’une caisse', () => {
+  it('calcule les ventes du caissier sur la période de sa caisse et envoie le rapport', async () => {
+    const cashier = await paidSaleAt('2026-03-10T09:00:00Z', 'cash', [
+      { price: 240, quantity: 2, vat: 550 },
+    ]);
+    await paidSaleAt(
+      '2026-03-10T16:00:00Z',
+      'card',
+      [{ price: 1200, quantity: 1, vat: 2000 }],
+      cashier,
+    );
+    // Hors période : avant l'ouverture de la caisse, ou vendue par un autre caissier.
+    await paidSaleAt(
+      '2026-03-10T07:00:00Z',
+      'cash',
+      [{ price: 999, quantity: 1, vat: 2000 }],
+      cashier,
+    );
+    await paidSaleAt('2026-03-10T12:00:00Z', 'card', [{ price: 390, quantity: 1, vat: 550 }]);
+    const {
+      rows: [closing],
+    } = await db.query<{ id: string }>(
+      `INSERT INTO register_closings (cashier_id, cashier_username, opened_at, closed_at)
+       VALUES ($1, 'marie', '2026-03-10T08:00:00Z', '2026-03-10T17:00:00Z') RETURNING id`,
+      [cashier],
+    );
+    if (!closing) throw new Error('Clôture de test manquante.');
+
+    const queue = new Queue<ClosingJob>(closingQueueName, {
+      connection: redisConnection(),
+      prefix: queuePrefix,
+    });
+    try {
+      await queue.add('register-closing', { registerClosingId: closing.id });
+      let row: Record<string, unknown> | undefined;
+      for (let attempt = 0; attempt < 100 && !row?.sentAt; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        ({
+          rows: [row],
+        } = await db.query<Record<string, unknown>>(
+          `SELECT sales_count AS "salesCount", item_count AS "itemCount", total_cents AS "totalCents",
+             vat_cents AS "vatCents", by_method AS "byMethod", sent_at AS "sentAt"
+           FROM register_closings WHERE id=$1`,
+          [closing.id],
+        ));
+      }
+      expect(row).toMatchObject({
+        byMethod: { card: 1200, cash: 480 },
+        itemCount: 3,
+        salesCount: 2,
+        totalCents: 1680,
+        vatCents: 225,
+      });
+      expect(row?.sentAt).toBeInstanceOf(Date);
+    } finally {
+      await queue.close();
+    }
+
+    const search = await fetch(
+      `${mailpitUrl}/api/v1/search?query=${encodeURIComponent('subject:"caisse de marie"')}`,
+    );
+    const { messages } = (await search.json()) as {
+      messages: { Attachments: number; MessageID: string; Subject: string }[];
+    };
+    expect(messages[0]).toMatchObject({
+      Attachments: 1,
+      MessageID: `register-${closing.id}@checkoff.local`,
+      Subject: 'Clôture de la caisse de marie du mardi 10 mars 2026',
     });
   });
 });

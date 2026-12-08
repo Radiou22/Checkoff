@@ -232,6 +232,25 @@ export const closingReportEmail = z.strictObject({
   to: email,
 });
 
+/** Rapport de clôture d'une caisse : ventes payées par son caissier pendant la période de la caisse. */
+export const registerReport = closingReport.omit({ businessDate: true }).extend({
+  cashier: z.string().min(1).max(64),
+  closedAt: date,
+  id: uuid,
+  openedAt: date,
+});
+
+/** Clôture enregistrée : le rapport est calculé et envoyé par le job runner. */
+export const registerClosed = z.object({
+  closedAt: date,
+  id: uuid,
+  openedAt: date,
+  status: z.literal('queued'),
+});
+
+/** Envoi du rapport d'une caisse par mail, demandé par le job runner au service receipt. */
+export const registerReportEmail = closingReportEmail.extend({ report: registerReport });
+
 export const delivery = z.object({
   attempts: z.int(),
   id: uuid,
@@ -317,6 +336,10 @@ export type PaymentInput = z.infer<typeof paymentInput>;
 export type PricedArticle = z.infer<typeof pricedArticle>;
 
 export type Receipt = z.infer<typeof receipt>;
+
+export type RegisterReport = z.infer<typeof registerReport>;
+
+export type RegisterReportEmail = z.infer<typeof registerReportEmail>;
 
 export type Sale = z.infer<typeof sale>;
 

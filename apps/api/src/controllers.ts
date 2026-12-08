@@ -59,6 +59,7 @@ import {
   LoyaltyUpdateDto,
   PaymentDto,
   QuantityDto,
+  RegisterClosedDto,
   SaleCursor,
   SaleDto,
   SalesDto,
@@ -156,6 +157,28 @@ export class ReportsController {
   @Post()
   request(@Body() { businessDate }: ClosingRequestDto) {
     return this.reports.request(businessDate);
+  }
+}
+
+@ApiBearerAuth()
+@ApiTags('Caisse')
+@ApiUnauthorizedResponse({ type: ErrorDto })
+@Controller('api/registers')
+export class RegistersController {
+  constructor(private readonly reports: ReportsService) {}
+
+  @ApiConflictResponse({ type: ErrorDto })
+  @ApiOperation({
+    description:
+      'Couvre les ventes payées par l’utilisateur depuis sa clôture précédente, ou depuis le début de la journée du magasin. Le rapport est envoyé par mail à la direction et la session prend fin. Refusé avec 409 checkout_pending tant qu’un encaissement est en cours.',
+    summary: 'Clôturer sa caisse',
+  })
+  @ApiResponse({ status: 202, type: RegisterClosedDto })
+  @ApiResponse({ status: 503, type: ErrorDto })
+  @HttpCode(202)
+  @Post('close')
+  close(@CurrentActor() actor: Actor) {
+    return this.reports.closeRegister(actor);
   }
 }
 
