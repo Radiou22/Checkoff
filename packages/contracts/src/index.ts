@@ -164,7 +164,10 @@ export const saleSummary = z.object({
   totals,
 });
 
-export const sale = saleSummary.extend({ lines: z.array(line) });
+export const sale = saleSummary.extend({
+  invoiceIssued: z.boolean().optional(),
+  lines: z.array(line),
+});
 
 export const storeLogoMaxBytes = 256 * 1024;
 

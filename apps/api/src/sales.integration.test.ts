@@ -428,6 +428,10 @@ describe('justificatifs', () => {
 
   it('émet une seule facture et rend le ticket PDF par le microservice receipt', async () => {
     await pay(sale, 240, 'card');
+    const checkout = `/api/checkouts/${sale.id}`;
+    const before = await api.request(checkout, { token: cashier });
+    expect(await before.json()).toMatchObject({ invoiceIssued: false });
+
     const issue = (name: string) =>
       api.request(`/api/checkouts/${sale.id}/invoice`, {
         body: { address: '1 rue de la Paix', name },
@@ -438,6 +442,9 @@ describe('justificatifs', () => {
     const again = (await (await issue('Client')).json()) as { number: number };
     expect(again.number).toBe(first.number);
     expect(await errorCode(await issue('Autre client'))).toBe('invoice_exists');
+
+    const after = await api.request(checkout, { token: cashier });
+    expect(await after.json()).toMatchObject({ invoiceIssued: true });
 
     const pdf = await api.request(`/api/checkouts/${sale.id}/documents/invoice`, {
       token: cashier,

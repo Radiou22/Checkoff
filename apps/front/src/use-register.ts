@@ -56,13 +56,13 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
   const [panel, setPanel] = useState<Panel>(null);
   const [recent, setRecent] = useState<SaleSummary[]>([]);
   const [showInvoice, setShowInvoice] = useState(false);
-  const [issued, setIssued] = useState(false);
   const [deliveries, setDeliveries] = useState<Partial<Record<DocumentType, Delivery>>>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const locked = useRef(false);
   const paid = sale?.status === 'paid';
+  const invoiceIssued = sale?.invoiceIssued === true;
   // Encaissement interrompu (réponse perdue) : la vente est figée jusqu'à sa reprise à l'identique.
   const pending = paid ? null : (sale?.pendingPayment ?? null);
   const frozen = paid || pending !== null;
@@ -180,7 +180,6 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     setAmount('');
     setScan('');
     setShowInvoice(false);
-    setIssued(false);
     setDeliveries({});
   }
 
@@ -261,12 +260,12 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     enter,
     error,
     frozen,
-    invoiceOpen: issued || showInvoice,
+    invoiceIssued,
     issue: (body: BillingDetails): void => {
       if (!sale) return;
       void run(async () => {
         await api.issue(sale.id, body);
-        setIssued(true);
+        setSale({ ...sale, invoiceIssued: true });
         setShowInvoice(false);
         setNotice('Facture émise.');
       });
@@ -329,7 +328,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
 
     setPanel,
 
-    showBillingForm: showInvoice && !issued,
+    showBillingForm: showInvoice && !invoiceIssued,
 
     startPayment: (): void => {
       setPanel('payment');
