@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { Redis } from 'ioredis';
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Actor, User } from '@checkoff/contracts';
@@ -72,6 +74,35 @@ describe('service users', () => {
     expect(await errorCode(await verify('pas.un.jeton'))).toBe('invalid_session');
   });
 
+  it('garde la session une minute dans Redis et la révoque dès la déconnexion', async () => {
+    const value = await token();
+    const actor = (await (await verify(value)).json()) as Actor;
+    const redis = new Redis(process.env.REDIS_URL ?? '');
+    const db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+    const key = `checkoff:session:${actor.sessionId}`;
+    try {
+      expect(JSON.parse((await redis.get(key)) ?? '')).toEqual(actor);
+      expect(await redis.ttl(key)).toBeLessThanOrEqual(60);
+
+      // Session en cache : la vérification ne relit pas PostgreSQL pendant une minute.
+      await db.query('DELETE FROM sessions WHERE id=$1', [actor.sessionId]);
+      expect((await verify(value)).status).toBe(200);
+
+      // Une entrée illisible ou d'un autre compte est ignorée : PostgreSQL tranche.
+      await redis.set(key, JSON.stringify({ ...actor, id: actor.sessionId }));
+      expect(await errorCode(await verify(value))).toBe('invalid_session');
+
+      const other = await token();
+      const otherActor = (await (await verify(other)).json()) as Actor;
+      await users.request(`/internal/sessions/${otherActor.sessionId}`, { method: 'DELETE' });
+      expect(await redis.get(`checkoff:session:${otherActor.sessionId}`)).toBe('revoked');
+      expect(await errorCode(await verify(other))).toBe('invalid_session');
+    } finally {
+      redis.disconnect();
+      await db.end();
+    }
+  });
+
   it('refuse un mot de passe incorrect, un compte inconnu et une saisie invalide', async () => {
     expect(await errorCode(await login({ ...admin, password: 'mauvais-mot-de-passe' }))).toBe(
       'invalid_credentials',
@@ -101,6 +132,7 @@ describe('service users', () => {
     });
 
     const session = await token(credentials);
+    expect((await verify(session)).status).toBe(200);
     const disabled = await users.request(`/internal/users/${cashier.id}`, {
       body: { active: false },
       method: 'PATCH',
