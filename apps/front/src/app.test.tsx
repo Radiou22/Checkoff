@@ -1,10 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { Delivery, PricedArticle, Sale } from '@checkoff/contracts';
+import type { Delivery, PaymentInput, PricedArticle, Sale } from '@checkoff/contracts';
 import { calculate } from '@checkoff/contracts';
 
 import { App } from './app.js';
+
+const readBarcode = vi.hoisted(() => vi.fn<() => null | string>());
+vi.mock('./barcode-reader.js', () => ({ createBarcodeReader: () => readBarcode }));
 
 const userId = 'de305d54-75b4-431b-adb2-eb6b9e546014';
 const saleId = '6e17c002-fd9d-4271-8204-a19aad5813bc';
@@ -35,6 +38,7 @@ function emptySale(): Sale {
     loyaltyCode: null,
     paidAt: null,
     payment: null,
+    pendingPayment: null,
     status: 'open',
     ...calculate([]),
   };
@@ -48,6 +52,9 @@ function signIn() {
 
 afterEach(() => {
   cleanup();
+  globalThis.history.replaceState(null, '', '/');
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -71,7 +78,11 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
     const input =
       typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     if (path === '/api/articles') return Response.json({ items: [item], nextAfter: null });
-    if (path === '/api/articles/' + item.gencod) return Response.json(item);
+    if (path === '/api/articles/scan') {
+      expect(method).toBe('POST');
+      expect(input).toEqual({ gencod: item.gencod });
+      return Response.json(item);
+    }
     if (path === '/api/checkouts' && method === 'GET')
       return Response.json({ items: [], nextAfter: null });
     if (path === '/api/checkouts' && method === 'POST')
@@ -90,6 +101,7 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       current = { ...current, loyaltyCode: 'DEMO-24' };
       return Response.json(current);
     }
+    if (path === checkout && method === 'GET') return Response.json(current);
     if (path === checkout + '/finalize') {
       if (input.tenderedCents === 100) {
         return Response.json(
@@ -106,6 +118,7 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
           changeCents: 60,
           method: 'cash',
           processedAt: date,
+          reference: null,
           tenderedCents: 300,
         },
         status: 'paid',
@@ -179,6 +192,72 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   expect(calls).toContain('PUT ' + checkout + '/invoice');
 });
 
+it('fige la vente après une coupure pendant l’encaissement et la reprend à l’identique', async () => {
+  const lines = calculate([{ ...item, quantity: 2 }]);
+  let current: Sale = { ...emptySale(), ...lines };
+  const { lines: _lines, ...summary } = current;
+  const checkout = '/api/checkouts/' + saleId;
+  const payments: unknown[] = [];
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    const method = init?.method || 'GET';
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles') return Response.json({ items: [item], nextAfter: null });
+    if (path === '/api/checkouts') return Response.json({ items: [summary], nextAfter: null });
+    if (path === checkout && method === 'GET') return Response.json(current);
+    if (path === checkout + '/finalize') {
+      const body = JSON.parse(init?.body as string) as PaymentInput;
+      payments.push(body);
+      if (payments.length === 1) {
+        // Le débit est accepté, puis la réponse du stock se perd : la vente reste en suspens.
+        current = { ...current, pendingPayment: body };
+        return Response.json(
+          { error: { code: 'service_unavailable', message: 'Service stock indisponible.' } },
+          { status: 503 },
+        );
+      }
+      current = {
+        ...current,
+        paidAt: date,
+        payment: {
+          ...body,
+          amountCents: 480,
+          changeCents: 0,
+          processedAt: date,
+          reference: 'PAY-0123456789AB',
+        },
+        pendingPayment: null,
+        status: 'paid',
+      };
+      return Response.json(current);
+    }
+    throw new Error('Unexpected request: ' + method + ' ' + path);
+  });
+  vi.stubGlobal('fetch', request);
+  render(<App />);
+  signIn();
+
+  fireEvent.click(await screen.findByRole('button', { name: /Encaisser 4,80/u }));
+  fireEvent.click(screen.getByRole('button', { name: 'Carte (simulation)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Valider le paiement' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Service stock indisponible.');
+
+  const resume = await screen.findByRole('button', { name: 'Reprendre l’encaissement' });
+  expect(screen.queryByRole('button', { name: /Encaisser/u })).toBeNull();
+  expect(screen.getByText(/Encaissement par carte de 4,80.*interrompu/u)).toBeTruthy();
+  expect(
+    screen.getByRole<HTMLButtonElement>('button', { name: 'Ajouter un Pommes Pink Lady' }).disabled,
+  ).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Fidélité' }).disabled).toBe(true);
+
+  fireEvent.click(resume);
+  expect((await screen.findByRole('status')).textContent).toBe('Vente encaissée.');
+  expect(payments).toEqual([
+    { method: 'card', tenderedCents: 480 },
+    { method: 'card', tenderedCents: 480 },
+  ]);
+  expect(screen.queryByRole('button', { name: 'Reprendre l’encaissement' })).toBeNull();
+});
+
 it('reprend un panier ouvert et clôture la session', async () => {
   const current = { ...emptySale(), ...calculate([{ ...item, quantity: 2 }]) };
   const { lines: _lines, ...summary } = current;
@@ -194,8 +273,107 @@ it('reprend un panier ouvert et clôture la session', async () => {
   render(<App />);
   signIn();
   expect(await screen.findByRole('button', { name: /Encaisser 4,80/u })).toBeTruthy();
+  fireEvent.click(screen.getByRole('link', { name: 'Base articles' }));
+  expect(globalThis.location.pathname).toBe('/articles');
+  expect(screen.getByRole('heading', { name: 'Base articles' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Encaisser/u })).toBeNull();
+
+  fireEvent.click(screen.getByRole('link', { name: 'Caisse' }));
+  expect(screen.getByRole('button', { name: /Encaisser 4,80/u })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Ajouter un article' })).toBeNull();
+
   fireEvent.click(screen.getByRole('button', { name: 'Ventes récentes' }));
   expect(await screen.findByRole('region', { name: 'Ventes récentes' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Clôturer la caisse' }));
   expect(await screen.findByRole('heading', { name: 'Connexion à la caisse' })).toBeTruthy();
+});
+
+it('ajoute le code caméra une seule fois tant qu’il reste visible et libère la caméra au paiement', async () => {
+  const product = { ...item, gencod: '036000291452' };
+  const cameraCode = '0' + product.gencod;
+  const lineUrl = `/api/checkouts/${saleId}/lines/${product.gencod}`;
+  const track = Object.assign(new EventTarget(), { stop: vi.fn() });
+  const getUserMedia = vi.fn(async () => ({
+    getTracks: () => [track],
+    getVideoTracks: () => [track],
+  }));
+
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles') return Response.json({ items: [product], nextAfter: null });
+    if (path === '/api/articles/scan') {
+      expect(init?.method).toBe('POST');
+      expect(init?.body).toBe(JSON.stringify({ gencod: cameraCode }));
+      return Response.json(product);
+    }
+    if (path === '/api/checkouts') {
+      return Response.json(init?.method === 'POST' ? emptySale() : { items: [], nextAfter: null });
+    }
+    if (path === lineUrl && typeof init?.body === 'string') {
+      const { quantity } = JSON.parse(init.body) as { quantity: number };
+      return Response.json({ ...emptySale(), ...calculate([{ ...product, quantity }]) });
+    }
+    throw new Error('Unexpected request: ' + path);
+  });
+
+  readBarcode.mockReturnValue(cameraCode);
+  vi.stubGlobal('fetch', request);
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  render(<App />);
+  signIn();
+
+  const camera = await screen.findByRole('switch', { name: 'Caméra' });
+  expect(getUserMedia).not.toHaveBeenCalled();
+
+  vi.useFakeTimers({ toFake: ['clearInterval', 'performance', 'setInterval'] });
+  fireEvent.click(camera);
+  await screen.findByText(/Place un seul code-barres/u);
+
+  await act(() => vi.advanceTimersByTimeAsync(1800));
+  expect(request.mock.calls.filter(([path]) => path === lineUrl)).toHaveLength(1);
+
+  readBarcode.mockReturnValue(null);
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  readBarcode.mockReturnValue(cameraCode);
+  await act(() => vi.advanceTimersByTimeAsync(180));
+  expect(request.mock.calls.filter(([path]) => path === lineUrl)).toHaveLength(2);
+
+  fireEvent.click(screen.getByRole('button', { name: /Encaisser 4,80/u }));
+  expect(track.stop).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('switch', { name: 'Caméra' })).toBeNull();
+});
+
+it('refuse un GENCOD absent sans créer de fiche ni de panier', async () => {
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles' || (path === '/api/checkouts' && init?.method === 'GET')) {
+      return Response.json({ items: [], nextAfter: null });
+    }
+    if (path === '/api/articles/scan') {
+      return Response.json(
+        {
+          error: {
+            code: 'article_not_found',
+            message: 'Ce GENCOD est absent de la base articles.',
+          },
+        },
+        { status: 404 },
+      );
+    }
+    throw new Error('Unexpected request: ' + path);
+  });
+  vi.stubGlobal('fetch', request);
+  render(<App />);
+  signIn();
+
+  const entry = await screen.findByLabelText('Saisie du code-barres');
+  fireEvent.change(entry, { target: { value: item.gencod } });
+  fireEvent.click(screen.getByRole('button', { name: 'Entrée' }));
+
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Ce GENCOD est absent de la base articles.',
+  );
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: /Encaisser/u }).disabled).toBe(true);
+  expect(request.mock.calls.filter(([path]) => path === '/api/checkouts')).toHaveLength(1);
 });

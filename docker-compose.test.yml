@@ -5,6 +5,8 @@ name: checkoff-test
 services:
   postgres:
     image: postgres:17-alpine
+    # Chaque fichier de test démarre l'API et ses microservices : plus de connexions qu'en prod.
+    command: ['postgres', '-c', 'max_connections=300']
     environment:
       POSTGRES_DB: checkoff
       POSTGRES_PASSWORD: checkoff

@@ -4,6 +4,14 @@ export const uuid = z.uuid();
 
 export const gencod = z.string().regex(/^\d{8,14}$/);
 
+export function gencodVariants(value: string): [string, string] {
+  // Un UPC-A peut être lu avec le zéro initial de sa représentation EAN-13.
+  if (value.length === 12) return [value, '0' + value];
+  if (value.length === 13 && value.startsWith('0')) return [value, value.slice(1)];
+
+  return [value, value];
+}
+
 export const code = z.string().regex(/^[\w-]{1,64}$/);
 
 export const username = z
@@ -45,15 +53,30 @@ export const articleFields = z.strictObject({
 
 export const pricedArticle = articleFields.extend({ gencod });
 
+// Photo de face d'Open Food Facts : seules les images HTTPS de leur serveur sont acceptées.
+export const productPhoto = z
+  .url({ hostname: /^images\.openfoodfacts\.org$/u, protocol: /^https$/u })
+  .max(500);
+
 export const article = pricedArticle.extend({
+  imageUrl: productPhoto.nullable().optional(),
   source: z.literal('openfoodfacts').nullable().optional(),
   unitPriceCents: articleFields.shape.unitPriceCents.nullable(),
   vatRateBps: articleFields.shape.vatRateBps.nullable(),
 });
 
+export const articleCreate = pricedArticle.extend({
+  useOpenFoodFacts: z.literal(true).optional(),
+});
+
 export const articlePatch = articleFields.partial();
 
 export const importArticle = z.strictObject({ gencod });
+
+export const articlePreview = z.object({
+  article,
+  quantity: z.string().nullable(),
+});
 
 export const foodFacts = z.object({
   details: z.record(z.string(), z.unknown()).nullable(),
@@ -68,11 +91,9 @@ export const importedArticle = z.object({
 });
 const onHand = z.int().min(0).max(1_000_000_000);
 
-export const configureArticle = articleFields
-  .pick({ unitPriceCents: true, vatRateBps: true })
-  .extend({ expectedOnHand: onHand, onHand });
-
 export const stockInput = z.strictObject({ onHand });
+
+export const stockUpdate = stockInput.extend({ expectedOnHand: onHand });
 
 export const stock = stockInput.extend({
   available: z.int().min(0),
@@ -95,10 +116,15 @@ export const paymentInput = z.strictObject({
   tenderedCents: cents,
 });
 
+/** Référence d'un paiement, attribuée par le service payment et imprimée sur les justificatifs. */
+export const paymentReference = z.string().regex(/^PAY-[\dA-F]{12}$/u);
+
 export const payment = paymentInput.extend({
   amountCents: cents,
   changeCents: cents,
   processedAt: date,
+  /** Référence du prestataire pour la carte ; les espèces, réglées en caisse, n'en ont pas. */
+  reference: paymentReference.nullable(),
 });
 
 export const billingDetails = z.strictObject({ address: z.string().trim().min(1).max(240), name });
@@ -132,15 +158,46 @@ export const saleSummary = z.object({
   loyaltyCode: code.nullable(),
   paidAt: date.nullable(),
   payment: payment.nullable(),
+  /** Encaissement interrompu (réponse perdue) : la vente est figée jusqu'à sa reprise à l'identique. */
+  pendingPayment: paymentInput.nullable(),
   status: z.enum(['open', 'paid']),
   totals,
 });
 
 export const sale = saleSummary.extend({ lines: z.array(line) });
 
-export const seller = z.object({ address: z.string(), name, taxId: z.string() });
+export const storeLogoMaxBytes = 256 * 1024;
+
+const storeLogo = z
+  .base64()
+  .min(1)
+  .max(4 * Math.ceil(storeLogoMaxBytes / 3));
+
+export const seller = z.object({
+  address: z.string(),
+  logo: storeLogo.optional(),
+  name,
+  taxId: z.string(),
+});
+
+const storeIdentity = z.strictObject({
+  address: z.string().trim().max(320),
+  name,
+  taxId: z.string().trim().max(80),
+});
+
+export const storeProfile = storeIdentity.extend({ logo: storeLogo.nullable() });
+
+export const storeUpdate = storeIdentity.extend({ logo: storeLogo.nullable().optional() });
 
 export const receipt = z.object({ invoice: invoice.nullable(), sale, seller, type: documentType });
+
+/** Envoi d'un justificatif par mail, demandé par le job runner au service receipt. */
+export const receiptEmail = z.strictObject({
+  messageId: z.string().regex(/^<[\w.-]+@[\w.-]+>$/u),
+  receipt,
+  to: email,
+});
 
 export const delivery = z.object({
   attempts: z.int(),
@@ -157,13 +214,56 @@ export const page = <T extends z.ZodType>(item: T) =>
 export const queryCursor = <T extends z.ZodType>(cursor: T) =>
   z.object({ after: cursor.optional() });
 
+// Contrats internes : échanges entre l'API (caisse) et ses microservices, jamais exposés au front.
+
+/**
+ * En-tête posé par la passerelle après vérification du jeton par le service users : l'acteur
+ * (compte et session) encodé en JSON base64url. L'API ne le lit qu'accompagné du secret interne.
+ */
+export const actorHeader = 'x-checkoff-actor';
+
+/** Utilisateur authentifié et session à laquelle appartient son jeton. */
+export const actor = user.extend({ sessionId: uuid });
+
+export const loginRequest = login.extend({ ip: z.string().min(1).max(64) });
+
+export const sessionEnd = z.strictObject({ sessionId: uuid });
+
+export const stockLines = z.strictObject({
+  lines: z
+    .array(z.strictObject({ gencod, quantity: quantityInput.shape.quantity }))
+    .min(1)
+    .max(100),
+});
+
+/** Contrôle avant paiement : une vente dont la sortie est déjà enregistrée est toujours servie. */
+export const stockCheck = stockLines.extend({ saleId: uuid });
+
+/** Paiement par carte soumis au service payment, seul mode qu'il traite. */
+export const paymentRequest = z.strictObject({
+  amountCents: cents,
+  saleId: uuid,
+  tenderedCents: cents,
+});
+
+export const paymentAttempt = payment.extend({
+  accepted: z.boolean(),
+  id: uuid,
+  method: z.literal('card'),
+  reference: paymentReference,
+});
+
 export const errorEnvelope = z.object({
   error: z.object({ code: z.string(), message: z.string() }),
 });
 
 export type Article = z.infer<typeof article>;
 
-export type ArticleConfiguration = z.infer<typeof configureArticle>;
+export type ArticleCreate = z.infer<typeof articleCreate>;
+
+export type ArticlePreview = z.infer<typeof articlePreview>;
+
+export type Actor = z.infer<typeof actor>;
 
 export type BillingDetails = z.infer<typeof billingDetails>;
 
@@ -184,6 +284,12 @@ export type Receipt = z.infer<typeof receipt>;
 export type Sale = z.infer<typeof sale>;
 
 export type SaleSummary = z.infer<typeof saleSummary>;
+
+export type Stock = z.infer<typeof stock>;
+
+export type StoreProfile = z.infer<typeof storeProfile>;
+
+export type StoreUpdate = z.infer<typeof storeUpdate>;
 
 export type User = z.infer<typeof user>;
 

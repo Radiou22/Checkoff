@@ -2,7 +2,6 @@ import type { OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { Injectable, Logger, Module } from '@nestjs/common';
 import type { Job } from 'bullmq';
 import { Queue, Worker } from 'bullmq';
-import nodemailer from 'nodemailer';
 
 import type { DocumentType } from '@checkoff/contracts';
 import { DomainError } from '@checkoff/contracts';
@@ -16,8 +15,8 @@ import {
   queuePrefix,
   readReceipt,
   readSale,
-  renderReceipt,
   required,
+  sendReceiptEmail,
 } from '@checkoff/infra';
 
 interface ReadyJob {
@@ -31,32 +30,10 @@ interface DeliveryTask {
   type: DocumentType;
 }
 
-export function smtpTransport() {
-  const url = new URL(required('SMTP_URL'));
-  if (url.protocol !== 'smtp:' && url.protocol !== 'smtps:')
-    throw new Error('SMTP_URL doit utiliser smtp ou smtps.');
-  const secure = url.protocol === 'smtps:';
-  return nodemailer.createTransport({
-    auth: url.username
-      ? { pass: decodeURIComponent(url.password), user: decodeURIComponent(url.username) }
-      : undefined,
-    connectionTimeout: 5000,
-    disableFileAccess: true,
-    disableUrlAccess: true,
-    greetingTimeout: 5000,
-    host: url.hostname,
-    port: Number(url.port || (secure ? 465 : 587)),
-    requireTLS: process.env.SMTP_REQUIRE_TLS === '1',
-    secure,
-    socketTimeout: 10_000,
-  });
-}
-
 @Injectable()
 export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
   private dispatch?: Promise<void>;
   private readonly log = new Logger(JobRunner.name);
-  private mailer?: ReturnType<typeof smtpTransport>;
   private readonly mode = process.env.WORKER_MODE || 'both';
   private queue?: Queue<RenderJob>;
   private timer?: ReturnType<typeof setInterval>;
@@ -95,9 +72,7 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
       this.tick();
     }
     if (this.mode !== 'dispatch') {
-      const from = required('MAIL_FROM');
-      this.mailer = smtpTransport();
-      this.worker = new Worker<RenderJob>(queueName, (job) => this.send(job, from), {
+      this.worker = new Worker<RenderJob>(queueName, (job) => this.send(job), {
         concurrency: fromEnvInt('WORKER_CONCURRENCY', 2),
         connection,
         prefix: queuePrefix,
@@ -113,7 +88,6 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     await this.dispatch;
     await this.worker?.close();
     await this.queue?.close();
-    this.mailer?.close();
   }
 
   private async publish(queue: Queue<RenderJob>): Promise<void> {
@@ -145,7 +119,8 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
     });
   }
 
-  private async send(job: Job<RenderJob>, from: string): Promise<void> {
+  /** Traitement d'un envoi : le service receipt rend le PDF et l'envoie par SMTP. */
+  private async send(job: Job<RenderJob>): Promise<void> {
     const { deliveryId, generation } = job.data;
     const attempt = job.attemptsMade + 1;
     const result = await this.db.transaction(async (tx) => {
@@ -167,23 +142,11 @@ export class JobRunner implements OnApplicationBootstrap, OnModuleDestroy {
         );
         if (!card)
           throw new DomainError(409, 'recipient_missing', 'La carte de fidélité a été retirée.');
-        const pdf = await renderReceipt(await readReceipt(tx, sale, task.type));
-        const subject = task.type === 'ticket' ? 'Votre ticket de caisse' : 'Votre facture';
-        const info = await this.mailer?.sendMail({
-          attachments: [
-            {
-              content: pdf,
-              contentType: 'application/pdf',
-              filename: `${task.type}-${task.saleId}.pdf`,
-            },
-          ],
-          from,
-          messageId: `<${deliveryId}-${generation}@checkoff.local>`,
-          subject,
-          text: 'Votre document Checkoff est en pièce jointe.',
-          to: { address: card.email, name: '' },
-        });
-        if (!info?.accepted.length) throw new Error('SMTP rejected the recipient.');
+        await sendReceiptEmail(
+          await readReceipt(tx, sale, task.type),
+          card.email,
+          `<${deliveryId}-${generation}@checkoff.local>`,
+        );
       } catch (error) {
         const missing = error instanceof DomainError && error.code === 'recipient_missing';
         const message =

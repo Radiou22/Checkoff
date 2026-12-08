@@ -2,7 +2,7 @@
 
 Checkoff est une caisse de magasin. Le caissier retrouve un produit dans le catalogue ou saisit son GENCOD, constitue le panier, encaisse la vente et obtient un ticket ou une facture PDF. Une carte de fidélité permet d’envoyer le document par mail.
 
-Le monorepo contient un front React, une API NestJS, un microservice NestJS de rendu PDF et un job runner NestJS/BullMQ. Ils utilisent TypeScript strict et PNPM workspaces. PostgreSQL stocke les ventes et les comptes. Redis assure le cache, la limitation de connexion et les files BullMQ.
+Le monorepo contient un front React, une API NestJS (la caisse, seule exposée), cinq microservices NestJS (`users`, `articles`, `stock`, `payment` et `receipt` pour le rendu PDF) et un job runner NestJS/BullMQ. Ils utilisent TypeScript strict et PNPM workspaces. PostgreSQL stocke les ventes et les comptes. Redis assure le cache, la limitation de connexion et les files BullMQ.
 
 ## Démarrer la démo
 
@@ -15,13 +15,19 @@ docker compose cp gateway:/data/caddy/pki/authorities/local/root.crt /tmp/checko
 curl --cacert /tmp/checkoff-ca.crt https://localhost:8443/health
 ```
 
-Le script crée un fichier `.env` avec des secrets aléatoires. Le premier démarrage initialise le catalogue et le stock de démonstration automatiquement. L’API initialise aussi le compte `ADMIN_USERNAME`, avec le mot de passe `ADMIN_PASSWORD` indiqué dans le même fichier. Ces valeurs ne réinitialisent pas un compte existant.
+Le script crée un fichier `.env` avec des secrets aléatoires. Le premier démarrage initialise le catalogue et le stock de démonstration automatiquement. Le service users initialise aussi le compte `ADMIN_USERNAME`, avec le mot de passe `ADMIN_PASSWORD` indiqué dans le même fichier. Ces valeurs ne réinitialisent pas un compte existant.
 
 - **Caisse React** à `https://localhost:8443`. Installer l’autorité Caddy copiée ci-dessus dans le magasin de confiance des postes de démonstration.
 - **Swagger** à `https://localhost:8443/docs/` et spécification JSON à `/docs/openapi.json`. Se connecter via `POST /api/auth/login`, puis saisir le JWT dans **Authorize**.
 - **Mailpit** à `http://127.0.0.1:8025` pour lire les messages de démonstration et leurs pièces jointes.
 
-Le paiement carte est simulé. Configurer `SMTP_URL`, `MAIL_FROM` et `SMTP_REQUIRE_TLS=1` pour utiliser un serveur SMTP qui exige STARTTLS, ou utiliser une URL `smtps://` pour TLS implicite. `STORE_NAME`, `STORE_ADDRESS` et `STORE_TAX_ID` configurent l’identification du magasin sur les PDF. Pour une caisse accessible sur le réseau du magasin, renseigner `CHECKOFF_DOMAIN` et `CHECKOFF_BIND_ADDRESS`, et distribuer la CA Caddy aux postes.
+Le paiement carte est simulé par le service payment ; les espèces sont réglées par la caisse. Le service receipt envoie les mails : configurer `SMTP_URL`, `MAIL_FROM` et `SMTP_REQUIRE_TLS=1` pour utiliser un serveur SMTP qui exige STARTTLS, ou utiliser une URL `smtps://` pour TLS implicite. Pour une caisse accessible sur le réseau du magasin, renseigner `CHECKOFF_DOMAIN` et `CHECKOFF_BIND_ADDRESS`, et distribuer la CA Caddy aux postes.
+
+Dans **Paramètres → Fiche magasin**, un administrateur peut modifier le nom, l’adresse, l’identifiant fiscal et le logo du ticket (PNG ou JPEG, 256 Kio maximum). `STORE_NAME`, `STORE_ADDRESS` et `STORE_TAX_ID` servent à initialiser cette fiche au premier démarrage. Le ticket PDF est prévu pour un rouleau de 80 mm et affiche l’heure du magasin selon `STORE_TIME_ZONE` (`Europe/Paris` par défaut). Chaque vente conserve l’identité et le logo du magasin au moment de l’encaissement, pour le téléchargement comme pour l’envoi par mail.
+
+Dans la caisse, active **Caméra**, autorise son accès et place le code-barres dans le cadre. La caisse interroge `POST /api/articles/scan` pour retrouver le GENCOD dans le catalogue du magasin. Un bip confirme l’ajout au panier. Le prix et la TVA doivent être renseignés pour vendre l’article. Un GENCOD inconnu est refusé et doit être ajouté depuis **Base articles**.
+
+Pour scanner un autre exemplaire du même article, retire le code-barres du cadre environ une seconde avant de le présenter à nouveau. Sur un autre appareil du réseau, le navigateur doit faire confiance au certificat HTTPS de la caisse pour accéder à sa caméra.
 
 ## Développer et vérifier
 
@@ -36,7 +42,7 @@ pnpm coverage
 NODE_EXTRA_CA_CERTS=/tmp/checkoff-ca.crt pnpm smoke
 ```
 
-`pnpm test:services` démarre `docker-compose.test.yml` : PostgreSQL, Redis et Mailpit en mémoire, sur des ports dédiés. Les tests d’intégration de l’API, du job runner et du microservice receipt démarrent les vraies applications Nest sur ces services, chacun avec sa propre base. Le paquet `@checkoff/testing` regroupe la remise à zéro des bases et un faux service PDF. `pnpm test:services:stop` arrête ces services.
+`pnpm test:services` démarre `docker-compose.test.yml` : PostgreSQL, Redis et Mailpit en mémoire, sur des ports dédiés. Les tests d’intégration démarrent les vraies applications Nest sur ces services, chacune avec sa propre base : chaque microservice seul, et l’API avec les vrais services users, articles, stock et payment. Le paquet `@checkoff/testing` regroupe la remise à zéro des bases et un faux service PDF ; `@checkoff/service/testing` démarre un microservice sur un port libre. `pnpm test:services:stop` arrête ces services.
 
 Les rapports HTML se trouvent sous `apps/*/coverage`. Le code de démarrage des processus (`main.ts`) est exclu de la mesure par un commentaire `v8 ignore` : les modules qu’il démarre sont testés directement.
 
@@ -48,9 +54,13 @@ Voir [la documentation](docs/README.md) : cahier des charges, architecture et d�
 
 ## Catalogue Open Food Facts
 
-Dans la caisse, un administrateur ouvre **Ajouter un produit**, saisit le GENCOD et lance l’import. La fiche est récupérée côté serveur puis ajoutée au catalogue avec un stock initial de zéro. Pour la vendre, renseigner le prix TTC, le taux de TVA et le stock. Réimporter un GENCOD existant conserve les données commerciales du magasin. Les mêmes actions sont disponibles dans Swagger.
+Un administrateur ouvre **Base articles** (`/articles`) pour rechercher, modifier ou ajouter une fiche. Dans **Ajouter un article**, activer la caméra pour scanner un QR code contenant un GENCOD, un lien produit Open Food Facts ou un lien GS1 Digital Link. Il est aussi possible de scanner le code-barres ou de saisir le GENCOD. `GET /api/articles/:gencod/preview` réutilise une référence Open Food Facts de moins de 24 heures, ou interroge Open Food Facts pour la rafraîchir. En cas d’indisponibilité, il utilise la référence locale si elle existe. L’aperçu renseigne le formulaire. Vérifier la fiche, renseigner le prix TTC et la TVA, puis cliquer sur **Enregistrer la fiche** pour ajouter l’article. Le mode **Saisie manuelle** permet de remplir une fiche sans rechercher auprès d’Open Food Facts.
 
-Le référentiel PostgreSQL `open_food_facts` contient les fiches alimentaires de l’export de masse. Le catalogue de caisse contient les articles sélectionnés pour le magasin. L’import unitaire enrichit une fiche avec les champs disponibles via l’API et utilise le référentiel local en cas d’indisponibilité. Les données produit proviennent d’[Open Food Facts](https://world.openfoodfacts.org/data) sous [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). Les prix et les stocks restent des données du magasin.
+Quand la fiche Open Food Facts a une photo de face, l’aperçu l’affiche, que le GENCOD soit scanné à la caméra ou saisi. À l’enregistrement, l’API reprend l’adresse de la photo dans le référentiel `open_food_facts`, jamais celle envoyée par le navigateur, et n’accepte que les images HTTPS de `images.openfoodfacts.org`. La photo apparaît ensuite dans le catalogue de la caisse, sur l’article sélectionné et dans la base articles ; si elle ne charge pas, le pictogramme de la catégorie la remplace. Les photos d’Open Food Facts sont sous licence [CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/deed.fr), la source est indiquée sous la photo. La migration `004-product-photos` ajoute la colonne `catalog.image_url` et reprend la photo des articles déjà importés.
+
+Les nouveaux articles démarrent avec un stock à zéro. La page **Stock** (`/stock`) affiche les quantités et permet de les corriger. `PUT /api/stock/:gencod` exige `expectedOnHand`, la quantité lue avant la correction. Si une vente ou une autre correction a changé cette quantité pendant la saisie, la correction est refusée et la quantité réelle est rechargée. Les opérations sont aussi disponibles dans Swagger.
+
+Le référentiel PostgreSQL `open_food_facts` contient les fiches alimentaires de l’export de masse. Le catalogue de caisse contient les articles sélectionnés pour le magasin. La route d’import direct `POST /api/articles/import`, accessible aux administrateurs dans Swagger, enrichit le référentiel avec les champs disponibles et peut le consulter en cas d’indisponibilité d’Open Food Facts. Les données produit proviennent d’[Open Food Facts](https://world.openfoodfacts.org/data) sous [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). Les prix et les stocks restent des données du magasin.
 
 Pour recharger le référentiel, utiliser DuckDB 2 et Docker Compose. La projection lit les colonnes nécessaires de l’export officiel et conserve les fiches alimentaires actives avec un nom et un GENCOD de 8 à 14 chiffres.
 

@@ -18,6 +18,8 @@ export const internalToken = 'test-internal-token-'.padEnd(40, 'x');
 export const testEnvironment = {
   ADMIN_PASSWORD: 'admin-password-for-tests',
   ADMIN_USERNAME: 'admin',
+  // Chaque fichier de test démarre l'API et quatre microservices, chacun avec son pool.
+  DB_POOL_SIZE: '3',
   INTERNAL_TOKEN: internalToken,
   JWT_SECRET: 'test-jwt-secret-'.padEnd(48, 'x'),
   MAIL_FROM: 'checkoff@example.test',

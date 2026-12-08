@@ -1,6 +1,17 @@
 # Base de données
 
-PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. `infra/db/002-openfoodfacts.sql` est appliqué par l’API au démarrage, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
+PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `010`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
+
+Chaque table appartient à un seul service, qui est le seul à la lire et à l’écrire (voir [Architecture](architecture.md)). La migration `005-service-boundaries.sql` a fixé ces frontières :
+
+- `sales.payment` reçoit une copie du paiement accepté au moment de l’encaissement : l’API ne lit plus `payment_attempts`, qui appartient au service payment. Les ventes déjà payées ont été complétées depuis leurs paiements.
+- `payment_attempts.voided_at` marque un paiement annulé par compensation. L’index `one_accepted_payment` ne compte plus que les paiements acceptés et non annulés.
+- `inventory` n’a plus de clé étrangère vers `catalog` : le service articles demande le stock initial avant de valider sa propre transaction. La création est idempotente, une ligne orpheline reste à zéro et sera réutilisée.
+- `stock_movements` enregistre une ligne par vente sortie du stock, avec les lignes sorties : rejouer la sortie ne décrémente pas deux fois, et le contrôle de disponibilité d’une vente déjà sortie passe si ses lignes sont les mêmes ; sinon le service répond `409 stock_exit_mismatch`.
+
+La migration `007-article-deletion.sql` retire la clé étrangère de `sale_lines` vers `catalog` : un article peut être supprimé par l’administrateur, les ventes passées gardent leurs lignes figées. La migration `008-card-payments.sql` retire la référence des ventes réglées en espèces, désormais réglées par la caisse et non par le service payment. La migration `009-checkout-resumption.sql` ajoute `sales.checkout_started_at`, qui fige le panier pendant un encaissement en cours ou à reprendre, et `stock_movements.lines`, qui garde les lignes sorties pour chaque vente. La migration `010-checkout-attempt.sql` ajoute `sales.checkout_attempt`, la demande de paiement de l’encaissement en cours.
+
+La migration `006-payment-references.sql` ajoute `payment_attempts.reference` (unique, de la forme `PAY-` suivi de 12 caractères hexadécimaux). Les tentatives existantes reçoivent une référence dérivée de leur identifiant, et les ventes déjà payées la reçoivent dans `sales.payment`.
 
 ## Schéma
 
@@ -9,8 +20,8 @@ erDiagram
   accounts ||--o{ sessions : "ouvre"
   accounts ||--o{ sales : "encaisse"
   loyalty_cards |o--o{ sales : "identifie"
-  catalog ||--|| inventory : "stock"
-  catalog ||--o{ sale_lines : "vendu dans"
+  catalog ||..|| inventory : "même GENCOD, sans clé étrangère"
+  catalog ||..o{ sale_lines : "vendu dans, sans clé étrangère"
   sales ||--o{ sale_lines : "contient"
   sales ||--o{ payment_attempts : "reçoit"
   sales ||--o| invoices : "facturée par"
@@ -37,6 +48,7 @@ erDiagram
     integer unit_price_cents "null si importé et non configuré"
     integer vat_rate_bps "null si importé et non configuré"
     text source "openfoodfacts ou null"
+    text image_url "photo Open Food Facts ou null"
   }
   catalog_revision {
     boolean singleton PK
@@ -66,6 +78,8 @@ erDiagram
     uuid loyalty_id FK
     timestamptz created_at
     timestamptz paid_at
+    timestamptz checkout_started_at "panier figé pendant l’encaissement"
+    jsonb checkout_attempt "mode et montant de l’encaissement en cours"
     jsonb seller "identité du magasin figée au paiement"
   }
   sale_lines {
@@ -85,6 +99,13 @@ erDiagram
     integer change_cents
     boolean accepted
     timestamptz processed_at
+    timestamptz voided_at "annulation"
+    text reference UK "PAY-…"
+  }
+  stock_movements {
+    uuid sale_id PK "sortie de stock de la vente"
+    jsonb lines "lignes sorties"
+    timestamptz created_at
   }
   invoices {
     uuid sale_id PK,FK
@@ -108,30 +129,32 @@ erDiagram
 
 ## Index et contraintes
 
-| Objet                                                         | Requête servie ou règle garantie                                                              |
-| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `sessions_account`                                            | Révocation de toutes les sessions d’un compte désactivé.                                      |
-| `sessions_expiry`                                             | Purge des sessions expirées.                                                                  |
-| `sales_recent (created_at DESC, id DESC)`                     | Historique de toutes les ventes (administrateur), pagination par curseur.                     |
-| `sales_cashier_recent (cashier_id, created_at DESC, id DESC)` | Historique d’un caissier, même pagination.                                                    |
-| `sales_loyalty`                                               | `ON DELETE SET NULL` quand une carte de fidélité est supprimée.                               |
-| `one_accepted_payment` (unique partiel `WHERE accepted`)      | Une vente ne peut avoir qu’un seul paiement accepté, même si deux requêtes arrivent ensemble. |
-| `attempts_sale (sale_id, processed_at)`                       | Lecture du paiement d’une vente.                                                              |
-| `deliveries_dispatch` (partiel `WHERE status = 'pending'`)    | Le job runner sélectionne les envois prêts sans parcourir les envois terminés.                |
-| `UNIQUE (sale_id, type)` sur `deliveries`                     | Un seul suivi par vente et par document : un double clic ne crée pas deux envois.             |
-| `invoices.sale_id` clé primaire, `number` identité            | Une facture par vente, numérotation continue gérée par PostgreSQL.                            |
-| `catalog_open_food_facts_pricing`                             | Seul un article importé peut être sans prix ni TVA.                                           |
-| `CHECK` sur les montants, quantités et GENCOD                 | La base refuse les valeurs hors domaine même si l’API était contournée.                       |
+| Objet                                                         | Requête servie ou règle garantie                                                               |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `sessions_account`                                            | Révocation de toutes les sessions d’un compte désactivé.                                       |
+| `sessions_expiry`                                             | Purge des sessions expirées.                                                                   |
+| `sales_recent (created_at DESC, id DESC)`                     | Historique de toutes les ventes (administrateur), pagination par curseur.                      |
+| `sales_cashier_recent (cashier_id, created_at DESC, id DESC)` | Historique d’un caissier, même pagination.                                                     |
+| `sales_loyalty`                                               | `ON DELETE SET NULL` quand une carte de fidélité est supprimée.                                |
+| `one_accepted_payment` (unique partiel `WHERE accepted`)      | Une vente ne peut avoir qu’un seul paiement accepté, même si deux requêtes arrivent ensemble.  |
+| `attempts_sale (sale_id, processed_at)`                       | Lecture du paiement d’une vente.                                                               |
+| `deliveries_dispatch` (partiel `WHERE status = 'pending'`)    | Le job runner sélectionne les envois prêts sans parcourir les envois terminés.                 |
+| `UNIQUE (sale_id, type)` sur `deliveries`                     | Un seul suivi par vente et par document : un double clic ne crée pas deux envois.              |
+| `invoices.sale_id` clé primaire, `number` identité            | Une facture par vente, numérotation continue gérée par PostgreSQL.                             |
+| `catalog_open_food_facts_pricing`                             | Seul un article importé peut être sans prix ni TVA.                                            |
+| `catalog.image_url`                                           | Seules les images HTTPS de `images.openfoodfacts.org` sont acceptées (500 caractères maximum). |
+| `CHECK` sur les montants, quantités et GENCOD                 | La base refuse les valeurs hors domaine même si l’API était contournée.                        |
 
 Les pages de liste utilisent une clé unique comme curseur : le GENCOD pour `catalog` et `inventory`, le nom d’utilisateur pour `accounts` (`WHERE gencod > $1 ORDER BY gencod LIMIT 101`) : la 101ᵉ ligne indique seulement qu’une page suivante existe.
 
 ## Concurrence
 
-| Situation                                      | Mécanisme                                                                                                                                                                                 |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deux caisses vendent le dernier article        | L’encaissement verrouille les lignes de stock dans l’ordre des GENCOD (`FOR UPDATE`), vérifie la quantité puis décrémente dans la même transaction. L’ordre fixe évite les interblocages. |
-| Paiement rejoué après une coupure              | La vente est verrouillée ; un paiement identique renvoie la vente déjà payée, un paiement différent est refusé (`payment_attempt_conflict`).                                              |
-| Un admin enregistre un stock pendant une vente | `configure` verrouille la ligne de stock et compare `expectedOnHand` au stock réel : `409 stock_changed` au lieu d’écraser la vente.                                                      |
-| Plusieurs job runners publient les envois      | `FOR UPDATE SKIP LOCKED` répartit les envois entre instances ; l’identifiant BullMQ `<id>-<génération>` déduplique les publications.                                                      |
-| Modification du catalogue et cache Redis       | La révision `catalog_revision` est incrémentée dans la même transaction que l’article ; la clé de cache contient la révision.                                                             |
-| Erreurs de sérialisation PostgreSQL            | L’API répond `503 retry_transaction` : le client peut rejouer la requête.                                                                                                                 |
+| Situation                                         | Mécanisme                                                                                                                                                                                        |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Deux caisses vendent le dernier article           | L’encaissement verrouille les lignes de stock dans l’ordre des GENCOD (`FOR UPDATE`), vérifie la quantité puis décrémente dans la même transaction. L’ordre fixe évite les interblocages.        |
+| Paiement rejoué après une coupure                 | La vente est verrouillée ; un paiement identique renvoie la vente déjà payée ou reprend l’encaissement en cours, un paiement d’un autre mode ou montant est refusé (`payment_attempt_conflict`). |
+| Panier modifié avant la reprise d’un encaissement | Le panier est figé dès le début de l’encaissement (`409 checkout_in_progress`) ; le service stock refuse une sortie rejouée avec d’autres lignes (`409 stock_exit_mismatch`).                    |
+| Un admin enregistre un stock pendant une vente    | `configure` verrouille la ligne de stock et compare `expectedOnHand` au stock réel : `409 stock_changed` au lieu d’écraser la vente.                                                             |
+| Plusieurs job runners publient les envois         | `FOR UPDATE SKIP LOCKED` répartit les envois entre instances ; l’identifiant BullMQ `<id>-<génération>` déduplique les publications.                                                             |
+| Modification du catalogue et cache Redis          | La révision `catalog_revision` est incrémentée dans la même transaction que l’article ; la clé de cache contient la révision.                                                                    |
+| Erreurs de sérialisation PostgreSQL               | L’API répond `503 retry_transaction` : le client peut rejouer la requête.                                                                                                                        |

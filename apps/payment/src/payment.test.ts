@@ -2,18 +2,20 @@ import { describe, expect, it } from 'vitest';
 
 import { calculate, paymentInput } from '@checkoff/contracts';
 
-import { paymentDecision } from './sales.js';
+import { cardDecision } from './payment.js';
 
 describe('encaissement', () => {
   it.each([
-    [{ method: 'cash', tenderedCents: 1500 }, 1199, true, 301],
-    [{ method: 'cash', tenderedCents: 1198 }, 1199, false, 0],
-    [{ method: 'card', tenderedCents: 1199 }, 1199, true, 0],
-    [{ method: 'card', tenderedCents: 1200 }, 1199, false, 0],
-    [{ method: 'card', tenderedCents: 0 }, 0, true, 0],
-  ] as const)('valide le mode %j et le montant TTC %i', (input, total, accepted, changeCents) => {
-    expect(paymentDecision(input, total)).toEqual({ accepted, changeCents });
-  });
+    [1199, 1199, true],
+    [1200, 1199, false],
+    [1198, 1199, false],
+    [0, 0, true],
+  ] as const)(
+    'autorise la carte présentée pour %i sur un total de %i : %s',
+    (tendered, total, ok) => {
+      expect(cardDecision(tendered, total)).toBe(ok);
+    },
+  );
 
   it('refuse les montants non entiers, négatifs ou les propriétés imprévues', () => {
     for (const invalid of [

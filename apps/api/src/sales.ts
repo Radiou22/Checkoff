@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import type { BillingDetails, DocumentType, PaymentInput, Sale, User } from '@checkoff/contracts';
 import { calculate, DomainError } from '@checkoff/contracts';
-import type { Queryable, SaleRow } from '@checkoff/infra';
+import type { SaleRow } from '@checkoff/infra';
 import {
   Database,
   deliveryFor,
@@ -16,49 +16,64 @@ import {
   saleSummaries,
 } from '@checkoff/infra';
 
-import { articleFor } from './catalog.js';
+import { ArticlesClient, PaymentClient, StockClient } from './clients.js';
+import { StoreService } from './store.js';
+
+type Payment = NonNullable<Sale['payment']>;
+
+function conflict(pending?: PaymentInput): DomainError {
+  if (!pending) {
+    return new DomainError(
+      409,
+      'payment_attempt_conflict',
+      'La vente est déjà payée avec un autre montant ou mode.',
+    );
+  }
+  const amount = (pending.tenderedCents / 100).toFixed(2).replace('.', ',');
+  const method = pending.method === 'card' ? 'par carte' : 'en espèces';
+  return new DomainError(
+    409,
+    'payment_attempt_conflict',
+    `Un encaissement ${method} de ${amount} € est en cours : relance-le à l’identique pour le terminer.`,
+  );
+}
+
+function sameRequest(previous: PaymentInput, input: PaymentInput): boolean {
+  return previous.method === input.method && previous.tenderedCents === input.tenderedCents;
+}
+
+function declined(): DomainError {
+  return new DomainError(
+    422,
+    'payment_declined',
+    'Le montant présenté ne permet pas de valider le paiement.',
+  );
+}
+
+/** Refus confirmés : rien n'a été payé ni sorti du stock, le panier peut de nouveau changer. */
+const settledWithoutEffect = new Set(['empty_checkout', 'insufficient_stock', 'payment_declined']);
 
 function open(sale: SaleRow): void {
   if (sale.paidAt)
     throw new DomainError(409, 'checkout_locked', 'La caisse n’est plus modifiable.');
-}
-
-export function paymentDecision(input: PaymentInput, amount: number) {
-  const accepted =
-    input.method === 'cash' ? input.tenderedCents >= amount : input.tenderedCents === amount;
-  return { accepted, changeCents: accepted ? input.tenderedCents - amount : 0 };
-}
-
-async function subtractInventory(
-  tx: Queryable,
-  lines: Sale['lines'],
-  accepted: boolean,
-): Promise<void> {
-  const codes = lines.map((line) => line.gencod);
-  const { rows } = await tx.query<{ gencod: string; onHand: number }>(
-    'SELECT gencod, on_hand AS "onHand" FROM inventory WHERE gencod=ANY($1::text[]) ORDER BY gencod FOR UPDATE',
-    [codes],
-  );
-  const stock = new Map(rows.map((row) => [row.gencod, row.onHand]));
-  const missing = lines.find((line) => (stock.get(line.gencod) ?? 0) < line.quantity);
-  if (missing)
+  if (sale.checkoutStartedAt) {
     throw new DomainError(
       409,
-      'insufficient_stock',
-      `Stock insuffisant pour l’article ${missing.gencod}.`,
-    );
-  if (accepted) {
-    await tx.query(
-      `UPDATE inventory i SET on_hand = i.on_hand - line.quantity
-       FROM unnest($1::text[], $2::integer[]) AS line(gencod,quantity) WHERE i.gencod = line.gencod`,
-      [codes, lines.map((line) => line.quantity)],
+      'checkout_in_progress',
+      'Encaissement en cours : relance le paiement pour le terminer.',
     );
   }
 }
 
 @Injectable()
 export class SalesService {
-  constructor(private readonly db: Database) {}
+  constructor(
+    private readonly db: Database,
+    private readonly store: StoreService,
+    private readonly articles: ArticlesClient,
+    private readonly payments: PaymentClient,
+    private readonly stock: StockClient,
+  ) {}
 
   async create(actor: User): Promise<Sale> {
     return this.db.transaction(async (tx) => {
@@ -98,66 +113,54 @@ export class SalesService {
     });
   }
 
+  /**
+   * Encaissement coordonné par la caisse, sur la vente verrouillée : contrôle du stock, paiement
+   * (rejouable pour une même vente), sortie de stock (rejouable aussi), puis vente marquée payée.
+   *
+   * Seul un refus confirmé du stock (409 insufficient_stock : rien n'a été sorti) annule le
+   * paiement. Si le résultat de la sortie est inconnu (coupure, délai, erreur du service), le
+   * paiement est gardé et l'erreur remonte : rejouer le même corps reprend à partir du mouvement
+   * déjà enregistré, sans payer ni décrémenter deux fois.
+   *
+   * Le panier est figé dès le début de l'encaissement (checkout_started_at, validé avant tout
+   * appel aux services) : tant que la vente n'est pas payée, ses lignes ne changent plus, et le
+   * rejeu porte forcément sur les articles déjà payés ou sortis. Il n'est libéré que sur un refus
+   * confirmé, quand rien n'a été sorti du stock et qu'aucun débit carte ne reste accepté.
+   *
+   * La demande de paiement (mode et montant présenté) est enregistrée en même temps : tant que la
+   * vente n'est ni close ni libérée, un rejeu avec un autre mode ou montant est refusé. Sinon un
+   * débit carte déjà accepté pourrait rester actif pendant que la vente est close en espèces.
+   */
   async finalize(id: string, input: PaymentInput, actor: User): Promise<Sale> {
-    const result = await this.db.transaction(async (tx) => {
+    await this.db.transaction(async (tx) => {
       const row = await readSale(tx, id, actor, true);
-      const sale = await saleDetails(tx, row);
-      if (sale.payment) {
-        if (
-          sale.payment.method !== input.method ||
-          sale.payment.tenderedCents !== input.tenderedCents
-        ) {
-          throw new DomainError(
-            409,
-            'payment_attempt_conflict',
-            'La vente est déjà payée avec un autre montant ou mode.',
-          );
-        }
-        return sale;
+      if (row.paidAt) return;
+      if (row.checkoutAttempt) {
+        if (!sameRequest(row.checkoutAttempt, input)) throw conflict(row.checkoutAttempt);
+        return;
       }
-      if (sale.lines.length === 0)
-        throw new DomainError(409, 'empty_checkout', 'Le panier est vide.');
-      const amount = sale.totals.totalCents;
-      const decision = paymentDecision(input, amount);
-      await subtractInventory(tx, sale.lines, decision.accepted);
-      const {
-        rows: [attempt],
-      } = await tx.query<{ processedAt: Date }>(
-        `INSERT INTO payment_attempts (sale_id, method, amount_cents, tendered_cents, change_cents, accepted)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING processed_at AS "processedAt"`,
-        [id, input.method, amount, input.tenderedCents, decision.changeCents, decision.accepted],
+      await tx.query(
+        `UPDATE sales SET checkout_started_at=coalesce(checkout_started_at, now()), checkout_attempt=$2
+         WHERE id=$1`,
+        [id, JSON.stringify({ method: input.method, tenderedCents: input.tenderedCents })],
       );
-      if (!attempt) throw new Error('Payment attempt was not registered.');
-      if (!decision.accepted) return null;
-      const seller = {
-        address: process.env.STORE_ADDRESS || '',
-        name: process.env.STORE_NAME || 'Checkoff',
-        taxId: process.env.STORE_TAX_ID || '',
-      };
-      await tx.query('UPDATE sales SET paid_at=$2,seller=$3 WHERE id=$1', [
-        id,
-        attempt.processedAt,
-        seller,
-      ]);
-      return {
-        ...sale,
-        paidAt: attempt.processedAt.toISOString(),
-        payment: {
-          ...input,
-          amountCents: amount,
-          changeCents: decision.changeCents,
-          processedAt: attempt.processedAt.toISOString(),
-        },
-        status: 'paid' as const,
-      };
     });
-    if (!result)
-      throw new DomainError(
-        422,
-        'payment_declined',
-        'Le montant présenté ne permet pas de valider le paiement.',
-      );
-    return result;
+    try {
+      return await this.complete(id, input, actor);
+    } catch (error) {
+      if (error instanceof DomainError && settledWithoutEffect.has(error.code)) {
+        // Stock insuffisant, au premier essai comme au rejeu : un débit carte a pu être accepté
+        // (réponse perdue). Il est annulé avant de libérer le panier ; si l'annulation échoue,
+        // l'erreur remonte et le panier reste figé jusqu'au prochain rejeu.
+        if (input.method === 'card' && error.code === 'insufficient_stock')
+          await this.payments.void(id);
+        await this.db.pool.query(
+          'UPDATE sales SET checkout_started_at=NULL, checkout_attempt=NULL WHERE id=$1 AND paid_at IS NULL',
+          [id],
+        );
+      }
+      throw error;
+    }
   }
 
   async find(id: string, actor: User): Promise<Sale> {
@@ -243,7 +246,7 @@ export class SalesService {
       const existing = lines.find((line) => line.gencod === gencod);
       if (!existing && lines.length >= 100)
         throw new DomainError(400, 'too_many_lines', 'Maximum de 100 lignes.');
-      const product = existing ?? (await articleFor(tx, gencod));
+      const product = existing ?? (await this.articles.find(gencod));
       if (product.unitPriceCents === null || product.vatRateBps === null) {
         throw new DomainError(
           409,
@@ -279,5 +282,65 @@ export class SalesService {
       );
       return saleDetails(tx, row);
     });
+  }
+
+  /** Encaissement proprement dit, sur la vente verrouillée et son panier figé. */
+  private async complete(id: string, input: PaymentInput, actor: User): Promise<Sale> {
+    return this.db.transaction(async (tx) => {
+      const sale = await saleDetails(tx, await readSale(tx, id, actor, true));
+      if (sale.payment) {
+        if (!sameRequest(sale.payment, input)) throw conflict();
+        return sale;
+      }
+      if (sale.lines.length === 0)
+        throw new DomainError(409, 'empty_checkout', 'Le panier est vide.');
+
+      const lines = sale.lines.map(({ gencod, quantity }) => ({ gencod, quantity }));
+      await this.stock.available(id, lines);
+      const payment = await this.settle(id, sale.totals.totalCents, input);
+      await this.stock.exit(id, lines);
+
+      const seller = await this.store.snapshot(tx);
+      await tx.query('UPDATE sales SET paid_at=$2, seller=$3, payment=$4 WHERE id=$1', [
+        id,
+        payment.processedAt,
+        seller,
+        payment,
+      ]);
+      return {
+        ...sale,
+        paidAt: payment.processedAt,
+        payment,
+        pendingPayment: null,
+        status: 'paid' as const,
+      };
+    });
+  }
+
+  /**
+   * Règlement de la vente. Les espèces sont réglées en caisse (monnaie rendue, sans référence) ;
+   * la carte passe par le service payment, qui attribue la référence et peut être annulé.
+   */
+  private async settle(saleId: string, amountCents: number, input: PaymentInput) {
+    if (input.method === 'cash') {
+      if (input.tenderedCents < amountCents) throw declined();
+      const payment: Payment = {
+        amountCents,
+        changeCents: input.tenderedCents - amountCents,
+        method: 'cash',
+        processedAt: new Date().toISOString(),
+        reference: null,
+        tenderedCents: input.tenderedCents,
+      };
+      return payment;
+    }
+
+    const {
+      accepted,
+      id: _id,
+      ...payment
+    } = await this.payments.pay(saleId, amountCents, input.tenderedCents);
+    if (!accepted) throw declined();
+    return payment;
   }
 }

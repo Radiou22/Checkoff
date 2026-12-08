@@ -1,10 +1,13 @@
+import type { OnModuleDestroy } from '@nestjs/common';
 import {
+  BadGatewayException,
   BadRequestException,
   Body,
   Controller,
   Get,
   Headers,
   HttpCode,
+  Injectable,
   Module,
   Post,
   StreamableFile,
@@ -12,18 +15,21 @@ import {
 } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { timingSafeEqual } from 'node:crypto';
+import nodemailer from 'nodemailer';
 import PDFDocument from 'pdfkit';
 
 import type { Receipt } from '@checkoff/contracts';
-import { receipt } from '@checkoff/contracts';
+import { receipt, receiptEmail } from '@checkoff/contracts';
 import { instanceId, required } from '@checkoff/infra';
 
-const money = (cents: number) => (cents / 100).toFixed(2).replace('.', ',') + ' EUR';
-const percent = (rate: number) => String(rate / 100).replace('.', ',') + ' %';
+import { money, percent } from './formatting.js';
+import { renderTicket } from './ticket.js';
 
 export function render({ invoice, sale, seller, type }: Receipt): PDFKit.PDFDocument {
+  if (type === 'ticket') return renderTicket({ invoice, sale, seller, type });
+
   const document = new PDFDocument({ margin: 48, size: 'A4' });
-  document.fontSize(22).text(type === 'ticket' ? 'Ticket de caisse' : `Facture ${invoice?.number}`);
+  document.fontSize(22).text(`Facture ${invoice?.number}`);
   document.moveDown(0.5).fontSize(11).text(seller.name);
   if (seller.address) document.text(seller.address);
   if (seller.taxId) document.text(`Identifiant fiscal : ${seller.taxId}`);
@@ -58,20 +64,97 @@ export function render({ invoice, sale, seller, type }: Receipt): PDFKit.PDFDocu
         ? `Espèces · Monnaie rendue : ${money(sale.payment.changeCents)}`
         : 'Carte (simulation)',
     );
+  if (sale.payment?.reference) document.text(`Référence de paiement : ${sale.payment.reference}`);
   document.end();
   return document;
+}
+
+export function smtpTransport() {
+  const url = new URL(required('SMTP_URL'));
+  if (url.protocol !== 'smtp:' && url.protocol !== 'smtps:')
+    throw new Error('SMTP_URL doit utiliser smtp ou smtps.');
+  const secure = url.protocol === 'smtps:';
+  return nodemailer.createTransport({
+    auth: url.username
+      ? { pass: decodeURIComponent(url.password), user: decodeURIComponent(url.username) }
+      : undefined,
+    connectionTimeout: 5000,
+    disableFileAccess: true,
+    disableUrlAccess: true,
+    greetingTimeout: 5000,
+    host: url.hostname,
+    port: Number(url.port || (secure ? 465 : 587)),
+    requireTLS: process.env.SMTP_REQUIRE_TLS === '1',
+    secure,
+    socketTimeout: 10_000,
+  });
+}
+
+async function pdfBuffer(document: PDFKit.PDFDocument): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of document) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Envoi SMTP des justificatifs : le service receipt rend le PDF et l'envoie au client. Le job
+ * runner garde la file BullMQ, les nouvelles tentatives et le suivi des envois.
+ */
+@Injectable()
+export class ReceiptMailer implements OnModuleDestroy {
+  private readonly from = required('MAIL_FROM');
+  private readonly transport = smtpTransport();
+
+  onModuleDestroy(): void {
+    this.transport.close();
+  }
+
+  async send(input: unknown): Promise<{ accepted: true }> {
+    const parsed = receiptEmail.safeParse(input);
+    if (!parsed.success || !parsed.data.receipt.sale.payment)
+      throw new BadRequestException('Envoi invalide.');
+    const { messageId, receipt: document, to } = parsed.data;
+    const pdf = await pdfBuffer(render(document));
+    const info = await this.transport
+      .sendMail({
+        attachments: [
+          {
+            content: pdf,
+            contentType: 'application/pdf',
+            filename: `${document.type}-${document.sale.id}.pdf`,
+          },
+        ],
+        from: this.from,
+        // Message-ID stable pour toutes les tentatives d'une même génération d'envoi.
+        messageId,
+        subject: document.type === 'ticket' ? 'Votre ticket de caisse' : 'Votre facture',
+        text: 'Votre document Checkoff est en pièce jointe.',
+        to: { address: to, name: '' },
+      })
+      .catch(() => null);
+    if (!info?.accepted.length)
+      throw new BadGatewayException('Le serveur de messagerie a refusé ou interrompu l’envoi.');
+    return { accepted: true };
+  }
 }
 
 @Controller()
 class ReceiptController {
   private readonly secret = Buffer.from(required('INTERNAL_TOKEN', 32));
 
+  constructor(private readonly mailer: ReceiptMailer) {}
+
+  @HttpCode(200)
+  @Post('internal/receipt/email')
+  email(@Headers('x-checkoff-internal') token: string | undefined, @Body() payload: unknown) {
+    this.authorize(token);
+    return this.mailer.send(payload);
+  }
+
   @HttpCode(200)
   @Post('internal/receipt')
   generate(@Headers('x-checkoff-internal') token: string | undefined, @Body() payload: unknown) {
-    const received = Buffer.from(token ?? '');
-    if (received.length !== this.secret.length || !timingSafeEqual(received, this.secret))
-      throw new UnauthorizedException();
+    this.authorize(token);
     const parsed = receipt.safeParse(payload);
     if (
       !parsed.success ||
@@ -91,9 +174,15 @@ class ReceiptController {
   health() {
     return { instance: instanceId(), service: 'receipt', status: 'ok' };
   }
+
+  private authorize(token: string | undefined): void {
+    const received = Buffer.from(token ?? '');
+    if (received.length !== this.secret.length || !timingSafeEqual(received, this.secret))
+      throw new UnauthorizedException();
+  }
 }
 
-@Module({ controllers: [ReceiptController] })
+@Module({ controllers: [ReceiptController], providers: [ReceiptMailer] })
 export class ReceiptModule {}
 
 /** Corps JSON limité et en-têtes neutres : partagé par le démarrage et les tests. */

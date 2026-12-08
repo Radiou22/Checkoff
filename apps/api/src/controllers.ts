@@ -28,17 +28,17 @@ import {
 } from '@nestjs/swagger';
 
 import type { Actor } from './auth.js';
-import { Admin, AuthService, CurrentActor, Public } from './auth.js';
-import { CatalogService } from './catalog.js';
+import { Admin, CurrentActor, Public } from './auth.js';
+import { ArticlesClient, StockClient, UsersClient } from './clients.js';
 import {
   ArticleCreateDto,
   ArticleDto,
   ArticleImportDto,
   ArticlePatchDto,
+  ArticlePreviewDto,
   ArticlesDto,
   BillingDto,
   CodeParam,
-  ConfigureArticleDto,
   DeliveryDto,
   DocumentParam,
   ErrorDto,
@@ -68,7 +68,7 @@ import {
   UsersDto,
   UserStateDto,
 } from './dtos.js';
-import { OpenFoodFactsService } from './open-food-facts.js';
+import { LoyaltyService } from './loyalty.js';
 import { SalesService } from './sales.js';
 
 @ApiBadRequestResponse({ type: ErrorDto })
@@ -76,13 +76,13 @@ import { SalesService } from './sales.js';
 @ApiUnauthorizedResponse({ type: ErrorDto })
 @Controller('api/auth')
 export class AuthController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(private readonly users: UsersClient) {}
 
   @ApiCreatedResponse({ type: SessionDto })
   @Post('login')
   @Public()
   login(@Ip() ip: string, @Body() input: LoginDto) {
-    return this.auth.login(ip, input);
+    return this.users.login(ip, input);
   }
 
   @ApiBearerAuth()
@@ -90,7 +90,7 @@ export class AuthController {
   @HttpCode(204)
   @Post('logout')
   logout(@CurrentActor() actor: Actor) {
-    return this.auth.logout(actor);
+    return this.users.end(actor.sessionId);
   }
 
   @ApiBearerAuth()
@@ -107,24 +107,24 @@ export class AuthController {
 @ApiTags('Utilisateurs')
 @Controller('api/users')
 export class UsersController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(private readonly users: UsersClient) {}
 
   @ApiOkResponse({ type: UsersDto })
   @Get()
   all(@Query() { after }: UserCursor) {
-    return this.auth.list(after);
+    return this.users.list(after);
   }
 
   @ApiCreatedResponse({ type: UserDto })
   @Post()
   create(@Body() input: UserInputDto) {
-    return this.auth.create(input);
+    return this.users.create(input);
   }
 
   @ApiOkResponse({ type: UserDto })
   @Patch(':id')
   setActive(@Param() { id }: IdParam, @Body() { active }: UserStateDto) {
-    return this.auth.setActive(id, active);
+    return this.users.setActive(id, active);
   }
 }
 
@@ -136,34 +136,21 @@ export class UsersController {
 @Controller('api')
 export class CatalogController {
   constructor(
-    private readonly catalog: CatalogService,
-    private readonly openFoodFacts: OpenFoodFactsService,
+    private readonly articles: ArticlesClient,
+    private readonly stocks: StockClient,
   ) {}
-
-  @Admin()
-  @ApiOkResponse({ type: ArticleDto })
-  @ApiOperation({
-    description:
-      'expectedOnHand reprend le stock affiché lors de la saisie. Si une vente ou une autre modification l’a changé entre-temps, la requête est refusée avec 409 stock_changed et rien n’est enregistré.',
-    summary: 'Enregistrer le prix de vente, la TVA et le stock',
-  })
-  @ApiResponse({ status: 409, type: ErrorDto })
-  @Put('articles/:gencod/configuration')
-  configure(@Param() { gencod }: GencodParam, @Body() input: ConfigureArticleDto) {
-    return this.catalog.configure(gencod, input);
-  }
 
   @Admin()
   @ApiCreatedResponse({ type: ArticleDto })
   @Post('articles')
   create(@Body() product: ArticleCreateDto) {
-    return this.catalog.create(product);
+    return this.articles.create(product);
   }
 
   @ApiOkResponse({ type: ArticleDto })
   @Get('articles/:gencod')
   find(@Param() { gencod }: GencodParam) {
-    return this.catalog.find(gencod);
+    return this.articles.find(gencod);
   }
 
   @Admin()
@@ -174,39 +161,76 @@ export class CatalogController {
   @HttpCode(200)
   @Post('articles/import')
   importArticle(@Body() { gencod }: ArticleImportDto) {
-    return this.openFoodFacts.import(gencod);
+    return this.articles.import(gencod);
   }
 
   @ApiOkResponse({ type: StocksDto })
   @Get('stock')
   inventory(@Query() { after }: GencodCursor) {
-    return this.catalog.inventory(after);
+    return this.stocks.list(after);
   }
 
   @ApiOkResponse({ type: ArticlesDto })
   @Get('articles')
   list(@Query() { after }: GencodCursor) {
-    return this.catalog.list(after);
+    return this.articles.list(after);
   }
 
   @Admin()
+  @ApiOkResponse({ type: ArticlePreviewDto })
+  @ApiOperation({ summary: 'Consulter une fiche Open Food Facts avant l’ajout au catalogue' })
+  @ApiResponse({ status: 429, type: ErrorDto })
+  @ApiResponse({ status: 503, type: ErrorDto })
+  @Get('articles/:gencod/preview')
+  previewArticle(@Param() { gencod }: GencodParam) {
+    return this.articles.preview(gencod);
+  }
+
+  @Admin()
+  @ApiOperation({
+    description:
+      'Retire l’article et son stock. Les ventes passées gardent leurs lignes ; un panier ouvert qui le contient ne pourra plus être encaissé.',
+    summary: 'Supprimer un article',
+  })
+  @ApiResponse({ status: 204 })
+  @Delete('articles/:gencod')
+  @HttpCode(204)
+  remove(@Param() { gencod }: GencodParam) {
+    return this.articles.remove(gencod);
+  }
+
+  @ApiOkResponse({ type: ArticleDto })
+  @ApiOperation({ summary: 'Retrouver un GENCOD scanné dans le catalogue du magasin' })
+  @HttpCode(200)
+  @Post('articles/scan')
+  scan(@Body() { gencod }: ArticleImportDto) {
+    return this.articles.scan(gencod);
+  }
+
+  @Admin()
+  @ApiConflictResponse({ type: ErrorDto })
   @ApiOkResponse({ type: StockDto })
+  @ApiOperation({
+    description:
+      'expectedOnHand reprend le stock affiché lors de la saisie. Si une vente ou une autre modification l’a changé entre-temps, la requête est refusée avec 409 stock_changed et rien n’est enregistré.',
+    summary: 'Corriger le stock d’un article',
+  })
   @Put('stock/:gencod')
-  setStock(@Param() { gencod }: GencodParam, @Body() { onHand }: StockInputDto) {
-    return this.catalog.setStock(gencod, onHand);
+  setStock(@Param() { gencod }: GencodParam, @Body() { expectedOnHand, onHand }: StockInputDto) {
+    return this.stocks.set(gencod, onHand, expectedOnHand);
   }
 
   @ApiOkResponse({ type: StockDto })
   @Get('stock/:gencod')
   stock(@Param() { gencod }: GencodParam) {
-    return this.catalog.stock(gencod);
+    return this.stocks.find(gencod);
   }
 
   @Admin()
   @ApiOkResponse({ type: ArticleDto })
   @Patch('articles/:gencod')
   update(@Param() { gencod }: GencodParam, @Body() patch: ArticlePatchDto) {
-    return this.catalog.update(gencod, patch);
+    return this.articles.update(gencod, patch);
   }
 }
 
@@ -214,12 +238,12 @@ export class CatalogController {
 @ApiTags('Fidélité')
 @Controller('api/loyalty-cards')
 export class LoyaltyController {
-  constructor(private readonly catalog: CatalogService) {}
+  constructor(private readonly loyalty: LoyaltyService) {}
 
   @ApiCreatedResponse({ type: LoyaltyDto })
   @Post()
   create(@Body() { code, email }: LoyaltyInputDto) {
-    return this.catalog.createCard(code, email);
+    return this.loyalty.create(code, email);
   }
 
   @Admin()
@@ -227,14 +251,14 @@ export class LoyaltyController {
   @Delete(':code')
   @HttpCode(204)
   remove(@Param() { code }: CodeParam) {
-    return this.catalog.deleteCard(code);
+    return this.loyalty.remove(code);
   }
 
   @Admin()
   @ApiOkResponse({ type: LoyaltyDto })
   @Patch(':code')
   update(@Param() { code }: CodeParam, @Body() { email }: LoyaltyUpdateDto) {
-    return this.catalog.updateCard(code, email);
+    return this.loyalty.update(code, email);
   }
 }
 

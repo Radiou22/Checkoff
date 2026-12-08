@@ -2,6 +2,7 @@ import { Redis } from 'ioredis';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ImportedArticle } from '@checkoff/contracts';
+import { Database } from '@checkoff/infra';
 
 import type { TestApi } from './testing.js';
 import { errorCode, startApi } from './testing.js';
@@ -44,6 +45,260 @@ afterAll(async () => {
 });
 
 describe('import Open Food Facts', () => {
+  it('renvoie un aperçu sans créer d’article ni de stock avant la confirmation', async () => {
+    const barcode = '3560070123457';
+    const remote = openFoodFacts(async () =>
+      Response.json({
+        code: barcode,
+        product: {
+          brands: 'Maison',
+          categories: 'Céréales',
+          product_name_fr: 'Flocons',
+          quantity: '500 g',
+        },
+        status: 1,
+      }),
+    );
+
+    const response = await api.request(`/api/articles/${barcode}/preview`, { token: admin });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      article: {
+        brand: 'Maison',
+        category: 'Céréales',
+        gencod: barcode,
+        name: 'Flocons',
+        unitPriceCents: null,
+      },
+      quantity: '500 g',
+    });
+    expect(remote.map(({ pathname }) => pathname)).toEqual([`/api/v2/product/${barcode}.json`]);
+    expect((await api.request(`/api/articles/${barcode}`, { token: admin })).status).toBe(404);
+    expect((await api.request(`/api/stock/${barcode}`, { token: admin })).status).toBe(404);
+
+    const cached = await api.request(`/api/articles/${barcode}/preview`, { token: admin });
+    expect(await cached.json()).toMatchObject({ article: { name: 'Flocons' } });
+    expect(remote).toHaveLength(1);
+
+    const created = await api.request('/api/articles', {
+      body: {
+        brand: 'Maison',
+        category: 'Céréales',
+        gencod: barcode,
+        name: 'Flocons',
+        unitPriceCents: 340,
+        useOpenFoodFacts: true,
+        vatRateBps: 550,
+      },
+      method: 'POST',
+      token: admin,
+    });
+    expect(created.status).toBe(201);
+    const article = await api.request(`/api/articles/${barcode}`, { token: admin });
+    expect(await article.json()).toMatchObject({ source: 'openfoodfacts', unitPriceCents: 340 });
+    const stock = await api.request(`/api/stock/${barcode}`, { token: admin });
+    expect(await stock.json()).toMatchObject({ onHand: 0 });
+
+    const db = new Database();
+    try {
+      await db.pool.query(
+        "UPDATE open_food_facts SET fetched_at=now() - interval '2 days' WHERE gencod=$1",
+        [barcode],
+      );
+    } finally {
+      await db.onApplicationShutdown();
+    }
+
+    vi.restoreAllMocks();
+    const unavailable = openFoodFacts(async () => new Response(null, { status: 503 }));
+    const fallback = await api.request(`/api/articles/${barcode}/preview`, { token: admin });
+    expect(await fallback.json()).toMatchObject({ article: { name: 'Flocons' } });
+    expect(unavailable).toHaveLength(1);
+  });
+
+  it('récupère la photo Open Food Facts à l’aperçu et la garde à la création', async () => {
+    const barcode = '3560070123464';
+    const photo =
+      'https://images.openfoodfacts.org/images/products/356/007/012/3464/front_fr.4.200.jpg';
+    openFoodFacts(async () =>
+      Response.json({
+        code: barcode,
+        product: {
+          image_front_small_url: photo,
+          image_front_url: photo.replace('.200.', '.400.'),
+          product_name_fr: 'Muesli',
+        },
+        status: 1,
+      }),
+    );
+
+    const preview = await api.request(`/api/articles/${barcode}/preview`, { token: admin });
+    expect(await preview.json()).toMatchObject({ article: { imageUrl: photo } });
+
+    const body = {
+      brand: 'Maison',
+      category: 'Céréales',
+      gencod: barcode,
+      name: 'Muesli',
+      unitPriceCents: 299,
+      vatRateBps: 550,
+    };
+    const forged = await api.request('/api/articles', {
+      body: { ...body, imageUrl: 'https://images.openfoodfacts.org/autre.jpg' },
+      method: 'POST',
+      token: admin,
+    });
+    expect(forged.status).toBe(400);
+
+    const created = await api.request('/api/articles', {
+      body: { ...body, useOpenFoodFacts: true },
+      method: 'POST',
+      token: admin,
+    });
+    expect(await created.json()).toMatchObject({ imageUrl: photo });
+    const article = await api.request(`/api/articles/${barcode}`, { token: admin });
+    expect(await article.json()).toMatchObject({ imageUrl: photo });
+    const scanned = await api.request('/api/articles/scan', {
+      body: { gencod: barcode },
+      method: 'POST',
+      token: admin,
+    });
+    expect(await scanned.json()).toMatchObject({ imageUrl: photo });
+  });
+
+  it('ignore une photo qui ne vient pas d’Open Food Facts et n’en met pas en saisie manuelle', async () => {
+    const barcode = '3560070123471';
+    openFoodFacts(async () =>
+      Response.json({
+        code: barcode,
+        product: {
+          // URL volontairement en HTTP : l'API doit la refuser.
+          // eslint-disable-next-line sonarjs/no-clear-text-protocols
+          image_front_small_url: 'http://images.openfoodfacts.org/images/products/x.200.jpg',
+          image_front_url: 'https://tracker.example/pixel.jpg',
+          product_name_fr: 'Granola',
+        },
+        status: 1,
+      }),
+    );
+
+    const imported = await importProduct(barcode);
+    expect(((await imported.json()) as ImportedArticle).article.imageUrl).toBeNull();
+
+    const manual = await api.request('/api/articles', {
+      body: {
+        brand: 'Maison',
+        category: 'Épicerie',
+        gencod: '3560070123488',
+        name: 'Sucre',
+        unitPriceCents: 120,
+        vatRateBps: 550,
+      },
+      method: 'POST',
+      token: admin,
+    });
+    expect(await manual.json()).toMatchObject({ imageUrl: null, source: null });
+  });
+
+  it('importe directement la photo avec la fiche', async () => {
+    const barcode = '3560070123495';
+    const photo =
+      'https://images.openfoodfacts.org/images/products/356/007/012/3495/front_fr.3.400.jpg';
+    openFoodFacts(async () =>
+      Response.json({
+        code: barcode,
+        product: { image_front_url: photo, product_name_fr: 'Biscottes' },
+        status: 1,
+      }),
+    );
+
+    const imported = (await (await importProduct(barcode)).json()) as ImportedArticle;
+    expect(imported.article.imageUrl).toBe(photo);
+    const article = await api.request(`/api/articles/${barcode}`, { token: admin });
+    expect(await article.json()).toMatchObject({ imageUrl: photo });
+  });
+
+  it('refuse une provenance Open Food Facts sans référence vérifiable', async () => {
+    const article = {
+      brand: 'Maison',
+      category: 'Céréales',
+      gencod: '0123456789',
+      name: 'Flocons',
+      unitPriceCents: 340,
+      vatRateBps: 550,
+    };
+    const options = { method: 'POST', token: admin };
+    const claimed = await api.request('/api/articles', {
+      ...options,
+      body: { ...article, source: 'openfoodfacts' },
+    });
+    expect(await errorCode(claimed)).toBe('invalid_input');
+
+    const missing = await api.request('/api/articles', {
+      ...options,
+      body: { ...article, useOpenFoodFacts: true },
+    });
+    expect(await errorCode(missing)).toBe('article_reference_missing');
+
+    const manual = await api.request('/api/articles', { ...options, body: article });
+    expect(manual.status).toBe(201);
+    expect(await manual.json()).toMatchObject({ source: null });
+  });
+
+  it('limite le scan aux articles déjà importés par un administrateur', async () => {
+    const username = 'scan.caisse';
+    const password = 'caissier-password';
+    const created = await api.request('/api/users', {
+      body: { password, username },
+      method: 'POST',
+      token: admin,
+    });
+    expect(created.status).toBe(201);
+    const token = await api.login(username, password);
+    const barcode = '0036000291452';
+    const remote = openFoodFacts(async () =>
+      Response.json({
+        code: barcode,
+        product: { product_name_fr: 'Produit scanné' },
+        status: 1,
+      }),
+    );
+
+    const options = { body: { gencod: barcode }, method: 'POST', token };
+    expect(await errorCode(await api.request('/api/articles/import', options))).toBe(
+      'admin_required',
+    );
+    const missing = await api.request('/api/articles/scan', options);
+    expect(await errorCode(missing)).toBe('article_not_found');
+    expect(remote).toHaveLength(0);
+
+    const imported = await importProduct(barcode);
+    expect(imported.status).toBe(200);
+    const response = await api.request('/api/articles/scan', {
+      ...options,
+      body: { gencod: barcode.slice(1) },
+    });
+    expect(response.status).toBe(200);
+    const article: unknown = await response.json();
+    expect(article).toMatchObject({
+      gencod: barcode,
+      name: 'Produit scanné',
+      source: 'openfoodfacts',
+      unitPriceCents: null,
+      vatRateBps: null,
+    });
+
+    const stored = await api.request(`/api/articles/${barcode}`, { token });
+    expect(await stored.json()).toEqual(article);
+    const stock = await api.request(`/api/stock/${barcode}`, { token });
+    expect(await stock.json()).toMatchObject({ onHand: 0 });
+
+    const alternate = await importProduct(barcode.slice(1));
+    expect(await alternate.json()).toMatchObject({ article: { gencod: barcode } });
+
+    expect(remote.map(({ pathname }) => pathname)).toEqual([`/api/v2/product/${barcode}.json`]);
+  });
+
   it('ajoute la fiche sans prix ni stock, puis bloque sa vente jusqu’à la configuration', async () => {
     const remote = openFoodFacts(() =>
       Promise.resolve(
@@ -77,12 +332,18 @@ describe('import Open Food Facts', () => {
     });
     expect(await errorCode(line)).toBe('article_pricing_required');
 
-    const configured = await api.request(`/api/articles/${nutella}/configuration`, {
-      body: { expectedOnHand: 0, onHand: 6, unitPriceCents: 349, vatRateBps: 550 },
+    const priced = await api.request(`/api/articles/${nutella}`, {
+      body: { unitPriceCents: 349, vatRateBps: 550 },
+      method: 'PATCH',
+      token: admin,
+    });
+    expect(await priced.json()).toMatchObject({ unitPriceCents: 349 });
+    const stocked = await api.request(`/api/stock/${nutella}`, {
+      body: { expectedOnHand: 0, onHand: 6 },
       method: 'PUT',
       token: admin,
     });
-    expect(await configured.json()).toMatchObject({ unitPriceCents: 349 });
+    expect(await stocked.json()).toMatchObject({ onHand: 6 });
     const sold = await api.request(`/api/checkouts/${sale.id}/lines/${nutella}`, {
       body: { quantity: 1 },
       method: 'PUT',
