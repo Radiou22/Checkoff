@@ -44,6 +44,7 @@ function ticket(lineCount = 2, method: 'card' | 'cash' = 'cash'): Receipt {
         reference: method === 'card' ? 'PAY-0123456789AB' : null,
         tenderedCents: priced.totals.totalCents + (method === 'cash' ? 20 : 0),
       },
+      pendingPayment: null,
       status: 'paid',
     },
     seller: { address: '1 place du Marché', name: 'Checkoff', taxId: 'FR00123456789' },

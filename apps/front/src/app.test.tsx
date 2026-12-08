@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { Delivery, PricedArticle, Sale } from '@checkoff/contracts';
+import type { Delivery, PaymentInput, PricedArticle, Sale } from '@checkoff/contracts';
 import { calculate } from '@checkoff/contracts';
 
 import { App } from './app.js';
@@ -38,6 +38,7 @@ function emptySale(): Sale {
     loyaltyCode: null,
     paidAt: null,
     payment: null,
+    pendingPayment: null,
     status: 'open',
     ...calculate([]),
   };
@@ -100,6 +101,7 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       current = { ...current, loyaltyCode: 'DEMO-24' };
       return Response.json(current);
     }
+    if (path === checkout && method === 'GET') return Response.json(current);
     if (path === checkout + '/finalize') {
       if (input.tenderedCents === 100) {
         return Response.json(
@@ -188,6 +190,72 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   fireEvent.click(screen.getByRole('button', { name: 'Émettre la facture' }));
   expect((await screen.findByRole('status')).textContent).toBe('Facture émise.');
   expect(calls).toContain('PUT ' + checkout + '/invoice');
+});
+
+it('fige la vente après une coupure pendant l’encaissement et la reprend à l’identique', async () => {
+  const lines = calculate([{ ...item, quantity: 2 }]);
+  let current: Sale = { ...emptySale(), ...lines };
+  const { lines: _lines, ...summary } = current;
+  const checkout = '/api/checkouts/' + saleId;
+  const payments: unknown[] = [];
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    const method = init?.method || 'GET';
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles') return Response.json({ items: [item], nextAfter: null });
+    if (path === '/api/checkouts') return Response.json({ items: [summary], nextAfter: null });
+    if (path === checkout && method === 'GET') return Response.json(current);
+    if (path === checkout + '/finalize') {
+      const body = JSON.parse(init?.body as string) as PaymentInput;
+      payments.push(body);
+      if (payments.length === 1) {
+        // Le débit est accepté, puis la réponse du stock se perd : la vente reste en suspens.
+        current = { ...current, pendingPayment: body };
+        return Response.json(
+          { error: { code: 'service_unavailable', message: 'Service stock indisponible.' } },
+          { status: 503 },
+        );
+      }
+      current = {
+        ...current,
+        paidAt: date,
+        payment: {
+          ...body,
+          amountCents: 480,
+          changeCents: 0,
+          processedAt: date,
+          reference: 'PAY-0123456789AB',
+        },
+        pendingPayment: null,
+        status: 'paid',
+      };
+      return Response.json(current);
+    }
+    throw new Error('Unexpected request: ' + method + ' ' + path);
+  });
+  vi.stubGlobal('fetch', request);
+  render(<App />);
+  signIn();
+
+  fireEvent.click(await screen.findByRole('button', { name: /Encaisser 4,80/u }));
+  fireEvent.click(screen.getByRole('button', { name: 'Carte (simulation)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Valider le paiement' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Service stock indisponible.');
+
+  const resume = await screen.findByRole('button', { name: 'Reprendre l’encaissement' });
+  expect(screen.queryByRole('button', { name: /Encaisser/u })).toBeNull();
+  expect(screen.getByText(/Encaissement par carte de 4,80.*interrompu/u)).toBeTruthy();
+  expect(
+    screen.getByRole<HTMLButtonElement>('button', { name: 'Ajouter un Pommes Pink Lady' }).disabled,
+  ).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Fidélité' }).disabled).toBe(true);
+
+  fireEvent.click(resume);
+  expect((await screen.findByRole('status')).textContent).toBe('Vente encaissée.');
+  expect(payments).toEqual([
+    { method: 'card', tenderedCents: 480 },
+    { method: 'card', tenderedCents: 480 },
+  ]);
+  expect(screen.queryByRole('button', { name: 'Reprendre l’encaissement' })).toBeNull();
 });
 
 it('reprend un panier ouvert et clôture la session', async () => {

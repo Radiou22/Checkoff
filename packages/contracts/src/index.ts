@@ -158,6 +158,8 @@ export const saleSummary = z.object({
   loyaltyCode: code.nullable(),
   paidAt: date.nullable(),
   payment: payment.nullable(),
+  /** Encaissement interrompu (réponse perdue) : la vente est figée jusqu'à sa reprise à l'identique. */
+  pendingPayment: paymentInput.nullable(),
   status: z.enum(['open', 'paid']),
   totals,
 });

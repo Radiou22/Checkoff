@@ -20,7 +20,7 @@ interface StoredAttempt {
   tenderedCents: number;
 }
 
-class AttemptParam extends createZodDto(z.object({ id: uuid })) {}
+class SaleParam extends createZodDto(z.object({ saleId: uuid })) {}
 class PaymentRequestDto extends createZodDto(paymentRequest) {}
 
 const attemptColumns = `id, method, amount_cents AS "amountCents", tendered_cents AS "tenderedCents",
@@ -90,11 +90,16 @@ export class PaymentService {
     });
   }
 
-  /** Compensation : annule un paiement accepté dont la vente n'a pas pu être finalisée. */
-  async void(id: string): Promise<void> {
+  /**
+   * Compensation : annule le paiement accepté d'une vente qui n'a pas pu être finalisée. La caisse
+   * l'appelle par vente, sans connaître l'identifiant du paiement (sa réponse a pu se perdre) ;
+   * rejouer l'appel, ou l'appeler sans paiement accepté, ne change rien.
+   */
+  async void(saleId: string): Promise<void> {
     await this.db.pool.query(
-      'UPDATE payment_attempts SET voided_at=now() WHERE id=$1 AND accepted AND voided_at IS NULL',
-      [id],
+      `UPDATE payment_attempts SET voided_at=now()
+       WHERE sale_id=$1 AND accepted AND voided_at IS NULL`,
+      [saleId],
     );
   }
 }
@@ -110,9 +115,9 @@ class PaymentController {
   }
 
   @HttpCode(204)
-  @Post(':id/void')
-  void(@Param() { id }: AttemptParam) {
-    return this.payments.void(id);
+  @Post('sales/:saleId/void')
+  void(@Param() { saleId }: SaleParam) {
+    return this.payments.void(saleId);
   }
 }
 

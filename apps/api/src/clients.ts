@@ -137,7 +137,8 @@ export class PaymentClient {
     });
   }
 
-  async void(id: string): Promise<void> {
-    await this.client.send(`/internal/payments/${id}/void`, { method: 'POST' });
+  /** Annule le paiement carte accepté de la vente, s'il y en a un ; rejouable. */
+  async void(saleId: string): Promise<void> {
+    await this.client.send(`/internal/payments/sales/${saleId}/void`, { method: 'POST' });
   }
 }

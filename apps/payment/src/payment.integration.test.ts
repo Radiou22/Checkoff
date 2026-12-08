@@ -86,13 +86,15 @@ describe('service payment', () => {
     expect(accepted.id).not.toBe(declined.id);
   });
 
-  it('annule un paiement accepté, ce qui permet de payer à nouveau la vente', async () => {
+  it('annule le paiement accepté d’une vente, ce qui permet de payer à nouveau la vente', async () => {
     const saleId = await newSale();
+    const voidSale = () =>
+      payment.request(`/internal/payments/sales/${saleId}/void`, { method: 'POST' });
+    // Sans paiement accepté, l'annulation ne fait rien.
+    expect((await voidSale()).status).toBe(204);
     const first = (await (await pay(saleId, 780)).json()) as Attempt;
-    const voided = await payment.request(`/internal/payments/${first.id}/void`, {
-      method: 'POST',
-    });
-    expect(voided.status).toBe(204);
+    expect((await voidSale()).status).toBe(204);
+    expect((await voidSale()).status).toBe(204);
     const second = (await (await pay(saleId, 780)).json()) as Attempt;
     expect(second).toMatchObject({ accepted: true, changeCents: 0 });
     expect(second.reference).not.toBe(first.reference);

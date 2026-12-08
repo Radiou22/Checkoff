@@ -144,6 +144,7 @@ function presentSale(row: SaleRow, products: (PricedArticle & { quantity: number
     loyaltyCode: row.loyaltyCode,
     paidAt: row.paidAt?.toISOString() ?? null,
     payment: row.paidAt ? (row.payment ?? null) : null,
+    pendingPayment: row.paidAt ? null : row.checkoutAttempt,
     status: row.paidAt ? 'paid' : 'open',
   };
 }

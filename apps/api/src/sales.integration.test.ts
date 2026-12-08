@@ -37,8 +37,9 @@ async function pay(sale: Sale, tenderedCents: number, method = 'cash', token = c
 }
 
 /** Le service stock enregistre la sortie de la vente, mais sa réponse n'arrive jamais à la caisse. */
+const realFetch = globalThis.fetch;
+
 function loseStockExit(sale: Sale): void {
-  const realFetch = globalThis.fetch;
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const response = await realFetch(input, init);
     const url = input instanceof Request ? input.url : String(input);
@@ -278,6 +279,73 @@ describe('reprise après une coupure', () => {
     expect(await acceptedPayments(sale.id)).toEqual([
       { reference: paid.payment?.reference, voided: false },
     ]);
+  });
+
+  it('annule le débit carte quand le stock manque au rejeu, puis libère la vente', async () => {
+    await setStock(apples, 2);
+    const sale = await newSale();
+    await setLine(sale, apples, 2);
+    // La sortie n'atteint jamais le service stock : rien n'est sorti, le résultat reste inconnu.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.includes(`/internal/exits/${sale.id}`)) throw new TypeError('fetch failed');
+      return realFetch(input, init);
+    });
+    expect((await pay(sale, 480, 'card')).status).toBe(503);
+    vi.restoreAllMocks();
+    const frozen = (await (
+      await api.request(`/api/checkouts/${sale.id}`, { token: cashier })
+    ).json()) as Sale;
+    expect(frozen.pendingPayment).toEqual({ method: 'card', tenderedCents: 480 });
+
+    // Une autre caisse vend les dernières pommes avant le rejeu.
+    const other = await newSale();
+    await setLine(other, apples, 2);
+    expect((await pay(other, 480)).status).toBe(200);
+
+    const conflict = await pay(sale, 500);
+    expect(((await conflict.json()) as { error: { message: string } }).error.message).toBe(
+      'Un encaissement par carte de 4,80 € est en cours : relance-le à l’identique pour le terminer.',
+    );
+    const replay = await pay(sale, 480, 'card');
+    expect(await errorCode(replay)).toBe('insufficient_stock');
+    expect(await acceptedPayments(sale.id)).toEqual([
+      { reference: expect.stringMatching(/^PAY-/u) as unknown, voided: true },
+    ]);
+    const released = (await (
+      await api.request(`/api/checkouts/${sale.id}`, { token: cashier })
+    ).json()) as Sale;
+    expect(released).toMatchObject({ pendingPayment: null, status: 'open' });
+    expect((await setLine(sale, bread, 1)).status).toBe(200);
+  });
+
+  it('garde la vente figée si l’annulation du débit échoue', async () => {
+    await setStock(apples, 2);
+    const sale = await newSale();
+    await setLine(sale, apples, 2);
+    const failing = (...parts: string[]) =>
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (parts.some((part) => url.includes(part))) throw new TypeError('fetch failed');
+        return realFetch(input, init);
+      });
+    failing(`/internal/exits/${sale.id}`);
+    expect((await pay(sale, 480, 'card')).status).toBe(503);
+    vi.restoreAllMocks();
+    const other = await newSale();
+    await setLine(other, apples, 2);
+    expect((await pay(other, 480)).status).toBe(200);
+
+    // Le stock manque au rejeu, mais le service payment est injoignable : rien n'est libéré.
+    failing(`/internal/payments/sales/${sale.id}/void`);
+    expect(await errorCode(await pay(sale, 480, 'card'))).toBe('service_unavailable');
+    vi.restoreAllMocks();
+    expect(await errorCode(await setLine(sale, bread, 1))).toBe('checkout_in_progress');
+    expect(await acceptedPayments(sale.id)).toMatchObject([{ voided: false }]);
+
+    expect(await errorCode(await pay(sale, 480, 'card'))).toBe('insufficient_stock');
+    expect(await acceptedPayments(sale.id)).toMatchObject([{ voided: true }]);
+    expect((await setLine(sale, bread, 1)).status).toBe(200);
   });
 
   it('refuse de débiter la carte quand un encaissement en espèces est en suspens', async () => {

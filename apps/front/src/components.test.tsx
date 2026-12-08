@@ -28,6 +28,7 @@ const sale: Sale = {
   loyaltyCode: null,
   paidAt: null,
   payment: null,
+  pendingPayment: null,
   status: 'open',
   ...calculate([{ ...apples, quantity: 2 }]),
 };

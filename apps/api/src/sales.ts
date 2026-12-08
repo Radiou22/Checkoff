@@ -21,11 +21,20 @@ import { StoreService } from './store.js';
 
 type Payment = NonNullable<Sale['payment']>;
 
-function conflict(): DomainError {
+function conflict(pending?: PaymentInput): DomainError {
+  if (!pending) {
+    return new DomainError(
+      409,
+      'payment_attempt_conflict',
+      'La vente est déjà payée avec un autre montant ou mode.',
+    );
+  }
+  const amount = (pending.tenderedCents / 100).toFixed(2).replace('.', ',');
+  const method = pending.method === 'card' ? 'par carte' : 'en espèces';
   return new DomainError(
     409,
     'payment_attempt_conflict',
-    'La vente est déjà payée avec un autre montant ou mode.',
+    `Un encaissement ${method} de ${amount} € est en cours : relance-le à l’identique pour le terminer.`,
   );
 }
 
@@ -116,7 +125,7 @@ export class SalesService {
    * Le panier est figé dès le début de l'encaissement (checkout_started_at, validé avant tout
    * appel aux services) : tant que la vente n'est pas payée, ses lignes ne changent plus, et le
    * rejeu porte forcément sur les articles déjà payés ou sortis. Il n'est libéré que sur un refus
-   * confirmé, quand ni le paiement ni le stock n'ont été touchés.
+   * confirmé, quand rien n'a été sorti du stock et qu'aucun débit carte ne reste accepté.
    *
    * La demande de paiement (mode et montant présenté) est enregistrée en même temps : tant que la
    * vente n'est ni close ni libérée, un rejeu avec un autre mode ou montant est refusé. Sinon un
@@ -127,7 +136,7 @@ export class SalesService {
       const row = await readSale(tx, id, actor, true);
       if (row.paidAt) return;
       if (row.checkoutAttempt) {
-        if (!sameRequest(row.checkoutAttempt, input)) throw conflict();
+        if (!sameRequest(row.checkoutAttempt, input)) throw conflict(row.checkoutAttempt);
         return;
       }
       await tx.query(
@@ -140,6 +149,11 @@ export class SalesService {
       return await this.complete(id, input, actor);
     } catch (error) {
       if (error instanceof DomainError && settledWithoutEffect.has(error.code)) {
+        // Stock insuffisant, au premier essai comme au rejeu : un débit carte a pu être accepté
+        // (réponse perdue). Il est annulé avant de libérer le panier ; si l'annulation échoue,
+        // l'erreur remonte et le panier reste figé jusqu'au prochain rejeu.
+        if (input.method === 'card' && error.code === 'insufficient_stock')
+          await this.payments.void(id);
         await this.db.pool.query(
           'UPDATE sales SET checkout_started_at=NULL, checkout_attempt=NULL WHERE id=$1 AND paid_at IS NULL',
           [id],
@@ -283,13 +297,8 @@ export class SalesService {
 
       const lines = sale.lines.map(({ gencod, quantity }) => ({ gencod, quantity }));
       await this.stock.available(id, lines);
-      const { payment, voidable } = await this.settle(id, sale.totals.totalCents, input);
-      await this.stock.exit(id, lines).catch(async (error: unknown) => {
-        // Compensation, seulement quand le stock a confirmé n'avoir rien sorti.
-        if (voidable && error instanceof DomainError && error.code === 'insufficient_stock')
-          await this.payments.void(voidable);
-        throw error;
-      });
+      const payment = await this.settle(id, sale.totals.totalCents, input);
+      await this.stock.exit(id, lines);
 
       const seller = await this.store.snapshot(tx);
       await tx.query('UPDATE sales SET paid_at=$2, seller=$3, payment=$4 WHERE id=$1', [
@@ -298,7 +307,13 @@ export class SalesService {
         seller,
         payment,
       ]);
-      return { ...sale, paidAt: payment.processedAt, payment, status: 'paid' as const };
+      return {
+        ...sale,
+        paidAt: payment.processedAt,
+        payment,
+        pendingPayment: null,
+        status: 'paid' as const,
+      };
     });
   }
 
@@ -317,15 +332,15 @@ export class SalesService {
         reference: null,
         tenderedCents: input.tenderedCents,
       };
-      return { payment, voidable: null };
+      return payment;
     }
 
-    const { accepted, id, ...payment } = await this.payments.pay(
-      saleId,
-      amountCents,
-      input.tenderedCents,
-    );
+    const {
+      accepted,
+      id: _id,
+      ...payment
+    } = await this.payments.pay(saleId, amountCents, input.tenderedCents);
     if (!accepted) throw declined();
-    return { payment, voidable: id };
+    return payment;
   }
 }
