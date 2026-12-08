@@ -34,7 +34,7 @@ import {
   userState,
   uuid,
 } from '@checkoff/contracts';
-import { Database, required, userColumns } from '@checkoff/infra';
+import { Database, required, revokedSessionsChannel, userColumns } from '@checkoff/infra';
 import { healthController, InternalGuard, Migrations, SharedRedis } from '@checkoff/service';
 
 const derive = promisify<string, Buffer, number, Buffer>(scrypt);
@@ -240,11 +240,16 @@ export class UsersService implements OnModuleInit {
     return actor;
   }
 
-  /** Marqueurs de révocation : écrasent la session en cache, pour la durée du cache. */
+  /**
+   * Marqueurs de révocation : écrasent la session en cache, pour la durée du cache, puis annoncent
+   * la fin des sessions aux flux temps réel.
+   */
   private async revoke(sessionIds: string[]): Promise<void> {
     if (sessionIds.length === 0) return;
     const pipeline = this.redis.client.pipeline();
     for (const id of sessionIds) pipeline.set(sessionKey(id), revoked, 'EX', sessionCacheSeconds);
+    // Les réplicas de l'API ferment aussitôt les flux temps réel ouverts par ces sessions.
+    pipeline.publish(revokedSessionsChannel, JSON.stringify(sessionIds));
     await pipeline.exec().catch(() => null);
   }
 }

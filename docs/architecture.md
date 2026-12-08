@@ -13,7 +13,7 @@ flowchart LR
   Articles -->|"Stock initial"| Stock
   Articles -->|"HTTPS"| OFF["Open Food Facts"]
   API & Users & Articles & Stock & Payment --> PG[("PostgreSQL principale")]
-  API & Users & Articles --> Redis[("Redis")]
+  API & Users & Articles & Stock --> Redis[("Redis")]
   Worker["Job runner receipt-email (2 réplicas)"] -->|"Outbox et suivi"| PG
   Worker -->|"BullMQ"| Redis
   Worker -->|"Envoi d'un justificatif"| Receipt
@@ -21,6 +21,9 @@ flowchart LR
   Reports -->|"Planification BullMQ"| Redis
   Reports -->|"Envoi du rapport"| Receipt
   API -->|"Demande de rapport"| Redis
+  Worker & Stock & Users -->|"Pub/sub temps réel"| Redis
+  Redis -->|"Évènements"| API
+  API -->|"SSE via Caddy"| Poste
   Receipt -->|"SMTP"| Mail["Mailpit ou serveur SMTP"]
 ```
 
@@ -70,6 +73,8 @@ Le schéma détaillé, les index et les mécanismes de concurrence sont décrits
 | `checkoff:openfoodfacts:requests`      | Ensemble trié des lectures Open Food Facts de la dernière minute, partagé par les réplicas : au-delà de 15, l’import répond `429`. Expire après 61 secondes. |
 | `checkoff:queue:receipt-email:*`       | Clés BullMQ de la file d’envoi des tickets et factures. Redis persiste ces données via AOF.                                                                  |
 | `checkoff:queue:closing-report:*`      | Clés BullMQ de la file des rapports de clôture, dont le planificateur `daily-closing` (un seul, quel que soit le nombre d’instances).                        |
+| `checkoff:events` (canal)              | Pub/sub : évènements temps réel publiés par le job runner (suivi des envois) et le service stock (quantités), relayés par l’API aux flux SSE.                |
+| `checkoff:sessions:revoked` (canal)    | Pub/sub : sessions terminées, publiées par le service users ; chaque réplica de l’API ferme les flux SSE qu’elles avaient ouverts.                           |
 
 | File             | Déposée par                                                                                                | Traitement                                                                                        | Pourquoi une file                                                                                      |
 | ---------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
@@ -85,6 +90,19 @@ Le rapport de clôture porte sur une journée du magasin, dans le fuseau `STORE_
 Chaque caisse a aussi son propre rapport. Le bouton « Clôturer la caisse » appelle `POST /api/registers/close` (`202`), ouvert aux caissiers comme aux administrateurs. La période de la caisse commence à la clôture précédente de l’utilisateur, ou au début de la journée du magasin s’il n’a pas encore clôturé ce jour-là, et se termine au moment de la clôture. L’API enregistre la clôture dans `register_closings` et dépose la tâche `register-<id>` dans la file `closing-report` au sein de la même transaction : si Redis refuse la tâche, la clôture est annulée (`503 queue_unavailable`) et la période reste ouverte. La session prend fin ensuite. Une clôture est refusée avec `409 checkout_pending` tant qu’un encaissement de l’utilisateur est en cours. Le job runner calcule les ventes payées par cet utilisateur sur la période, puis le service receipt envoie le PDF « Clôture de la caisse de … » à `CLOSING_REPORT_TO`. Le rapport de la journée de 22 h reste envoyé en plus.
 
 `JOB_QUEUES` choisit les files traitées par une instance (`receipt-email,closing-report` par défaut). Compose lance deux groupes : `job-runner` pour `receipt-email` et `job-runner-reports` pour `closing-report`, deux réplicas chacun. Une instance qui ne traite pas les rapports n’a pas besoin de `CLOSING_REPORT_TO`. Par défaut, `WORKER_MODE=both` active la publication (outbox, planification) et le traitement. Les valeurs `dispatch` et `email` permettent d’affecter ces rôles à des instances différentes. `WORKER_CONCURRENCY` règle le nombre d’envois traités en parallèle par instance.
+
+## Temps réel
+
+`GET /api/events` ouvre un flux Server-Sent Events (`text/event-stream`), protégé comme les autres routes par le jeton Bearer vérifié à la passerelle. Le front le lit avec `fetch` plutôt qu’`EventSource`, pour garder le jeton dans l’en-tête `Authorization` et non dans l’URL. Un seul flux est ouvert par session et partagé par les écrans.
+
+| Évènement  | Publié par                                                                               | Reçu par                                       | Effet dans la caisse                                                                                    |
+| ---------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `delivery` | Le job runner, après l’enregistrement de l’envoi, de l’échec ou d’une nouvelle tentative | Le caissier de la vente et les administrateurs | Le ticket ou la facture passe à « envoyé » (ou affiche l’erreur) sans cliquer sur « Vérifier l’envoi ». |
+| `stock`    | Le service stock, après une correction ou la sortie des articles d’une vente             | Toutes les sessions                            | La page Stock affiche la nouvelle quantité ; le formulaire ouvert repart de cette valeur.               |
+
+Les services publient sur le canal Redis `checkoff:events` après la validation de leur transaction, pour qu’aucun client ne voie un état annulé. Chaque réplica de l’API garde une connexion Redis abonnée et relaie chaque message, validé par le contrat Zod `publishedEvent`, aux flux ouverts chez lui : un client reçoit tous les évènements quel que soit le réplica qui l’a servi. Une publication qui échoue (Redis indisponible) n’annule ni l’envoi ni le mouvement de stock : l’état reste lisible par `GET`, et la caisse garde le bouton « Vérifier l’envoi ».
+
+L’API envoie un commentaire toutes les 25 secondes (`EVENTS_HEARTBEAT_MS`) pour que les proxys gardent la connexion ouverte. Quand une session prend fin (déconnexion, clôture de caisse, compte désactivé), le service users publie son identifiant sur `checkoff:sessions:revoked` et l’API ferme ses flux. Le front se reconnecte après une coupure, avec un délai qui double jusqu’à 30 secondes ; un refus `401` le ramène à l’écran de connexion. À l’arrêt d’un réplica, l’API ferme ses flux avant le serveur HTTP, et les clients se reconnectent sur un autre réplica.
 
 ## Démo des réplicas et observabilité
 

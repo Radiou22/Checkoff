@@ -1,14 +1,17 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { Job } from 'bullmq';
 import { Queue, Worker } from 'bullmq';
+import { Redis } from 'ioredis';
 
 import type { DocumentType } from '@checkoff/contracts';
 import { DomainError } from '@checkoff/contracts';
 import type { RenderJob } from '@checkoff/infra';
 import {
   Database,
+  deliveryFor,
   fromEnvInt,
   instanceId,
+  publishEvent,
   queueName,
   queueOptions,
   queuePrefix,
@@ -19,6 +22,12 @@ import {
 
 import type { Connection, JobHandler, WorkerMode } from './handler.js';
 
+interface Outcome {
+  /** Message de l'échec à faire rejouer par BullMQ, null sinon. */
+  error: null | string;
+  /** Envoi dont l'état a changé, à annoncer en temps réel. */
+  task: DeliveryTask | null;
+}
 interface ReadyJob {
   generation: number;
   id: string;
@@ -37,6 +46,7 @@ interface DeliveryTask {
 @Injectable()
 export class ReceiptDeliveries implements JobHandler {
   private dispatch?: Promise<void>;
+  private events?: Redis;
   private readonly log = new Logger(ReceiptDeliveries.name);
   private queue?: Queue<RenderJob>;
   private timer?: ReturnType<typeof setInterval>;
@@ -63,6 +73,11 @@ export class ReceiptDeliveries implements JobHandler {
       this.tick();
     }
     if (mode !== 'dispatch') {
+      // Client dédié aux annonces temps réel : un échec de publication ne bloque jamais l'envoi.
+      this.events = new Redis({ ...connection, commandTimeout: 1000, maxRetriesPerRequest: 1 });
+      this.events.on('error', () => {
+        this.log.warn('Redis indisponible pour les annonces temps réel.');
+      });
       this.worker = new Worker<RenderJob>(queueName, (job) => this.send(job), {
         concurrency: fromEnvInt('WORKER_CONCURRENCY', 2),
         connection,
@@ -79,6 +94,28 @@ export class ReceiptDeliveries implements JobHandler {
     await this.dispatch;
     await this.worker?.close();
     await this.queue?.close();
+    this.events?.disconnect();
+  }
+
+  /** Annonce le nouvel état d'un envoi à la caisse qui a fait la vente (et aux administrateurs). */
+  private async announce(task: DeliveryTask): Promise<void> {
+    if (!this.events) return;
+    const {
+      rows: [sale],
+    } = await this.db.pool.query<{ cashierId: string }>(
+      'SELECT cashier_id AS "cashierId" FROM sales WHERE id=$1',
+      [task.saleId],
+    );
+    if (!sale) return;
+    await publishEvent(this.events, {
+      cashierId: sale.cashierId,
+      event: {
+        delivery: await deliveryFor(this.db.pool, task.saleId, task.type),
+        documentType: task.type,
+        saleId: task.saleId,
+        type: 'delivery',
+      },
+    });
   }
 
   private async publish(queue: Queue<RenderJob>): Promise<void> {
@@ -114,14 +151,15 @@ export class ReceiptDeliveries implements JobHandler {
   private async send(job: Job<RenderJob>): Promise<void> {
     const { deliveryId, generation } = job.data;
     const attempt = job.attemptsMade + 1;
-    const result = await this.db.transaction(async (tx) => {
+    const outcome = await this.db.transaction(async (tx): Promise<Outcome> => {
       const {
         rows: [task],
       } = await tx.query<DeliveryTask>(
         'SELECT generation,status,sale_id AS "saleId",type FROM deliveries WHERE id=$1 FOR UPDATE',
         [deliveryId],
       );
-      if (task?.generation !== generation || task.status !== 'pending') return null;
+      if (task?.generation !== generation || task.status !== 'pending')
+        return { error: null, task: null };
       const lastAttempt = attempt >= (job.opts.attempts ?? 1);
       try {
         const sale = await readSale(tx, task.saleId);
@@ -154,15 +192,20 @@ export class ReceiptDeliveries implements JobHandler {
             instanceId(),
           ],
         );
-        return missing ? null : message;
+        return { error: missing ? null : message, task };
       }
       await tx.query(
         "UPDATE deliveries SET status='sent', attempts=$2, sent_at=now(), last_error=null, worker_instance=$3 WHERE id=$1",
         [deliveryId, attempt, instanceId()],
       );
-      return null;
+      return { error: null, task };
     });
-    if (result) throw new Error(result);
+    // Après la validation, pour que la caisse lise l'état enregistré.
+    if (outcome.task)
+      await this.announce(outcome.task).catch(() => {
+        this.log.warn('Annonce temps réel de l’envoi impossible.');
+      });
+    if (outcome.error) throw new Error(outcome.error);
   }
 
   private tick(): void {
