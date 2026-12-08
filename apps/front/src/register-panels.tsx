@@ -105,7 +105,7 @@ export function LoyaltyPanel({
       <form className="inline-form" onSubmit={submit}>
         <label className="field">
           Code de carte
-          <input maxLength={64} name="code" pattern="[A-Za-z0-9_-]+" required />
+          <input maxLength={64} name="code" pattern="[A-Za-z0-9_\u002D]+" required />
         </label>
         <label className="field">
           E-mail (nouvelle carte)
