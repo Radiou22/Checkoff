@@ -186,18 +186,20 @@ export function DocumentsPanel({
   busy,
   deliveries,
   hasCard,
-  invoiceOpen,
+  invoiceIssued,
   onDownload,
   onEmail,
   onToggleInvoice,
+  showBillingForm,
 }: Readonly<{
   busy: boolean;
   deliveries: Deliveries;
   hasCard: boolean;
-  invoiceOpen: boolean;
+  invoiceIssued: boolean;
   onDownload: (type: DocumentType) => void;
   onEmail: (type: DocumentType) => void;
   onToggleInvoice: () => void;
+  showBillingForm: boolean;
 }>) {
   return (
     <div className="actions">
@@ -209,9 +211,11 @@ export function DocumentsPanel({
       >
         Télécharger le ticket
       </button>
-      <button disabled={busy} onClick={onToggleInvoice}>
-        Facture
-      </button>
+      {!invoiceIssued && (
+        <button aria-expanded={showBillingForm} disabled={busy} onClick={onToggleInvoice}>
+          Préparer la facture
+        </button>
+      )}
       <SendButton
         busy={busy}
         delivery={deliveries.ticket}
@@ -219,7 +223,7 @@ export function DocumentsPanel({
         onEmail={onEmail}
         type="ticket"
       />
-      {invoiceOpen && (
+      {invoiceIssued && (
         <>
           <button
             disabled={busy}

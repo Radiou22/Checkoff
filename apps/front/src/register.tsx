@@ -88,10 +88,11 @@ export function Register({
             busy={busy}
             deliveries={register.deliveries}
             hasCard={Boolean(sale?.loyaltyCode)}
-            invoiceOpen={register.invoiceOpen}
+            invoiceIssued={register.invoiceIssued}
             onDownload={register.download}
             onEmail={register.email}
             onToggleInvoice={register.toggleInvoice}
+            showBillingForm={register.showBillingForm}
           />
           {register.showBillingForm && <BillingForm disabled={busy} submit={register.issue} />}
         </section>
