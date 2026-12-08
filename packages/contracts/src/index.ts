@@ -199,6 +199,39 @@ export const receiptEmail = z.strictObject({
   to: email,
 });
 
+/** Journée du magasin (AAAA-MM-JJ), dans le fuseau STORE_TIME_ZONE. */
+export const businessDate = z.iso.date();
+
+/** Montant cumulé d'une journée : peut dépasser le plafond d'une vente. */
+const total = z.int().min(0);
+
+/** Rapport de clôture de caisse d'une journée, calculé par le job runner. */
+export const closingReport = z.object({
+  businessDate,
+  byMethod: z.object({ card: total, cash: total }),
+  generatedAt: date,
+  itemCount: z.int().min(0),
+  netCents: total,
+  salesCount: z.int().min(0),
+  sentAt: date.nullable(),
+  totalCents: total,
+  vatBreakdown: z.array(z.object({ amountCents: total, rateBps: z.int() })),
+  vatCents: total,
+});
+
+/** Demande de (re)calcul d'un rapport par un administrateur. */
+export const closingReportRequest = z.strictObject({ businessDate });
+
+export const closingReportQueued = z.object({ businessDate, status: z.literal('queued') });
+
+/** Envoi d'un rapport de clôture par mail, demandé par le job runner au service receipt. */
+export const closingReportEmail = z.strictObject({
+  messageId: z.string().regex(/^<[\w.-]+@[\w.-]+>$/u),
+  report: closingReport,
+  storeName: z.string().max(120),
+  to: email,
+});
+
 export const delivery = z.object({
   attempts: z.int(),
   id: uuid,
@@ -266,6 +299,10 @@ export type ArticlePreview = z.infer<typeof articlePreview>;
 export type Actor = z.infer<typeof actor>;
 
 export type BillingDetails = z.infer<typeof billingDetails>;
+
+export type ClosingReport = z.infer<typeof closingReport>;
+
+export type ClosingReportEmail = z.infer<typeof closingReportEmail>;
 
 export type Delivery = z.infer<typeof delivery>;
 

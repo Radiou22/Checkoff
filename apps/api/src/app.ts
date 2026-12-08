@@ -15,10 +15,12 @@ import {
   AuthController,
   CatalogController,
   LoyaltyController,
+  ReportsController,
   SalesController,
   UsersController,
 } from './controllers.js';
 import { LoyaltyService } from './loyalty.js';
+import { ReportsService } from './reports.js';
 import { SalesService } from './sales.js';
 import { StoreController, StoreService } from './store.js';
 
@@ -75,6 +77,7 @@ class OperationalController {
     UsersController,
     CatalogController,
     LoyaltyController,
+    ReportsController,
     SalesController,
     StoreController,
   ],
@@ -87,6 +90,7 @@ class OperationalController {
     StockClient,
     UsersClient,
     LoyaltyService,
+    ReportsService,
     SalesService,
     StoreService,
     { provide: APP_GUARD, useClass: AuthGuard },

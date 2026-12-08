@@ -1,6 +1,6 @@
 # Base de données
 
-PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `010`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
+PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `011`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
 
 Chaque table appartient à un seul service, qui est le seul à la lire et à l’écrire (voir [Architecture](architecture.md)). La migration `005-service-boundaries.sql` a fixé ces frontières :
 
@@ -9,7 +9,7 @@ Chaque table appartient à un seul service, qui est le seul à la lire et à l�
 - `inventory` n’a plus de clé étrangère vers `catalog` : le service articles demande le stock initial avant de valider sa propre transaction. La création est idempotente, une ligne orpheline reste à zéro et sera réutilisée.
 - `stock_movements` enregistre une ligne par vente sortie du stock, avec les lignes sorties : rejouer la sortie ne décrémente pas deux fois, et le contrôle de disponibilité d’une vente déjà sortie passe si ses lignes sont les mêmes ; sinon le service répond `409 stock_exit_mismatch`.
 
-La migration `007-article-deletion.sql` retire la clé étrangère de `sale_lines` vers `catalog` : un article peut être supprimé par l’administrateur, les ventes passées gardent leurs lignes figées. La migration `008-card-payments.sql` retire la référence des ventes réglées en espèces, désormais réglées par la caisse et non par le service payment. La migration `009-checkout-resumption.sql` ajoute `sales.checkout_started_at`, qui fige le panier pendant un encaissement en cours ou à reprendre, et `stock_movements.lines`, qui garde les lignes sorties pour chaque vente. La migration `010-checkout-attempt.sql` ajoute `sales.checkout_attempt`, la demande de paiement de l’encaissement en cours.
+La migration `007-article-deletion.sql` retire la clé étrangère de `sale_lines` vers `catalog` : un article peut être supprimé par l’administrateur, les ventes passées gardent leurs lignes figées. La migration `008-card-payments.sql` retire la référence des ventes réglées en espèces, désormais réglées par la caisse et non par le service payment. La migration `009-checkout-resumption.sql` ajoute `sales.checkout_started_at`, qui fige le panier pendant un encaissement en cours ou à reprendre, et `stock_movements.lines`, qui garde les lignes sorties pour chaque vente. La migration `010-checkout-attempt.sql` ajoute `sales.checkout_attempt`, la demande de paiement de l’encaissement en cours. La migration `011-closing-reports.sql` crée `closing_reports`, un rapport de clôture par journée du magasin, et l’index partiel `sales_paid` sur la date de paiement des ventes payées, lu par le calcul du rapport.
 
 La migration `006-payment-references.sql` ajoute `payment_attempts.reference` (unique, de la forme `PAY-` suivi de 12 caractères hexadécimaux). Les tentatives existantes reçoivent une référence dérivée de leur identifiant, et les ventes déjà payées la reçoivent dans `sales.payment`.
 
@@ -123,6 +123,14 @@ erDiagram
     integer attempts
     timestamptz dispatch_after
   }
+  closing_reports {
+    date business_date PK "journée du magasin"
+    integer sales_count
+    integer total_cents
+    jsonb vat_breakdown "TVA par taux"
+    jsonb by_method "montant par mode"
+    timestamptz sent_at
+  }
 ```
 
 `open_food_facts` est un référentiel indépendant : il n’a pas de clé étrangère vers `catalog`. Il contient l’export de masse et les fiches lues par l’API ; le catalogue ne contient que les articles retenus par le magasin.
@@ -136,6 +144,7 @@ erDiagram
 | `sales_recent (created_at DESC, id DESC)`                     | Historique de toutes les ventes (administrateur), pagination par curseur.                      |
 | `sales_cashier_recent (cashier_id, created_at DESC, id DESC)` | Historique d’un caissier, même pagination.                                                     |
 | `sales_loyalty`                                               | `ON DELETE SET NULL` quand une carte de fidélité est supprimée.                                |
+| `sales_paid (paid_at)` (partiel `WHERE paid_at IS NOT NULL`)  | Ventes payées d’une journée, lues par le rapport de clôture.                                   |
 | `one_accepted_payment` (unique partiel `WHERE accepted`)      | Une vente ne peut avoir qu’un seul paiement accepté, même si deux requêtes arrivent ensemble.  |
 | `attempts_sale (sale_id, processed_at)`                       | Lecture du paiement d’une vente.                                                               |
 | `deliveries_dispatch` (partiel `WHERE status = 'pending'`)    | Le job runner sélectionne les envois prêts sans parcourir les envois terminés.                 |

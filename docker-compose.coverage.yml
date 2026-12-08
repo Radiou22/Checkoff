@@ -23,6 +23,14 @@ services:
         '-c',
         'NODE_V8_COVERAGE=/app/coverage-v8/$$HOSTNAME exec node apps/job-runner/dist/main.js',
       ]
+  job-runner-reports:
+    <<: *coverage
+    command:
+      [
+        'sh',
+        '-c',
+        'NODE_V8_COVERAGE=/app/coverage-v8/$$HOSTNAME exec node apps/job-runner/dist/main.js',
+      ]
 
   users:
     <<: *coverage

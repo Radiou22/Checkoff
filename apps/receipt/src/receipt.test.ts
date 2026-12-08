@@ -222,6 +222,49 @@ describe('envoi des justificatifs par mail', () => {
     }
   });
 
+  it('envoie le rapport de clôture d’une journée à la direction', async () => {
+    const report = {
+      businessDate: '2026-12-07',
+      byMethod: { card: 480, cash: 390 },
+      generatedAt: '2026-12-07T21:00:00.000Z',
+      itemCount: 3,
+      netCents: 825,
+      salesCount: 2,
+      sentAt: null,
+      totalCents: 870,
+      vatBreakdown: [{ amountCents: 45, rateBps: 550 }],
+      vatCents: 45,
+    };
+    const send = (body: unknown, token = internalToken) =>
+      fetch(`${url}/internal/reports/closing/email`, {
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', 'x-checkoff-internal': token },
+        method: 'POST',
+      });
+    const body = {
+      messageId: '<closing-2026-12-07@checkoff.local>',
+      report,
+      storeName: 'Checkoff test',
+      to: 'direction@example.test',
+    };
+    expect((await send(body, 'mauvais-jeton')).status).toBe(401);
+    expect(
+      (await send({ ...body, report: { ...report, businessDate: '07/12/2026' } })).status,
+    ).toBe(400);
+    expect(await (await send(body)).json()).toEqual({ accepted: true });
+    const search = await fetch(
+      `${mailpitUrl}/api/v1/search?query=${encodeURIComponent('to:direction@example.test')}`,
+    );
+    const { messages } = (await search.json()) as {
+      messages: { Attachments: number; MessageID: string; Subject: string }[];
+    };
+    expect(messages[0]).toMatchObject({
+      Attachments: 1,
+      MessageID: 'closing-2026-12-07@checkoff.local',
+      Subject: 'Clôture de caisse du lundi 7 décembre 2026',
+    });
+  });
+
   it('refuse un serveur de messagerie qui n’utilise pas SMTP', () => {
     process.env.SMTP_URL = 'http://mail.example.test';
     expect(() => smtpTransport()).toThrow('SMTP_URL doit utiliser smtp ou smtps.');

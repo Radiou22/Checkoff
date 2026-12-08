@@ -158,6 +158,8 @@ services:
       MAIL_FROM: '${MAIL_FROM:-checkoff@example.test}'
     healthcheck: *http-health
 
+  # Les files sont réparties entre deux groupes d'instances avec JOB_QUEUES : les envois de
+  # justificatifs d'un côté, les rapports de clôture de l'autre.
   job-runner:
     <<: *server
     command: ['node', 'apps/job-runner/dist/main.js']
@@ -165,13 +167,28 @@ services:
       replicas: 2
     environment:
       <<: *backend-env
+      JOB_QUEUES: receipt-email
       WORKER_MODE: '${WORKER_MODE:-both}'
       WORKER_CONCURRENCY: '${WORKER_CONCURRENCY:-2}'
     depends_on: *backend-dependencies
 
+  job-runner-reports:
+    <<: *server
+    command: ['node', 'apps/job-runner/dist/main.js']
+    deploy:
+      replicas: 2
+    environment:
+      <<: *backend-env
+      JOB_QUEUES: closing-report
+      WORKER_MODE: both
+      CLOSING_REPORT_CRON: '${CLOSING_REPORT_CRON:-0 22 * * *}'
+      CLOSING_REPORT_TO: '${CLOSING_REPORT_TO:-direction@example.test}'
+      STORE_TIME_ZONE: '${STORE_TIME_ZONE:-Europe/Paris}'
+    depends_on: *backend-dependencies
+
   postgres:
     image: postgres:17-alpine
-    # API, job-runner et quatre microservices, deux réplicas chacun, avec un pool de 8 connexions.
+    # API, job runners et microservices, deux réplicas chacun, avec un pool de 8 connexions.
     command: ['postgres', '-c', 'max_connections=200']
     restart: unless-stopped
     environment:

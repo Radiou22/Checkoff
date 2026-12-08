@@ -14,9 +14,13 @@ flowchart LR
   Articles -->|"HTTPS"| OFF["Open Food Facts"]
   API & Users & Articles & Stock & Payment --> PG[("PostgreSQL principale")]
   API & Users & Articles --> Redis[("Redis")]
-  Worker["Job runner NestJS (2 réplicas)"] -->|"Outbox et suivi"| PG
+  Worker["Job runner receipt-email (2 réplicas)"] -->|"Outbox et suivi"| PG
   Worker -->|"BullMQ"| Redis
   Worker -->|"Envoi d'un justificatif"| Receipt
+  Reports["Job runner closing-report (2 réplicas)"] -->|"Ventes du jour, rapport"| PG
+  Reports -->|"Planification BullMQ"| Redis
+  Reports -->|"Envoi du rapport"| Receipt
+  API -->|"Demande de rapport"| Redis
   Receipt -->|"SMTP"| Mail["Mailpit ou serveur SMTP"]
 ```
 
@@ -33,7 +37,7 @@ L’authentification se fait à la passerelle. Pour chaque route `/api/*` sauf l
 | `apps/stock`      | Quantités, corrections avec contrôle de la valeur affichée, contrôle de disponibilité et sortie idempotente des articles d’une vente.                   | `inventory`, `stock_movements`                                                                    |
 | `apps/payment`    | Paiement par carte uniquement (prestataire simulé), référence de paiement, paiement rejouable par vente, annulation par vente.                          | `payment_attempts`                                                                                |
 | `apps/receipt`    | Rendu PDF des tickets et factures à partir d’un instantané de vente, et envoi par mail (SMTP) avec le PDF en pièce jointe.                              | —                                                                                                 |
-| `apps/job-runner` | Publication depuis PostgreSQL, file BullMQ, nouvelles tentatives et suivi des envois confiés au service receipt.                                        | lit `deliveries` et les ventes                                                                    |
+| `apps/job-runner` | Files BullMQ choisies par `JOB_QUEUES` : envois de justificatifs (outbox, reprises, suivi) et rapports de clôture planifiés.                            | lit `deliveries` et les ventes, écrit `closing_reports`                                           |
 
 Toutes les applications partagent la base PostgreSQL principale ; chacune n’y lit et n’écrit que ses tables. Au démarrage, chaque service applique les migrations manquantes sous le même verrou consultatif : une seule instance les exécute, même quand tous les réplicas démarrent ensemble.
 
@@ -64,12 +68,20 @@ Le schéma détaillé, les index et les mécanismes de concurrence sont décrits
 | `checkoff:catalog:<revision>:<gencod>` | Cache de fiche article, expirant après cinq minutes. La modification du catalogue incrémente la révision dans la même transaction SQL que l’article.         |
 | `checkoff:openfoodfacts:requests`      | Ensemble trié des lectures Open Food Facts de la dernière minute, partagé par les réplicas : au-delà de 15, l’import répond `429`. Expire après 61 secondes. |
 | `checkoff:queue:receipt-email:*`       | Clés BullMQ de la file d’envoi des tickets et factures. Redis persiste ces données via AOF.                                                                  |
+| `checkoff:queue:closing-report:*`      | Clés BullMQ de la file des rapports de clôture, dont le planificateur `daily-closing` (un seul, quel que soit le nombre d’instances).                        |
+
+| File             | Déposée par                                                                       | Traitement                                                                                        | Pourquoi une file                                                                                      |
+| ---------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `receipt-email`  | Le job runner, depuis l’outbox `deliveries` alimentée par l’API                   | Rendu du ticket ou de la facture et envoi SMTP par le service receipt                             | L’envoi dépend d’un serveur SMTP lent ou indisponible : la caisse répond tout de suite, avec reprises. |
+| `closing-report` | Le planificateur BullMQ chaque soir (`CLOSING_REPORT_CRON`), ou un administrateur | Calcul des ventes de la journée, enregistrement dans `closing_reports`, PDF envoyé à la direction | Calcul sur toutes les ventes du jour, déclenché à heure fixe sans dépendre d’une requête HTTP.         |
 
 `POST /api/checkouts/:id/documents/:type/email` inscrit la tâche durable et retourne `202`. La même URL en `GET` expose l’état `pending`, `sent` ou `failed`. Les diffuseurs sélectionnent les demandes prêtes avec `FOR UPDATE SKIP LOCKED`. L’identifiant Redis combine l’identifiant SQL et le numéro de génération, ce qui déduplique les publications concurrentes. Après un échec définitif, un nouveau POST démarre une nouvelle génération.
 
 Les workers vérifient la génération sous verrou, rechargent le destinataire, demandent l’envoi au service receipt puis enregistrent le résultat. Un service receipt injoignable laisse l’envoi en attente d’une nouvelle tentative. BullMQ effectue jusqu’à quatre tentatives avec délai exponentiel. Le Message-ID reste stable pour les tentatives d’une même génération. Comme pour tout envoi SMTP, un arrêt entre l’acceptation du mail par le serveur et la confirmation en base peut produire une nouvelle livraison. Le justificatif PDF reste disponible.
 
-Par défaut, `WORKER_MODE=both` active la publication et le traitement. Les valeurs `dispatch` et `email` permettent d’affecter ces rôles à des instances différentes. `WORKER_CONCURRENCY` règle le nombre de traitements par instance.
+Le rapport de clôture porte sur une journée du magasin, dans le fuseau `STORE_TIME_ZONE`. Chaque soir à 22 h (`CLOSING_REPORT_CRON`, `0 22 * * *` par défaut), le planificateur BullMQ dépose une tâche. Il est enregistré sous l’identifiant fixe `daily-closing` : les réplicas qui démarrent le mettent à jour sans le dupliquer, et une seule instance traite chaque tâche. Un administrateur peut aussi demander une journée avec `POST /api/reports/closing` (`202`). L’identifiant de tâche `closing-<date>` évite les doublons tant qu’une demande est en attente. Le job runner calcule les totaux HT, la TVA par taux et le montant par mode de paiement, enregistre le rapport, puis le service receipt envoie le PDF à `CLOSING_REPORT_TO`. Un nouveau calcul de la même journée remplace l’ancien. `GET /api/reports/closing` liste les rapports.
+
+`JOB_QUEUES` choisit les files traitées par une instance (`receipt-email,closing-report` par défaut). Compose lance deux groupes : `job-runner` pour `receipt-email` et `job-runner-reports` pour `closing-report`, deux réplicas chacun. Une instance qui ne traite pas les rapports n’a pas besoin de `CLOSING_REPORT_TO`. Par défaut, `WORKER_MODE=both` active la publication (outbox, planification) et le traitement. Les valeurs `dispatch` et `email` permettent d’affecter ces rôles à des instances différentes. `WORKER_CONCURRENCY` règle le nombre d’envois traités en parallèle par instance.
 
 ## Démo des réplicas et observabilité
 
@@ -97,7 +109,7 @@ export COMPOSE_FILE=docker-compose.yml:docker-compose.coverage.yml
 docker compose up --build --wait
 docker compose cp gateway:/data/caddy/pki/authorities/local/root.crt /tmp/checkoff-ca.crt
 NODE_EXTRA_CA_CERTS=/tmp/checkoff-ca.crt pnpm smoke
-docker compose stop api job-runner receipt users articles stock payment
+docker compose stop api job-runner job-runner-reports receipt users articles stock payment
 docker compose run --rm --no-deps api node scripts/coverage-backend.ts
 mkdir -p coverage
 docker compose cp --index 1 api:/app/coverage-v8/report coverage/backend-e2e
