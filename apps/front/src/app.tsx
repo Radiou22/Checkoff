@@ -20,8 +20,11 @@ export function App() {
     initialSale: null | Sale;
     user: User;
   }>(null);
-  const exit = useCallback(() => {
+  /** Message affiché sur l'écran de connexion après une clôture de caisse. */
+  const [farewell, setFarewell] = useState('');
+  const exit = useCallback((message = '') => {
     setConnection(null);
+    setFarewell(message);
   }, []);
   const admin = connection?.user.role === 'admin';
   const visiblePage = admin ? page : '/';
@@ -109,6 +112,11 @@ export function App() {
         </>
       ) : (
         <main>
+          {farewell && (
+            <p className="message farewell" role="status">
+              {farewell}
+            </p>
+          )}
           <LoginForm onLogin={connect} />
         </main>
       )}

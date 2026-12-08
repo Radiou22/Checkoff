@@ -464,6 +464,12 @@ button[aria-pressed='true'] {
 .login h1 {
   font-size: 1.55rem;
 }
+/* Confirmation de clôture de caisse, au-dessus du formulaire de connexion. */
+.farewell {
+  box-sizing: border-box;
+  width: min(92vw, 27rem);
+  margin: 4vh auto -3vh;
+}
 @media (max-width: 64rem) {
   .workspace {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);

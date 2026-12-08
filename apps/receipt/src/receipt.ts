@@ -19,10 +19,15 @@ import nodemailer from 'nodemailer';
 import PDFDocument from 'pdfkit';
 
 import type { Receipt } from '@checkoff/contracts';
-import { closingReportEmail, receipt, receiptEmail } from '@checkoff/contracts';
-import { instanceId, required } from '@checkoff/infra';
+import {
+  closingReportEmail,
+  receipt,
+  receiptEmail,
+  registerReportEmail,
+} from '@checkoff/contracts';
+import { businessDateOf, instanceId, required } from '@checkoff/infra';
 
-import { closingDay, renderClosingReport } from './closing.js';
+import { closingDay, renderClosingReport, renderRegisterReport } from './closing.js';
 import { money, percent } from './formatting.js';
 import { renderTicket } from './ticket.js';
 
@@ -140,6 +145,21 @@ export class ReceiptMailer implements OnModuleDestroy {
     });
   }
 
+  /** Rapport d'une caisse clôturée par son caissier, envoyé à la direction du magasin. */
+  async sendRegisterReport(input: unknown): Promise<{ accepted: true }> {
+    const parsed = registerReportEmail.safeParse(input);
+    if (!parsed.success) throw new BadRequestException('Rapport invalide.');
+    const { messageId, report, storeName, to } = parsed.data;
+    return this.mail({
+      filename: `cloture-caisse-${report.id}.pdf`,
+      messageId,
+      pdf: renderRegisterReport(report, storeName),
+      subject: `Clôture de la caisse de ${report.cashier} du ${closingDay(businessDateOf(Date.parse(report.closedAt)))}`,
+      text: `Le rapport de clôture de la caisse de ${report.cashier} (${storeName}) est en pièce jointe.`,
+      to,
+    });
+  }
+
   private async mail(message: {
     filename: string;
     messageId: string;
@@ -211,6 +231,16 @@ class ReceiptController {
   @Get('health')
   health() {
     return { instance: instanceId(), service: 'receipt', status: 'ok' };
+  }
+
+  @HttpCode(200)
+  @Post('internal/reports/register/email')
+  registerReport(
+    @Headers('x-checkoff-internal') token: string | undefined,
+    @Body() payload: unknown,
+  ) {
+    this.authorize(token);
+    return this.mailer.sendRegisterReport(payload);
   }
 
   private authorize(token: string | undefined): void {

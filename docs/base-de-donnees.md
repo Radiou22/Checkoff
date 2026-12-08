@@ -9,7 +9,7 @@ Chaque table appartient à un seul service, qui est le seul à la lire et à l�
 - `inventory` n’a plus de clé étrangère vers `catalog` : le service articles demande le stock initial avant de valider sa propre transaction. La création est idempotente, une ligne orpheline reste à zéro et sera réutilisée.
 - `stock_movements` enregistre une ligne par vente sortie du stock, avec les lignes sorties : rejouer la sortie ne décrémente pas deux fois, et le contrôle de disponibilité d’une vente déjà sortie passe si ses lignes sont les mêmes ; sinon le service répond `409 stock_exit_mismatch`.
 
-La migration `007-article-deletion.sql` retire la clé étrangère de `sale_lines` vers `catalog` : un article peut être supprimé par l’administrateur, les ventes passées gardent leurs lignes figées. La migration `008-card-payments.sql` retire la référence des ventes réglées en espèces, désormais réglées par la caisse et non par le service payment. La migration `009-checkout-resumption.sql` ajoute `sales.checkout_started_at`, qui fige le panier pendant un encaissement en cours ou à reprendre, et `stock_movements.lines`, qui garde les lignes sorties pour chaque vente. La migration `010-checkout-attempt.sql` ajoute `sales.checkout_attempt`, la demande de paiement de l’encaissement en cours. La migration `011-closing-reports.sql` crée `closing_reports`, un rapport de clôture par journée du magasin, et l’index partiel `sales_paid` sur la date de paiement des ventes payées, lu par le calcul du rapport.
+La migration `007-article-deletion.sql` retire la clé étrangère de `sale_lines` vers `catalog` : un article peut être supprimé par l’administrateur, les ventes passées gardent leurs lignes figées. La migration `008-card-payments.sql` retire la référence des ventes réglées en espèces, désormais réglées par la caisse et non par le service payment. La migration `009-checkout-resumption.sql` ajoute `sales.checkout_started_at`, qui fige le panier pendant un encaissement en cours ou à reprendre, et `stock_movements.lines`, qui garde les lignes sorties pour chaque vente. La migration `010-checkout-attempt.sql` ajoute `sales.checkout_attempt`, la demande de paiement de l’encaissement en cours. La migration `011-closing-reports.sql` crée `closing_reports`, un rapport de clôture par journée du magasin, et l’index partiel `sales_paid` sur la date de paiement des ventes payées, lu par le calcul du rapport. La migration `012-register-closings.sql` crée `register_closings`, une ligne par clôture de caisse (caissier, période, cumuls, envoi), et l’index partiel `sales_cashier_paid` sur les ventes payées d’un caissier.
 
 La migration `006-payment-references.sql` ajoute `payment_attempts.reference` (unique, de la forme `PAY-` suivi de 12 caractères hexadécimaux). Les tentatives existantes reçoivent une référence dérivée de leur identifiant, et les ventes déjà payées la reçoivent dans `sales.payment`.
 
@@ -131,28 +131,40 @@ erDiagram
     jsonb by_method "montant par mode"
     timestamptz sent_at
   }
+  register_closings {
+    uuid id PK
+    uuid cashier_id "caissier qui clôture"
+    timestamptz opened_at "début de la période"
+    timestamptz closed_at "clôture"
+    integer sales_count
+    integer total_cents
+    jsonb by_method "montant par mode"
+    timestamptz sent_at
+  }
 ```
 
 `open_food_facts` est un référentiel indépendant : il n’a pas de clé étrangère vers `catalog`. Il contient l’export de masse et les fiches lues par l’API ; le catalogue ne contient que les articles retenus par le magasin.
 
 ## Index et contraintes
 
-| Objet                                                         | Requête servie ou règle garantie                                                               |
-| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `sessions_account`                                            | Révocation de toutes les sessions d’un compte désactivé.                                       |
-| `sessions_expiry`                                             | Purge des sessions expirées.                                                                   |
-| `sales_recent (created_at DESC, id DESC)`                     | Historique de toutes les ventes (administrateur), pagination par curseur.                      |
-| `sales_cashier_recent (cashier_id, created_at DESC, id DESC)` | Historique d’un caissier, même pagination.                                                     |
-| `sales_loyalty`                                               | `ON DELETE SET NULL` quand une carte de fidélité est supprimée.                                |
-| `sales_paid (paid_at)` (partiel `WHERE paid_at IS NOT NULL`)  | Ventes payées d’une journée, lues par le rapport de clôture.                                   |
-| `one_accepted_payment` (unique partiel `WHERE accepted`)      | Une vente ne peut avoir qu’un seul paiement accepté, même si deux requêtes arrivent ensemble.  |
-| `attempts_sale (sale_id, processed_at)`                       | Lecture du paiement d’une vente.                                                               |
-| `deliveries_dispatch` (partiel `WHERE status = 'pending'`)    | Le job runner sélectionne les envois prêts sans parcourir les envois terminés.                 |
-| `UNIQUE (sale_id, type)` sur `deliveries`                     | Un seul suivi par vente et par document : un double clic ne crée pas deux envois.              |
-| `invoices.sale_id` clé primaire, `number` identité            | Une facture par vente, numérotation continue gérée par PostgreSQL.                             |
-| `catalog_open_food_facts_pricing`                             | Seul un article importé peut être sans prix ni TVA.                                            |
-| `catalog.image_url`                                           | Seules les images HTTPS de `images.openfoodfacts.org` sont acceptées (500 caractères maximum). |
-| `CHECK` sur les montants, quantités et GENCOD                 | La base refuse les valeurs hors domaine même si l’API était contournée.                        |
+| Objet                                                                            | Requête servie ou règle garantie                                                               |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `sessions_account`                                                               | Révocation de toutes les sessions d’un compte désactivé.                                       |
+| `sessions_expiry`                                                                | Purge des sessions expirées.                                                                   |
+| `sales_recent (created_at DESC, id DESC)`                                        | Historique de toutes les ventes (administrateur), pagination par curseur.                      |
+| `sales_cashier_recent (cashier_id, created_at DESC, id DESC)`                    | Historique d’un caissier, même pagination.                                                     |
+| `sales_loyalty`                                                                  | `ON DELETE SET NULL` quand une carte de fidélité est supprimée.                                |
+| `sales_paid (paid_at)` (partiel `WHERE paid_at IS NOT NULL`)                     | Ventes payées d’une journée, lues par le rapport de clôture.                                   |
+| `sales_cashier_paid (cashier_id, paid_at)` (partiel `WHERE paid_at IS NOT NULL`) | Ventes payées d’un caissier sur la période de sa caisse, lues par le rapport de caisse.        |
+| `register_closings_cashier (cashier_id, closed_at DESC)`                         | Clôture précédente d’un caissier, début de la période suivante.                                |
+| `one_accepted_payment` (unique partiel `WHERE accepted`)                         | Une vente ne peut avoir qu’un seul paiement accepté, même si deux requêtes arrivent ensemble.  |
+| `attempts_sale (sale_id, processed_at)`                                          | Lecture du paiement d’une vente.                                                               |
+| `deliveries_dispatch` (partiel `WHERE status = 'pending'`)                       | Le job runner sélectionne les envois prêts sans parcourir les envois terminés.                 |
+| `UNIQUE (sale_id, type)` sur `deliveries`                                        | Un seul suivi par vente et par document : un double clic ne crée pas deux envois.              |
+| `invoices.sale_id` clé primaire, `number` identité                               | Une facture par vente, numérotation continue gérée par PostgreSQL.                             |
+| `catalog_open_food_facts_pricing`                                                | Seul un article importé peut être sans prix ni TVA.                                            |
+| `catalog.image_url`                                                              | Seules les images HTTPS de `images.openfoodfacts.org` sont acceptées (500 caractères maximum). |
+| `CHECK` sur les montants, quantités et GENCOD                                    | La base refuse les valeurs hors domaine même si l’API était contournée.                        |
 
 Les pages de liste utilisent une clé unique comme curseur : le GENCOD pour `catalog` et `inventory`, le nom d’utilisateur pour `accounts` (`WHERE gencod > $1 ORDER BY gencod LIMIT 101`) : la 101ᵉ ligne indique seulement qu’une page suivante existe.
 

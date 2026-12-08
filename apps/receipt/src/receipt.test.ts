@@ -265,6 +265,51 @@ describe('envoi des justificatifs par mail', () => {
     });
   });
 
+  it('envoie le rapport d’une caisse clôturée à la direction', async () => {
+    const report = {
+      byMethod: { card: 1200, cash: 480 },
+      cashier: 'marie',
+      closedAt: '2026-12-07T17:30:00.000Z',
+      generatedAt: '2026-12-07T17:30:01.000Z',
+      id: '9b2f5c1e-3c64-4f4e-9a55-0d6f3f1c2a10',
+      itemCount: 3,
+      netCents: 1455,
+      openedAt: '2026-12-07T08:00:00.000Z',
+      salesCount: 2,
+      sentAt: null,
+      totalCents: 1680,
+      vatBreakdown: [
+        { amountCents: 25, rateBps: 550 },
+        { amountCents: 200, rateBps: 2000 },
+      ],
+      vatCents: 225,
+    };
+    const send = (body: unknown, token = internalToken) =>
+      fetch(`${url}/internal/reports/register/email`, {
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', 'x-checkoff-internal': token },
+        method: 'POST',
+      });
+    const body = {
+      messageId: `<register-${report.id}@checkoff.local>`,
+      report,
+      storeName: 'Checkoff test',
+      to: 'direction@example.test',
+    };
+    expect((await send(body, 'mauvais-jeton')).status).toBe(401);
+    expect((await send({ ...body, report: { ...report, cashier: '' } })).status).toBe(400);
+    expect(await (await send(body)).json()).toEqual({ accepted: true });
+    const query = encodeURIComponent(`message-id:register-${report.id}@checkoff.local`);
+    const search = await fetch(`${mailpitUrl}/api/v1/search?query=${query}`);
+    const { messages } = (await search.json()) as {
+      messages: { Attachments: number; Subject: string }[];
+    };
+    expect(messages[0]).toMatchObject({
+      Attachments: 1,
+      Subject: 'Clôture de la caisse de marie du lundi 7 décembre 2026',
+    });
+  });
+
   it('refuse un serveur de messagerie qui n’utilise pas SMTP', () => {
     process.env.SMTP_URL = 'http://mail.example.test';
     expect(() => smtpTransport()).toThrow('SMTP_URL doit utiliser smtp ou smtps.');

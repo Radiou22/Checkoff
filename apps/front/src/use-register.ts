@@ -24,7 +24,8 @@ interface Options {
   api: Api;
   /** Champ de saisie, qui reprend le focus après un ajout au clavier. */
   entryRef: RefObject<HTMLInputElement | null>;
-  exit: () => void;
+  /** Fin de session ; le message éventuel s'affiche sur l'écran de connexion. */
+  exit: (message?: string) => void;
   initialSale: null | Sale;
   onArticle: (article: Article) => void;
 }
@@ -200,6 +201,12 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
     choose: (article: Article): void => {
       void run(() => add(article));
     },
+    closeRegister: (): void => {
+      void run(async () => {
+        await api.closeRegister();
+        exit('Caisse clôturée : le rapport de la caisse est envoyé à la direction.');
+      });
+    },
     deliveries,
     detach: (): void => {
       if (!sale) return;
@@ -255,12 +262,6 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
       }
       if (cashMode) setAmount((value) => nextEntry(value, key, 12));
       else setScan((value) => nextEntry(value, key, 14));
-    },
-    logout: (): void => {
-      void run(async () => {
-        await api.logout();
-        exit();
-      });
     },
 
     method,
