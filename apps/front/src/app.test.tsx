@@ -12,6 +12,7 @@ vi.mock('./barcode-reader.js', () => ({ createBarcodeReader: () => readBarcode }
 const userId = 'de305d54-75b4-431b-adb2-eb6b9e546014';
 const saleId = '6e17c002-fd9d-4271-8204-a19aad5813bc';
 const deliveryId = '4f211367-807d-4f47-8b1d-40c174af441e';
+const invoiceDeliveryId = '9b2b1c55-3d8e-4f4c-9a51-0c6a0f3e2d11';
 const date = '2026-11-20T10:00:00.000Z';
 const item: PricedArticle = {
   brand: 'Verger',
@@ -44,6 +45,11 @@ function emptySale(): Sale {
   };
 }
 
+/** Message SSE tel que l'API l'écrit sur le flux. */
+function sse(event: unknown): Uint8Array {
+  return new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`);
+}
+
 function signIn() {
   fireEvent.change(screen.getByLabelText('Identifiant'), { target: { value: 'admin' } });
   fireEvent.change(screen.getByLabelText('Mot de passe'), { target: { value: 'test-password' } });
@@ -70,6 +76,10 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   };
   const checkout = '/api/checkouts/' + saleId;
   const calls: string[] = [];
+  // Flux temps réel : le test y écrit ce que le job runner annoncerait.
+  const live = new TransformStream<Uint8Array>();
+  const writer = live.writable.getWriter();
+  void writer.write(new TextEncoder().encode('retry: 3000\n\n: ping\n\n'));
   const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
     const method = init?.method || 'GET';
     calls.push(method + ' ' + path);
@@ -78,6 +88,8 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
     const input =
       typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     if (path === '/api/articles') return Response.json({ items: [item], nextAfter: null });
+    if (path === '/api/events')
+      return new Response(live.readable, { headers: { 'content-type': 'text/event-stream' } });
     if (path === '/api/articles/scan') {
       expect(method).toBe('POST');
       expect(input).toEqual({ gencod: item.gencod });
@@ -125,6 +137,8 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       };
       return Response.json(current);
     }
+    if (path === checkout + '/documents/invoice/email' && method === 'POST')
+      return Response.json({ ...pending, id: invoiceDeliveryId }, { status: 202 });
     if (path === checkout + '/documents/ticket/email') {
       if (method === 'POST') return Response.json(pending, { status: 202 });
       return Response.json({
@@ -135,8 +149,6 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
         workerInstance: 'worker-1',
       });
     }
-    if (path === checkout + '/documents/invoice/email' && method === 'POST')
-      return Response.json(pending, { status: 202 });
     if (path === checkout + '/invoice') {
       expect(input).toEqual({ address: 'Paris', name: 'Client Test' });
       current = { ...current, invoiceIssued: true };
@@ -196,10 +208,32 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   expect((await screen.findByRole('status')).textContent).toBe('Facture émise.');
   expect(calls).toContain('PUT ' + checkout + '/invoice');
   expect(calls).not.toContain('POST ' + checkout + '/documents/invoice/email');
+
+  // L'envoi de la facture est confirmé par le flux temps réel, sans nouvelle vérification.
   fireEvent.click(screen.getByRole('button', { name: 'Envoyer la facture' }));
+  await screen.findByRole('button', { name: 'Vérifier l’envoi de la facture' });
+  void writer.write(
+    sse({
+      delivery: {
+        ...pending,
+        attempts: 1,
+        id: invoiceDeliveryId,
+        sentAt: date,
+        status: 'sent',
+        workerInstance: 'worker-2',
+      },
+      documentType: 'invoice',
+      saleId,
+      type: 'delivery',
+    }),
+  );
   await waitFor(() => {
-    expect(calls).toContain('POST ' + checkout + '/documents/invoice/email');
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Envoyer la facture' }).disabled,
+    ).toBe(true);
   });
+  expect(screen.getByRole('status').textContent).toBe('Justificatif envoyé.');
+  expect(calls).not.toContain('GET ' + checkout + '/documents/invoice/email');
 
   fireEvent.click(screen.getByRole('button', { name: 'Ventes récentes' }));
   fireEvent.click(await screen.findByRole('button', { name: /Encaissée/u }));

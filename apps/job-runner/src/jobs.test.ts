@@ -2,13 +2,15 @@ import type { INestApplicationContext } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Queue } from 'bullmq';
+import { Redis } from 'ioredis';
 import { readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import type { PublishedEvent } from '@checkoff/contracts';
 import type { ClosingJob } from '@checkoff/infra';
-import { closingQueueName, queuePrefix, redisConnection } from '@checkoff/infra';
+import { closingQueueName, eventsChannel, queuePrefix, redisConnection } from '@checkoff/infra';
 import { configureReceipt, ReceiptModule } from '@checkoff/receipt';
 import { mailpitUrl, resetDatabase, resetRedis, testEnvironment } from '@checkoff/testing';
 
@@ -17,11 +19,14 @@ import { JobsModule, selectedQueues, workerMode } from './jobs.js';
 let db: pg.Pool;
 let receipt: NestExpressApplication;
 let app: INestApplicationContext | undefined;
+let subscriber: Redis;
+/** Évènements temps réel publiés par le job runner pendant les tests. */
+const published: PublishedEvent[] = [];
 
 /** Prépare une vente payée, associée à une carte, avec une demande d'envoi en attente. */
 async function paidSaleWithDelivery(
   email: string,
-): Promise<{ cardId: string; deliveryId: string }> {
+): Promise<{ cardId: string; cashierId: string; deliveryId: string; saleId: string }> {
   const {
     rows: [account],
   } = await db.query<{ id: string }>(
@@ -55,8 +60,8 @@ async function paidSaleWithDelivery(
     "INSERT INTO deliveries (sale_id, type) VALUES ($1, 'ticket') RETURNING id",
     [sale?.id],
   );
-  if (!card || !delivery) throw new Error('Données de test manquantes.');
-  return { cardId: card.id, deliveryId: delivery.id };
+  if (!account || !card || !sale || !delivery) throw new Error('Données de test manquantes.');
+  return { cardId: card.id, cashierId: account.id, deliveryId: delivery.id, saleId: sale.id };
 }
 
 async function waitForStatus(id: string, expected: string): Promise<Record<string, unknown>> {
@@ -71,6 +76,17 @@ async function waitForStatus(id: string, expected: string): Promise<Record<strin
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`L’envoi ${id} n’a pas atteint le statut ${expected}.`);
+}
+
+async function waitForEvent(saleId: string): Promise<PublishedEvent> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const found = published.find(
+      ({ event }) => event.type === 'delivery' && event.saleId === saleId,
+    );
+    if (found) return found;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`Aucun évènement temps réel pour la vente ${saleId}.`);
 }
 
 async function waitForError(id: string): Promise<Record<string, unknown>> {
@@ -114,6 +130,11 @@ beforeAll(async () => {
     );
   }
   await resetRedis(8);
+  subscriber = new Redis(redisConnection());
+  subscriber.on('message', (_channel: string, message: string) => {
+    published.push(JSON.parse(message) as PublishedEvent);
+  });
+  await subscriber.subscribe(eventsChannel);
   // Vrai service receipt : il rend le PDF et l'envoie à Mailpit.
   receipt = await NestFactory.create<NestExpressApplication>(ReceiptModule, {
     bodyParser: false,
@@ -129,16 +150,26 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app?.close();
+  subscriber.disconnect();
   await receipt.close();
   await db.end();
 });
 
 describe('job runner', () => {
   it('publie la demande et fait envoyer le PDF une seule fois par le service receipt', async () => {
-    const { deliveryId } = await paidSaleWithDelivery('client@example.test');
+    const { cashierId, deliveryId, saleId } = await paidSaleWithDelivery('client@example.test');
     const sent = await waitForStatus(deliveryId, 'sent');
     expect(sent).toMatchObject({ attempts: 1, lastError: null });
     expect(sent.workerInstance).toBeTruthy();
+    // La caisse du vendeur est prévenue en temps réel, une fois l'état enregistré.
+    expect(await waitForEvent(saleId)).toMatchObject({
+      cashierId,
+      event: {
+        delivery: { id: deliveryId, status: 'sent' },
+        documentType: 'ticket',
+        type: 'delivery',
+      },
+    });
 
     const search = await fetch(
       `${mailpitUrl}/api/v1/search?query=${encodeURIComponent('to:client@example.test')}`,

@@ -32,13 +32,14 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 
 #### E2 — Catalogue et stock
 
-| ID    | En tant que    | Je veux                                                                          | Afin de                      | Priorité |
-| ----- | -------------- | -------------------------------------------------------------------------------- | ---------------------------- | -------- |
-| US2.1 | caissier       | rechercher un article par nom, marque ou GENCOD                                  | le retrouver vite            | M        |
-| US2.2 | administrateur | créer et modifier un article (prix TTC, taux de TVA)                             | tenir le catalogue à jour    | M        |
-| US2.3 | administrateur | corriger le stock d’un article                                                   | refléter l’inventaire réel   | M        |
-| US2.4 | administrateur | importer un produit depuis Open Food Facts par son GENCOD                        | éviter la saisie de la fiche | S        |
-| US2.5 | administrateur | que mon enregistrement du stock soit refusé si une vente l’a modifié entre-temps | ne jamais écraser une vente  | S        |
+| ID    | En tant que    | Je veux                                                                            | Afin de                          | Priorité |
+| ----- | -------------- | ---------------------------------------------------------------------------------- | -------------------------------- | -------- |
+| US2.1 | caissier       | rechercher un article par nom, marque ou GENCOD                                    | le retrouver vite                | M        |
+| US2.2 | administrateur | créer et modifier un article (prix TTC, taux de TVA)                               | tenir le catalogue à jour        | M        |
+| US2.3 | administrateur | corriger le stock d’un article                                                     | refléter l’inventaire réel       | M        |
+| US2.4 | administrateur | importer un produit depuis Open Food Facts par son GENCOD                          | éviter la saisie de la fiche     | S        |
+| US2.5 | administrateur | que mon enregistrement du stock soit refusé si une vente l’a modifié entre-temps   | ne jamais écraser une vente      | S        |
+| US2.6 | administrateur | voir le stock changer en direct quand une caisse vend ou qu’un autre poste corrige | travailler sur la bonne quantité | C        |
 
 #### E3 — Encaissement
 
@@ -53,13 +54,13 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 
 #### E4 — Justificatifs et fidélité
 
-| ID    | En tant que | Je veux                                                     | Afin de                             | Priorité |
-| ----- | ----------- | ----------------------------------------------------------- | ----------------------------------- | -------- |
-| US4.1 | caissier    | télécharger le ticket de caisse en PDF                      | le remettre au client               | M        |
-| US4.2 | caissier    | émettre une facture numérotée avec nom et adresse du client | répondre aux clients professionnels | S        |
-| US4.3 | caissier    | créer une carte de fidélité et l’associer à la vente        | identifier le client                | S        |
-| US4.4 | client      | recevoir mon ticket ou ma facture par mail                  | ne pas garder de papier             | S        |
-| US4.5 | caissier    | suivre l’état de l’envoi (en attente, envoyé, échoué)       | prévenir le client en cas d’échec   | C        |
+| ID    | En tant que | Je veux                                                         | Afin de                             | Priorité |
+| ----- | ----------- | --------------------------------------------------------------- | ----------------------------------- | -------- |
+| US4.1 | caissier    | télécharger le ticket de caisse en PDF                          | le remettre au client               | M        |
+| US4.2 | caissier    | émettre une facture numérotée avec nom et adresse du client     | répondre aux clients professionnels | S        |
+| US4.3 | caissier    | créer une carte de fidélité et l’associer à la vente            | identifier le client                | S        |
+| US4.4 | client      | recevoir mon ticket ou ma facture par mail                      | ne pas garder de papier             | S        |
+| US4.5 | caissier    | suivre en direct l’état de l’envoi (en attente, envoyé, échoué) | prévenir le client en cas d’échec   | C        |
 
 ### Hors périmètre
 
@@ -87,7 +88,7 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 | Base optimisée, index cohérents                                    | PostgreSQL, index des accès réels                                                                                        | [Base de données](base-de-donnees.md)              |
 | API documentée par Swagger                                         | `/docs/` et `/docs/openapi.json`                                                                                         | [README](../README.md)                             |
 | Jobs BullMQ configurables par variables d’environnement            | `JOB_QUEUES`, `WORKER_MODE`, `WORKER_CONCURRENCY`                                                                        | [Architecture](architecture.md)                    |
-| Redis : données partagées, jobs, cache                             | Limitation de connexion, quota Open Food Facts, cache du catalogue, files BullMQ                                         | [Architecture](architecture.md)                    |
+| Redis : données partagées, jobs, cache                             | Limitation de connexion, quota Open Food Facts, cache du catalogue, files BullMQ, pub/sub temps réel                     | [Architecture](architecture.md)                    |
 | Sécurité : rôles, SQLi, XSS                                        | Guard global, requêtes paramétrées, validation Zod, Helmet, aucun HTML injecté côté React                                | [Architecture](architecture.md)                    |
 | Couverture de tests front et back                                  | Vitest, tests d’intégration sur PostgreSQL, Redis et Mailpit                                                             | [Architecture](architecture.md#stratégie-de-tests) |
 | Docker Compose avec base préremplie                                | `docker-compose.yml`, `infra/db/001-init.sql`                                                                            | [README](../README.md)                             |

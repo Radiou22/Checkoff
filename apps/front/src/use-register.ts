@@ -15,6 +15,8 @@ import { gencod } from '@checkoff/contracts';
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
 import { displayError, displayPrice, isPriced, tenderedCents } from './components.js';
+import type { Live } from './live.js';
+import { useLiveEvent } from './live.js';
 
 export type Api = ReturnType<typeof checkoutApi>;
 
@@ -27,6 +29,8 @@ interface Options {
   /** Fin de session ; le message éventuel s'affiche sur l'écran de connexion. */
   exit: (message?: string) => void;
   initialSale: null | Sale;
+  /** Évènements temps réel : suivi des envois de justificatifs de la vente affichée. */
+  live: Live;
   onArticle: (article: Article) => void;
 }
 
@@ -43,7 +47,7 @@ function nextEntry(value: string, key: string, maxLength: number): string {
  * appels à l'API passent par ce hook. Une seule action à la fois (`run`) : un double clic ne
  * lance pas deux requêtes.
  */
-export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Options) {
+export function useRegister({ api, entryRef, exit, initialSale, live, onArticle }: Options) {
   const [sale, setSale] = useState(initialSale);
   const [selected, setSelected] = useState<Article | null>(initialSale?.lines.at(-1) ?? null);
   const [scan, setScan] = useState('');
@@ -63,6 +67,18 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
   const pending = paid ? null : (sale?.pendingPayment ?? null);
   const frozen = paid || pending !== null;
   const cashMode = panel === 'payment' && method === 'cash';
+
+  // Le job runner annonce l'envoi ou l'échec : plus besoin de redemander l'état du justificatif.
+  useLiveEvent(live, (event) => {
+    if (event.type !== 'delivery' || event.saleId !== sale?.id) return;
+    const { delivery, documentType } = event;
+    // Seuls les justificatifs demandés depuis cet écran sont suivis.
+    if (!deliveries[documentType]) return;
+    setDeliveries((previous) => ({ ...previous, [documentType]: delivery }));
+    if (delivery.status === 'sent') setNotice('Justificatif envoyé.');
+    else if (delivery.status === 'failed')
+      setError(delivery.lastError ?? 'Le justificatif n’a pas pu être envoyé.');
+  });
 
   async function run(action: () => Promise<void>): Promise<boolean> {
     if (locked.current) return false;

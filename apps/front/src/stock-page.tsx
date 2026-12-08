@@ -7,6 +7,8 @@ import { stockInput } from '@checkoff/contracts';
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
 import { displayError, formText } from './components.js';
+import type { Live } from './live.js';
+import { useLiveEvent } from './live.js';
 import { ManagementList } from './management-list.js';
 
 type StockApi = Pick<
@@ -14,7 +16,11 @@ type StockApi = Pick<
   'articles' | 'inventory' | 'setStock' | 'stock'
 >;
 
-export function StockPage({ api, onExpired }: Readonly<{ api: StockApi; onExpired: () => void }>) {
+export function StockPage({
+  api,
+  live,
+  onExpired,
+}: Readonly<{ api: StockApi; live: Live; onExpired: () => void }>) {
   const [snapshot, setSnapshot] = useState<null | { articles: Article[]; inventory: Stock[] }>(
     null,
   );
@@ -66,6 +72,11 @@ export function StockPage({ api, onExpired }: Readonly<{ api: StockApi; onExpire
         },
     );
   }
+
+  // Ventes et corrections faites sur les autres postes : le stock affiché suit sans recharger.
+  useLiveEvent(live, (event) => {
+    if (event.type === 'stock') updateStock(event.stock);
+  });
 
   async function save(event: SubmitEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();

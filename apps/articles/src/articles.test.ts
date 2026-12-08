@@ -52,6 +52,9 @@ const manual = {
   vatRateBps: 550,
 };
 
+const scan = (gencod: string) =>
+  articles.request('/internal/articles/scan', { body: { gencod }, method: 'POST' });
+
 beforeAll(async () => {
   Object.assign(process.env, testEnvironment);
   await resetDatabase('articles');
@@ -133,8 +136,6 @@ describe('base articles', () => {
   });
 
   it('retrouve un GENCOD scanné sous sa forme UPC-A ou EAN-13', async () => {
-    const scan = (gencod: string) =>
-      articles.request('/internal/articles/scan', { body: { gencod }, method: 'POST' });
     expect(await errorCode(await scan('0036000291452'))).toBe('article_not_found');
     await create({ ...manual, gencod: '036000291452', name: 'UPC' });
     expect(await (await scan('0036000291452')).json()).toMatchObject({ gencod: '036000291452' });

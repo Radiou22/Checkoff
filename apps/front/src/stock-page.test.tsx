@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import type { Article, Stock } from '@checkoff/contracts';
 
 import { ApiError } from './api.js';
+import { createLive } from './live.js';
 import { StockPage } from './stock-page.js';
 
 afterEach(cleanup);
@@ -27,7 +28,7 @@ it('recharge la quantité après une vente concurrente et l’utilise au nouvel 
       .mockResolvedValueOnce({ ...stock, available: 12, onHand: 12 }),
     stock: vi.fn().mockResolvedValue({ ...stock, available: 4, onHand: 4 }),
   };
-  render(<StockPage api={api} onExpired={vi.fn()} />);
+  render(<StockPage api={api} live={createLive()} onExpired={vi.fn()} />);
 
   fireEvent.click(await screen.findByRole('button', { name: /Pommes Pink Lady/u }));
   const save = screen.getByRole('button', { name: 'Enregistrer le stock' });
@@ -44,4 +45,31 @@ it('recharge la quantité après une vente concurrente et l’utilise au nouvel 
   expect((await screen.findByRole('status')).textContent).toBe('Stock enregistré.');
   expect(api.setStock).toHaveBeenLastCalledWith(article.gencod, 12, 4);
   expect(screen.getByRole('button', { name: /Pommes Pink Lady.*12/u })).toBeTruthy();
+});
+
+it('suit le stock vendu ou corrigé sur un autre poste', async () => {
+  const article: Article = {
+    brand: 'Verger',
+    category: 'Fruits',
+    gencod: '3760123456789',
+    name: 'Pommes Pink Lady',
+    unitPriceCents: 240,
+    vatRateBps: 550,
+  };
+  const stock: Stock = { available: 5, gencod: article.gencod, onHand: 5, reserved: 0 };
+  const api = {
+    articles: vi.fn().mockResolvedValue([article]),
+    inventory: vi.fn().mockResolvedValue([stock]),
+    setStock: vi.fn(),
+    stock: vi.fn(),
+  };
+  const live = createLive();
+  render(<StockPage api={api} live={live} onExpired={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: /Pommes Pink Lady.*5/u }));
+
+  act(() => {
+    live.emit({ stock: { ...stock, available: 3, onHand: 3 }, type: 'stock' });
+  });
+  expect(screen.getByRole('button', { name: /Pommes Pink Lady.*3/u })).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>('Quantité en stock').value).toBe('3');
 });
