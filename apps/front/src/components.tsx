@@ -10,6 +10,8 @@ import type {
   Sale,
 } from '@checkoff/contracts';
 
+import type { RegisterAction } from './use-register.js';
+
 const euros = new Intl.NumberFormat('fr-FR', { currency: 'EUR', style: 'currency' });
 
 export const money = (value: number) => euros.format(value);
@@ -59,10 +61,9 @@ export function ProductPhoto({
   article,
   className,
 }: Readonly<{ article: Article | null; className: string }>) {
-  // Une photo absente ou injoignable laisse place au pictogramme de la catégorie.
+  // Le même pictogramme remplace les photos manquantes ou injoignables.
   const [broken, setBroken] = useState<string>();
   const photo = article?.imageUrl;
-  const fallback = article ? glyph(article) : '▦';
 
   return (
     <span aria-hidden="true" className={className}>
@@ -78,26 +79,20 @@ export function ProductPhoto({
           src={photo}
         />
       ) : (
-        fallback
+        '▦'
       )}
     </span>
   );
 }
 
-function glyph(article: Article): string {
-  if (article.category === 'Fruits') return '🍎';
-  if (article.category === 'Boulangerie') return '🥖';
-  if (article.category === 'Produits frais') return '🥛';
-  if (article.category === 'Boissons') return '🍊';
-  return '▦';
-}
-
 export function Catalog({
+  action,
   choose,
   disabled,
   items,
   selected,
 }: Readonly<{
+  action?: null | RegisterAction;
   choose: (article: Article) => void;
   disabled: boolean;
   items: Article[];
@@ -107,6 +102,7 @@ export function Catalog({
   const visible = matchingArticles(items, search);
   return (
     <section aria-label="Catalogue" className="panel catalog">
+      <h2>Catalogue</h2>
       <label className="field search">
         <span>Rechercher un article</span>
         <input
@@ -114,14 +110,15 @@ export function Catalog({
             setSearch(event.target.value);
           }}
           placeholder="Nom ou code-barres"
+          type="search"
           value={search}
         />
       </label>
-      <h2>Catalogue</h2>
       <ul>
         {visible.map((article) => (
           <li key={article.gencod}>
             <button
+              aria-busy={action === `article:${article.gencod}`}
               aria-pressed={selected === article.gencod}
               className="article-choice"
               disabled={disabled || !isPriced(article)}
@@ -176,16 +173,19 @@ const keys = ['1', '2', '3', '⌫', '4', '5', '6', 'C', '7', '8', '9', 'Entrée'
 export function Keypad({
   decimal,
   disabled,
+  enterBusy,
   onKey,
 }: Readonly<{
   decimal: boolean;
   disabled: boolean;
+  enterBusy?: boolean;
   onKey: (key: string) => void;
 }>) {
   return (
     <div aria-label="Pavé numérique" className="keypad" role="group">
       {keys.map((key) => (
         <button
+          aria-busy={key === 'Entrée' && enterBusy}
           aria-label={keyLabels[key]}
           className={key === 'Entrée' ? 'key enter' : 'key'}
           disabled={disabled || (key === '.' && !decimal)}
@@ -203,19 +203,25 @@ export function Keypad({
 }
 
 export function Basket({
+  action,
   busy,
   change,
   sale,
 }: Readonly<{
+  action?: null | RegisterAction;
   busy: boolean;
   change: (code: string, quantity: number) => void;
   sale: null | Sale;
 }>) {
+  const itemCount = sale?.totals.itemCount ?? 0;
+
   return (
     <section aria-label="Panier" className="panel basket">
       <div className="basket-header">
         <h2>Panier</h2>
-        <span>{sale?.totals.itemCount ?? 0} article(s)</span>
+        <span>
+          {itemCount} {itemCount > 1 ? 'articles' : 'article'}
+        </span>
       </div>
       {sale?.lines.length ? (
         <ul className="basket-items">
@@ -227,6 +233,7 @@ export function Basket({
               </div>
               <div className="quantity">
                 <button
+                  aria-busy={action === `quantity:${line.gencod}:${line.quantity - 1}`}
                   aria-label={'Retirer un ' + line.name}
                   disabled={busy || sale.status === 'paid'}
                   onClick={() => {
@@ -238,6 +245,7 @@ export function Basket({
                 </button>
                 <span>{line.quantity}</span>
                 <button
+                  aria-busy={action === `quantity:${line.gencod}:${line.quantity + 1}`}
                   aria-label={'Ajouter un ' + line.name}
                   disabled={busy || sale.status === 'paid'}
                   onClick={() => {
@@ -278,6 +286,8 @@ export function LoginForm({
   const [error, setError] = useState('');
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+
     const data = new FormData(event.currentTarget);
     setBusy(true);
     setError('');
@@ -299,18 +309,24 @@ export function LoginForm({
       <h1>Connexion à la caisse</h1>
       <label className="field">
         Identifiant
-        <input autoComplete="username" name="username" required />
+        <input autoComplete="username" name="username" readOnly={busy} required />
       </label>
       <label className="field">
         Mot de passe
-        <input autoComplete="current-password" name="password" required type="password" />
+        <input
+          autoComplete="current-password"
+          name="password"
+          readOnly={busy}
+          required
+          type="password"
+        />
       </label>
       {error && (
-        <p className="error" role="alert">
+        <p className="message error" role="alert">
           {error}
         </p>
       )}
-      <button className="primary" disabled={busy}>
+      <button aria-busy={busy} className="primary" disabled={busy}>
         Se connecter
       </button>
     </form>
@@ -367,9 +383,11 @@ export function LoyaltyFields({
 }
 
 export function BillingForm({
+  busy,
   disabled,
   submit,
 }: Readonly<{
+  busy?: boolean;
   disabled: boolean;
   submit: (input: BillingDetails) => void;
 }>) {
@@ -390,7 +408,9 @@ export function BillingForm({
         Adresse de facturation
         <input maxLength={240} name="address" required />
       </label>
-      <button disabled={disabled}>Émettre la facture</button>
+      <button aria-busy={busy} disabled={disabled}>
+        Émettre la facture
+      </button>
     </form>
   );
 }

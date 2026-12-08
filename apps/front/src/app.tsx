@@ -68,9 +68,7 @@ export function App() {
   return (
     <>
       <header className="top">
-        <strong>
-          <span aria-hidden="true">✓</span> Checkoff
-        </strong>
+        <strong>Checkoff</strong>
         {admin && (
           <nav aria-label="Navigation principale" className="app-nav">
             {pages.map(({ label, path }) => (
@@ -87,7 +85,7 @@ export function App() {
             ))}
           </nav>
         )}
-        <span>{connection ? 'Caisse ouverte · ' + connection.user.username : 'Caisse'}</span>
+        {connection && <span>Caisse ouverte · {connection.user.username}</span>}
       </header>
       {connection ? (
         <>
