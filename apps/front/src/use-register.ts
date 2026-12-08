@@ -6,14 +6,20 @@ import type {
   BillingDetails,
   Delivery,
   DocumentType,
+  LoyaltyInput,
   PaymentInput,
   Sale,
   SaleSummary,
 } from '@checkoff/contracts';
-import { gencod } from '@checkoff/contracts';
+import {
+  code as cardCode,
+  gencod,
+  loyaltyBarcode,
+  loyaltyBarcodeLength,
+} from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
-import { ApiError } from './api.js';
+import { ApiError, downloadPdf } from './api.js';
 import { displayError, displayPrice, isPriced, tenderedCents } from './components.js';
 import type { Live } from './live.js';
 import { useLiveEvent } from './live.js';
@@ -21,6 +27,25 @@ import { useLiveEvent } from './live.js';
 export type Api = ReturnType<typeof checkoutApi>;
 
 export type Panel = 'history' | 'loyalty' | 'payment' | null;
+
+export type RegisterAction =
+  | 'attachCard'
+  | 'camera'
+  | 'closeRegister'
+  | 'createCard'
+  | 'detachCard'
+  | 'downloadCard'
+  | 'history'
+  | 'issue'
+  | 'newSale'
+  | 'pay'
+  | 'resume'
+  | 'scan'
+  | `article:${string}`
+  | `download:${DocumentType}`
+  | `email:${DocumentType}`
+  | `quantity:${string}:${number}`
+  | `sale:${string}`;
 
 interface Options {
   api: Api;
@@ -48,6 +73,7 @@ function nextEntry(value: string, key: string, maxLength: number): string {
  * lance pas deux requêtes.
  */
 export function useRegister({ api, entryRef, exit, initialSale, live, onArticle }: Options) {
+  const [createdCardCode, setCreatedCardCode] = useState('');
   const [sale, setSale] = useState(initialSale);
   const [selected, setSelected] = useState<Article | null>(initialSale?.lines.at(-1) ?? null);
   const [scan, setScan] = useState('');
@@ -57,10 +83,11 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
   const [recent, setRecent] = useState<SaleSummary[]>([]);
   const [showInvoice, setShowInvoice] = useState(false);
   const [deliveries, setDeliveries] = useState<Partial<Record<DocumentType, Delivery>>>({});
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<null | RegisterAction>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const locked = useRef(false);
+  const busy = action !== null;
   const paid = sale?.status === 'paid';
   const invoiceIssued = sale?.invoiceIssued === true;
   // Encaissement interrompu (réponse perdue) : la vente est figée jusqu'à sa reprise à l'identique.
@@ -80,14 +107,14 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       setError(delivery.lastError ?? 'Le justificatif n’a pas pu être envoyé.');
   });
 
-  async function run(action: () => Promise<void>): Promise<boolean> {
+  async function run(nextAction: RegisterAction, work: () => Promise<void>): Promise<boolean> {
     if (locked.current) return false;
     locked.current = true;
-    setBusy(true);
+    setAction(nextAction);
     setError('');
     setNotice('');
     try {
-      await action();
+      await work();
       return true;
     } catch (error_) {
       if (error_ instanceof ApiError && error_.status === 401) exit();
@@ -95,7 +122,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
 
       return false;
     } finally {
-      setBusy(false);
+      setAction(null);
       locked.current = false;
     }
   }
@@ -122,9 +149,24 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     selectArticle(article, focusEntry);
   }
 
+  async function linkCard(code: string, focusEntry: boolean): Promise<void> {
+    if (!cardCode.safeParse(code).success) throw new Error('Saisis un code de carte valide.');
+
+    const current = await ensureSale();
+    setSale(await api.link(current.id, code));
+    setScan('');
+    setPanel(null);
+    setNotice('Carte de fidélité associée.');
+    if (focusEntry) entryRef.current?.focus();
+  }
+
   async function addByCode(code: string, fromCamera = false): Promise<void> {
+    if (loyaltyBarcode.safeParse(code).success) {
+      await linkCard(code, !fromCamera);
+      return;
+    }
     if (!gencod.safeParse(code).success) {
-      throw new Error('Saisis un code-barres de 8 à 14 chiffres.');
+      throw new Error('Saisis un code-barres d’article ou de carte de fidélité.');
     }
 
     const article = await api.scanArticle(code);
@@ -166,7 +208,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
 
   function pay(): void {
     if (!sale) return;
-    void run(async () => {
+    void run('pay', async () => {
       const tendered = method === 'cash' ? tenderedCents(amount) : sale.totals.totalCents;
       if (tendered === null) throw new Error('Saisis un montant valide, par exemple 10,50.');
       await finalize(sale, { method, tenderedCents: tendered });
@@ -189,65 +231,75 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       pay();
       return;
     }
-    void run(() => addByCode(scan.trim()));
+    void run('scan', () => addByCode(scan.trim()));
   }
 
   return {
+    action,
     amount,
-    attach: (code: string, email: string): void => {
-      void run(async () => {
-        const current = await ensureSale();
-        if (email) await api.createCard(code, email);
-        setSale(await api.link(current.id, code));
-        setPanel(null);
-        setNotice('Carte de fidélité associée.');
-      });
+    attachCard: (code: string): void => {
+      void run('attachCard', () => linkCard(code, true));
     },
     busy,
     cashMode,
     change: (code: string, quantity: number): void => {
       if (!sale) return;
-      void run(async () => {
+      void run(`quantity:${code}:${quantity}`, async () => {
         setSale(
           quantity ? await api.line(sale.id, code, quantity) : await api.removeLine(sale.id, code),
         );
       });
     },
     choose: (article: Article): void => {
-      void run(() => add(article));
+      void run(`article:${article.gencod}`, () => add(article));
     },
     closeRegister: (): void => {
-      void run(async () => {
+      void run('closeRegister', async () => {
         await api.closeRegister();
         exit('Caisse clôturée : le rapport de la caisse est envoyé à la direction.');
       });
     },
+    createCard: (input: LoyaltyInput): void => {
+      void run('createCard', async () => {
+        const card = await api.createCard(input);
+        setCreatedCardCode(card.code);
+        setNotice('Carte de fidélité créée.');
+      });
+    },
+    createdCardCode,
     deliveries,
     detach: (): void => {
       if (!sale) return;
-      void run(async () => {
+      void run('detachCard', async () => {
         setSale(await api.link(sale.id, null));
         setPanel(null);
+        entryRef.current?.focus();
       });
     },
     download: (type: DocumentType): void => {
       if (!sale) return;
-      void run(async () => {
-        const url = URL.createObjectURL(await api.pdf(sale.id, type));
-        const link = globalThis.document.createElement('a');
-        link.href = url;
-        link.download = `${type}-${sale.id}.pdf`;
-        link.click();
-        setTimeout(() => {
-          URL.revokeObjectURL(url);
-        }, 30_000);
+      void run(`download:${type}`, async () => {
+        downloadPdf(await api.pdf(sale.id, type), `${type}-${sale.id}.pdf`);
+      });
+    },
+    downloadCard: (): void => {
+      void run('downloadCard', async () => {
+        downloadPdf(await api.cardPdf(createdCardCode), `carte-fidelite-${createdCardCode}.pdf`);
       });
     },
     email: (type: DocumentType): void => {
       if (!sale) return;
       const waiting = deliveries[type]?.status === 'pending';
-      void run(async () => {
-        const result = await (waiting ? api.status(sale.id, type) : api.queue(sale.id, type));
+      void run(`email:${type}`, async () => {
+        const request = waiting
+          ? api.status(sale.id, type)
+          : api.queue(sale.id, type, sale.loyaltyCustomer?.email);
+        const result = await request.catch(async (error_: unknown) => {
+          if (error_ instanceof ApiError && error_.code === 'recipient_changed') {
+            await reload(sale.id);
+          }
+          throw error_;
+        });
         setDeliveries((previous) => ({ ...previous, [type]: result }));
         if (result.status === 'failed')
           setError(result.lastError ?? 'Le justificatif n’a pas pu être envoyé.');
@@ -263,7 +315,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     invoiceIssued,
     issue: (body: BillingDetails): void => {
       if (!sale) return;
-      void run(async () => {
+      void run('issue', async () => {
         await api.issue(sale.id, body);
         setSale({ ...sale, invoiceIssued: true });
         setShowInvoice(false);
@@ -276,13 +328,13 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
         return;
       }
       if (cashMode) setAmount((value) => nextEntry(value, key, 12));
-      else setScan((value) => nextEntry(value, key, 14));
+      else setScan((value) => nextEntry(value, key, loyaltyBarcodeLength));
     },
 
     method,
 
     newSale: (): void => {
-      void run(async () => {
+      void run('newSale', async () => {
         chooseSale(await api.create());
       });
     },
@@ -290,7 +342,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     notice,
 
     openSale: (id: string): void => {
-      void run(async () => {
+      void run(`sale:${id}`, async () => {
         chooseSale(await api.find(id));
       });
     },
@@ -307,7 +359,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
 
     resume: (): void => {
       if (!sale || !pending) return;
-      void run(() => finalize(sale, pending));
+      void run('resume', () => finalize(sale, pending));
     },
 
     sale,
@@ -315,13 +367,13 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     scan,
 
     scanFromCamera: (code: string): Promise<boolean> => {
-      return run(() => addByCode(code, true));
+      return run('camera', () => addByCode(code, true));
     },
 
     selected,
 
     setEntry: (value: string): void => {
-      (cashMode ? setAmount : setScan)(value.slice(0, 14));
+      (cashMode ? setAmount : setScan)(value.slice(0, cashMode ? 14 : loyaltyBarcodeLength));
     },
 
     setMethod,
@@ -336,13 +388,15 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     },
 
     toggleHistory: (): void => {
-      void run(async () => {
-        if (panel === 'history') setPanel(null);
-        else {
-          const recentSales = await api.recent();
-          setRecent(recentSales.items);
-          setPanel('history');
-        }
+      if (panel === 'history') {
+        setPanel(null);
+        return;
+      }
+
+      void run('history', async () => {
+        const recentSales = await api.recent();
+        setRecent(recentSales.items);
+        setPanel('history');
       });
     },
 

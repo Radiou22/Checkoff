@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { loyaltyResult } from '@checkoff/contracts';
+
 import type { TestApi } from './testing.js';
 import { errorCode, startApi } from './testing.js';
 
@@ -226,9 +228,11 @@ describe('suppression d’un article', () => {
 
 describe('cartes de fidélité', () => {
   it('crée, modifie et supprime une carte', async () => {
-    const body = { code: 'CARTE-1', email: 'client@example.test' };
+    const body = { email: 'client@example.test', firstName: 'Camille', lastName: 'Martin' };
     const created = await api.request('/api/loyalty-cards', { body, method: 'POST', token: admin });
-    expect(await created.json()).toEqual({ code: 'CARTE-1' });
+    expect(created.status).toBe(201);
+    const { code } = loyaltyResult.parse(await created.json());
+    const path = `/api/loyalty-cards/${code}`;
     const duplicate = await api.request('/api/loyalty-cards', {
       body,
       method: 'POST',
@@ -236,18 +240,18 @@ describe('cartes de fidélité', () => {
     });
     expect(await errorCode(duplicate)).toBe('loyalty_card_exists');
 
-    const updated = await api.request('/api/loyalty-cards/CARTE-1', {
+    const updated = await api.request(path, {
       body: { email: 'nouveau@example.test' },
       method: 'PATCH',
       token: admin,
     });
     expect(updated.status).toBe(200);
-    const removed = await api.request('/api/loyalty-cards/CARTE-1', {
+    const removed = await api.request(path, {
       method: 'DELETE',
       token: admin,
     });
     expect(removed.status).toBe(204);
-    const gone = await api.request('/api/loyalty-cards/CARTE-1', {
+    const gone = await api.request(path, {
       body: { email: 'nouveau@example.test' },
       method: 'PATCH',
       token: admin,

@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import type { PublishedEvent } from '@checkoff/contracts';
+import type { DocumentType, PublishedEvent } from '@checkoff/contracts';
 import type { ClosingJob } from '@checkoff/infra';
 import { closingQueueName, eventsChannel, queuePrefix, redisConnection } from '@checkoff/infra';
 import { configureReceipt, ReceiptModule } from '@checkoff/receipt';
@@ -26,6 +26,8 @@ const published: PublishedEvent[] = [];
 /** Prépare une vente payée, associée à une carte, avec une demande d'envoi en attente. */
 async function paidSaleWithDelivery(
   email: string,
+  type: DocumentType = 'ticket',
+  recipientEmail?: string,
 ): Promise<{ cardId: string; cashierId: string; deliveryId: string; saleId: string }> {
   const {
     rows: [account],
@@ -54,11 +56,19 @@ async function paidSaleWithDelivery(
      VALUES ($1, '3760123456789', 'Pommes Pink Lady', 'Verger', 'Fruits', 240, 550, 1)`,
     [sale?.id],
   );
+  if (type === 'invoice') {
+    await db.query('INSERT INTO invoices (sale_id, name, address) VALUES ($1, $2, $3)', [
+      sale?.id,
+      'Camille Martin',
+      '1 rue de la Paix',
+    ]);
+  }
+
   const {
     rows: [delivery],
   } = await db.query<{ id: string }>(
-    "INSERT INTO deliveries (sale_id, type) VALUES ($1, 'ticket') RETURNING id",
-    [sale?.id],
+    'INSERT INTO deliveries (sale_id, type, recipient_email) VALUES ($1, $2, $3) RETURNING id',
+    [sale?.id, type, recipientEmail ?? null],
   );
   if (!account || !card || !sale || !delivery) throw new Error('Données de test manquantes.');
   return { cardId: card.id, cashierId: account.id, deliveryId: delivery.id, saleId: sale.id };
@@ -124,6 +134,7 @@ beforeAll(async () => {
     '010-checkout-attempt',
     '011-closing-reports',
     '012-register-closings',
+    '013-loyalty-cards',
   ]) {
     await db.query(
       await readFile(new URL(`../../../infra/db/${migration}.sql`, import.meta.url), 'utf8'),
@@ -183,6 +194,24 @@ describe('job runner', () => {
       MessageID: `${deliveryId}-1@checkoff.local`,
       Subject: 'Votre ticket de caisse',
     });
+  });
+
+  it('envoie le PDF de la facture à l’adresse confirmée même si la carte a changé', async () => {
+    const email = 'facture-fidelite@example.test';
+    const { deliveryId } = await paidSaleWithDelivery(
+      'adresse-modifiee@example.test',
+      'invoice',
+      email,
+    );
+    await waitForStatus(deliveryId, 'sent');
+
+    const response = await fetch(
+      `${mailpitUrl}/api/v1/search?query=${encodeURIComponent('to:' + email)}`,
+    );
+    const { messages } = (await response.json()) as {
+      messages: { Attachments: number; Subject: string }[];
+    };
+    expect(messages).toMatchObject([{ Attachments: 1, Subject: 'Votre facture' }]);
   });
 
   it('garde l’envoi en attente quand le service receipt est injoignable', async () => {

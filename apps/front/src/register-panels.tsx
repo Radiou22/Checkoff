@@ -1,8 +1,15 @@
 import type { SubmitEvent } from 'react';
 
-import type { Delivery, DocumentType, PaymentInput, SaleSummary } from '@checkoff/contracts';
+import type {
+  Delivery,
+  DocumentType,
+  LoyaltyInput,
+  PaymentInput,
+  SaleSummary,
+} from '@checkoff/contracts';
 
-import { displayPrice, formText } from './components.js';
+import { displayPrice, formText, LoyaltyFields, readLoyaltyFields } from './components.js';
+import type { RegisterAction } from './use-register.js';
 
 type Method = PaymentInput['method'];
 type Deliveries = Partial<Record<DocumentType, Delivery>>;
@@ -27,7 +34,7 @@ export function Messages({ error, notice }: Readonly<{ error: string; notice: st
 /** Encaissement interrompu : rappelle le mode et le montant qui seront rejoués. */
 export function PendingNotice({ pending }: Readonly<{ pending: PaymentInput }>) {
   return (
-    <p className="message">
+    <p className="message warning">
       Encaissement {pending.method === 'card' ? 'par carte' : 'en espèces'} de{' '}
       {displayPrice(pending.tenderedCents)} interrompu : reprends-le pour terminer la vente. Le
       panier ne peut plus être modifié.
@@ -41,36 +48,40 @@ export function PaymentPanel({
   onBack,
   onMethod,
   onPay,
+  paying,
 }: Readonly<{
   busy: boolean;
   method: Method;
   onBack: () => void;
   onMethod: (method: Method) => void;
   onPay: () => void;
+  paying?: boolean;
 }>) {
   return (
     <section aria-label="Paiement" className="panel subpanel">
       <h2>Paiement</h2>
       <div className="actions">
-        <button
-          aria-pressed={method === 'cash'}
-          disabled={busy}
-          onClick={() => {
-            onMethod('cash');
-          }}
-        >
-          Espèces
-        </button>
-        <button
-          aria-pressed={method === 'card'}
-          disabled={busy}
-          onClick={() => {
-            onMethod('card');
-          }}
-        >
-          Carte (simulation)
-        </button>
-        <button className="primary" disabled={busy} onClick={onPay}>
+        <div aria-label="Mode de paiement" className="segmented" role="group">
+          <button
+            aria-pressed={method === 'cash'}
+            disabled={busy}
+            onClick={() => {
+              onMethod('cash');
+            }}
+          >
+            Espèces
+          </button>
+          <button
+            aria-pressed={method === 'card'}
+            disabled={busy}
+            onClick={() => {
+              onMethod('card');
+            }}
+          >
+            Carte (simulation)
+          </button>
+        </div>
+        <button aria-busy={paying} className="primary" disabled={busy} onClick={onPay}>
           Valider le paiement
         </button>
         <button disabled={busy} onClick={onBack}>
@@ -82,51 +93,72 @@ export function PaymentPanel({
 }
 
 export function LoyaltyPanel({
+  action,
   busy,
-  loyaltyCode,
+  createdCode,
   onAttach,
-  onDetach,
+  onCreate,
+  onDownload,
 }: Readonly<{
+  action: null | RegisterAction;
   busy: boolean;
-  loyaltyCode: null | string;
-  onAttach: (code: string, email: string) => void;
-  onDetach: () => void;
+  createdCode: string;
+  onAttach: (code: string) => void;
+  onCreate: (input: LoyaltyInput) => void;
+  onDownload: () => void;
 }>) {
   function submit(event: SubmitEvent<HTMLFormElement>): void {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    onAttach(formText(data, 'code').trim(), formText(data, 'email').trim());
+    onCreate(readLoyaltyFields(new FormData(event.currentTarget)));
   }
 
   return (
-    <section aria-label="Carte de fidélité" className="panel subpanel">
+    <section aria-label="Carte de fidélité" className="panel subpanel loyalty-panel">
       <h2>Carte de fidélité</h2>
-      {loyaltyCode && <p>Carte associée : {loyaltyCode}</p>}
-      <form className="inline-form" onSubmit={submit}>
-        <label className="field">
-          Code de carte
-          <input maxLength={64} name="code" pattern="[A-Za-z0-9_\u002D]+" required />
-        </label>
-        <label className="field">
-          E-mail (nouvelle carte)
-          <input maxLength={254} name="email" type="email" />
-        </label>
-        <button disabled={busy}>Associer la carte</button>
-        {loyaltyCode && (
-          <button disabled={busy} onClick={onDetach} type="button">
-            Détacher
+      <form className="actions inline-form" key={createdCode} onSubmit={submit}>
+        <LoyaltyFields disabled={busy} />
+        <button aria-busy={action === 'createCard'} className="primary" disabled={busy}>
+          Créer la carte
+        </button>
+      </form>
+      {createdCode && (
+        <div className="actions">
+          <span>Code de la carte {createdCode}</span>
+          <button aria-busy={action === 'downloadCard'} disabled={busy} onClick={onDownload}>
+            Télécharger la carte
           </button>
-        )}
+        </div>
+      )}
+      <form
+        className="actions inline-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onAttach(formText(new FormData(event.currentTarget), 'code').trim());
+        }}
+      >
+        <label className="field">
+          Code d’une carte existante
+          <input disabled={busy} maxLength={64} name="code" required />
+        </label>
+        <button aria-busy={action === 'attachCard'} disabled={busy}>
+          Associer la carte
+        </button>
       </form>
     </section>
   );
 }
 
 export function HistoryPanel({
+  action,
   busy,
   onChoose,
   sales,
-}: Readonly<{ busy: boolean; onChoose: (id: string) => void; sales: SaleSummary[] }>) {
+}: Readonly<{
+  action?: null | RegisterAction;
+  busy: boolean;
+  onChoose: (id: string) => void;
+  sales: SaleSummary[];
+}>) {
   return (
     <section aria-label="Ventes récentes" className="panel subpanel">
       <h2>Ventes récentes</h2>
@@ -134,6 +166,7 @@ export function HistoryPanel({
         {sales.map((record) => (
           <li key={record.id}>
             <button
+              aria-busy={action === `sale:${record.id}`}
               disabled={busy}
               onClick={() => {
                 onChoose(record.id);
@@ -162,16 +195,19 @@ function SendButton({
   delivery,
   hasCard,
   onEmail,
+  sending,
   type,
 }: Readonly<{
   busy: boolean;
   delivery: Delivery | undefined;
   hasCard: boolean;
   onEmail: (type: DocumentType) => void;
+  sending: boolean;
   type: DocumentType;
 }>) {
   return (
     <button
+      aria-busy={sending}
       disabled={busy || !hasCard || delivery?.status === 'sent'}
       onClick={() => {
         onEmail(type);
@@ -183,6 +219,7 @@ function SendButton({
 }
 
 export function DocumentsPanel({
+  action,
   busy,
   deliveries,
   hasCard,
@@ -192,6 +229,7 @@ export function DocumentsPanel({
   onToggleInvoice,
   showBillingForm,
 }: Readonly<{
+  action?: null | RegisterAction;
   busy: boolean;
   deliveries: Deliveries;
   hasCard: boolean;
@@ -204,6 +242,7 @@ export function DocumentsPanel({
   return (
     <div className="actions">
       <button
+        aria-busy={action === 'download:ticket'}
         disabled={busy}
         onClick={() => {
           onDownload('ticket');
@@ -221,11 +260,13 @@ export function DocumentsPanel({
         delivery={deliveries.ticket}
         hasCard={hasCard}
         onEmail={onEmail}
+        sending={action === 'email:ticket'}
         type="ticket"
       />
       {invoiceIssued && (
         <>
           <button
+            aria-busy={action === 'download:invoice'}
             disabled={busy}
             onClick={() => {
               onDownload('invoice');
@@ -238,6 +279,7 @@ export function DocumentsPanel({
             delivery={deliveries.invoice}
             hasCard={hasCard}
             onEmail={onEmail}
+            sending={action === 'email:invoice'}
             type="invoice"
           />
         </>

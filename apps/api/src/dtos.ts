@@ -13,6 +13,7 @@ import {
   closingReportRequest,
   code,
   delivery,
+  deliveryRequest,
   documentType,
   errorEnvelope,
   gencod,
@@ -21,6 +22,7 @@ import {
   invoice,
   liveEvent,
   login,
+  loyaltyCard,
   loyaltyInput,
   loyaltyLink,
   loyaltyResult,
@@ -88,6 +90,12 @@ export class GencodCursor extends createZodDto(queryCursor(gencod)) {}
 
 export class GencodParam extends createZodDto(z.object({ gencod })) {}
 
+export class LoyaltyCardDto extends createZodDto(loyaltyCard) {}
+
+export class LoyaltyCardsDto extends createZodDto(page(loyaltyCard)) {}
+
+export class LoyaltyCursor extends createZodDto(queryCursor(code)) {}
+
 export class LoyaltyInputDto extends createZodDto(loyaltyInput) {}
 
 export class LoyaltyDto extends createZodDto(loyaltyResult) {}
@@ -115,6 +123,8 @@ export class PaymentDto extends createZodDto(paymentInput) {}
 export class BillingDto extends createZodDto(billingDetails) {}
 
 export class InvoiceDto extends createZodDto(invoice) {}
+
+export class DeliveryRequestDto extends createZodDto(deliveryRequest) {}
 
 export class DeliveryDto extends createZodDto(delivery) {}
 

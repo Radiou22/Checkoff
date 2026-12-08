@@ -73,6 +73,7 @@ it('gère la fiche magasin et conserve le logo et l’adresse du paiement sur le
       '010-checkout-attempt',
       '011-closing-reports',
       '012-register-closings',
+      '013-loyalty-cards',
     ]);
   } finally {
     await db.onApplicationShutdown();

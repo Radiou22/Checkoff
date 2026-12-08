@@ -7,6 +7,7 @@ import { checkoutApi, login } from './api.js';
 import { LoginForm } from './components.js';
 import type { Live } from './live.js';
 import { createLive, follow } from './live.js';
+import { LoyaltyCardsPage } from './loyalty-cards.js';
 import { currentPage, pages, usePage } from './navigation.js';
 import { Register } from './register.js';
 import { StockPage } from './stock-page.js';
@@ -84,9 +85,7 @@ export function App() {
   return (
     <>
       <header className="top">
-        <strong>
-          <span aria-hidden="true">✓</span> Checkoff
-        </strong>
+        <strong>Checkoff</strong>
         {admin && (
           <nav aria-label="Navigation principale" className="app-nav">
             {pages.map(({ label, path }) => (
@@ -103,7 +102,7 @@ export function App() {
             ))}
           </nav>
         )}
-        <span>{connection ? 'Caisse ouverte · ' + connection.user.username : 'Caisse'}</span>
+        {connection && <span>Caisse ouverte · {connection.user.username}</span>}
       </header>
       {connection ? (
         <>
@@ -127,6 +126,9 @@ export function App() {
           )}
           {visiblePage === '/stock' && (
             <StockPage api={connection.api} live={connection.live} onExpired={exit} />
+          )}
+          {visiblePage === '/fidelite' && (
+            <LoyaltyCardsPage api={connection.api} onExpired={exit} />
           )}
           {visiblePage === '/parametres' && <StoreSettings api={connection.api} onExpired={exit} />}
         </>
