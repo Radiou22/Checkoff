@@ -26,6 +26,25 @@ export type Api = ReturnType<typeof checkoutApi>;
 
 export type Panel = 'history' | 'loyalty' | 'payment' | null;
 
+export type RegisterAction =
+  | 'attachCard'
+  | 'camera'
+  | 'closeRegister'
+  | 'createCard'
+  | 'detachCard'
+  | 'downloadCard'
+  | 'history'
+  | 'issue'
+  | 'newSale'
+  | 'pay'
+  | 'resume'
+  | 'scan'
+  | `article:${string}`
+  | `download:${DocumentType}`
+  | `email:${DocumentType}`
+  | `quantity:${string}:${number}`
+  | `sale:${string}`;
+
 interface Options {
   api: Api;
   /** Champ de saisie, qui reprend le focus après un ajout au clavier. */
@@ -51,7 +70,6 @@ function nextEntry(value: string, key: string, maxLength: number): string {
  */
 export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Options) {
   const [createdCardCode, setCreatedCardCode] = useState('');
-  const [loyaltyAction, setLoyaltyAction] = useState<'create' | 'download' | null>(null);
   const [sale, setSale] = useState(initialSale);
   const [selected, setSelected] = useState<Article | null>(initialSale?.lines.at(-1) ?? null);
   const [scan, setScan] = useState('');
@@ -61,10 +79,11 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
   const [recent, setRecent] = useState<SaleSummary[]>([]);
   const [showInvoice, setShowInvoice] = useState(false);
   const [deliveries, setDeliveries] = useState<Partial<Record<DocumentType, Delivery>>>({});
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<null | RegisterAction>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const locked = useRef(false);
+  const busy = action !== null;
   const paid = sale?.status === 'paid';
   const invoiceIssued = sale?.invoiceIssued === true;
   // Encaissement interrompu (réponse perdue) : la vente est figée jusqu'à sa reprise à l'identique.
@@ -72,14 +91,14 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
   const frozen = paid || pending !== null;
   const cashMode = panel === 'payment' && method === 'cash';
 
-  async function run(action: () => Promise<void>): Promise<boolean> {
+  async function run(nextAction: RegisterAction, work: () => Promise<void>): Promise<boolean> {
     if (locked.current) return false;
     locked.current = true;
-    setBusy(true);
+    setAction(nextAction);
     setError('');
     setNotice('');
     try {
-      await action();
+      await work();
       return true;
     } catch (error_) {
       if (error_ instanceof ApiError && error_.status === 401) exit();
@@ -87,7 +106,7 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
 
       return false;
     } finally {
-      setBusy(false);
+      setAction(null);
       locked.current = false;
     }
   }
@@ -173,7 +192,7 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
 
   function pay(): void {
     if (!sale) return;
-    void run(async () => {
+    void run('pay', async () => {
       const tendered = method === 'cash' ? tenderedCents(amount) : sale.totals.totalCents;
       if (tendered === null) throw new Error('Saisis un montant valide, par exemple 10,50.');
       await finalize(sale, { method, tenderedCents: tendered });
@@ -196,50 +215,46 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
       pay();
       return;
     }
-    void run(() => addByCode(scan.trim()));
+    void run('scan', () => addByCode(scan.trim()));
   }
 
   return {
+    action,
     amount,
     attachCard: (code: string): void => {
-      void run(() => linkCard(code, true));
+      void run('attachCard', () => linkCard(code, true));
     },
     busy,
     cashMode,
     change: (code: string, quantity: number): void => {
       if (!sale) return;
-      void run(async () => {
+      void run(`quantity:${code}:${quantity}`, async () => {
         setSale(
           quantity ? await api.line(sale.id, code, quantity) : await api.removeLine(sale.id, code),
         );
       });
     },
     choose: (article: Article): void => {
-      void run(() => add(article));
+      void run(`article:${article.gencod}`, () => add(article));
     },
     closeRegister: (): void => {
-      void run(async () => {
+      void run('closeRegister', async () => {
         await api.closeRegister();
         exit('Caisse clôturée : le rapport de la caisse est envoyé à la direction.');
       });
     },
     createCard: (input: LoyaltyInput): void => {
-      void run(async () => {
-        setLoyaltyAction('create');
-        try {
-          const card = await api.createCard(input);
-          setCreatedCardCode(card.code);
-          setNotice('Carte de fidélité créée.');
-        } finally {
-          setLoyaltyAction(null);
-        }
+      void run('createCard', async () => {
+        const card = await api.createCard(input);
+        setCreatedCardCode(card.code);
+        setNotice('Carte de fidélité créée.');
       });
     },
     createdCardCode,
     deliveries,
     detach: (): void => {
       if (!sale) return;
-      void run(async () => {
+      void run('detachCard', async () => {
         setSale(await api.link(sale.id, null));
         setPanel(null);
         entryRef.current?.focus();
@@ -247,24 +262,19 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
     },
     download: (type: DocumentType): void => {
       if (!sale) return;
-      void run(async () => {
+      void run(`download:${type}`, async () => {
         downloadPdf(await api.pdf(sale.id, type), `${type}-${sale.id}.pdf`);
       });
     },
     downloadCard: (): void => {
-      void run(async () => {
-        setLoyaltyAction('download');
-        try {
-          downloadPdf(await api.cardPdf(createdCardCode), `carte-fidelite-${createdCardCode}.pdf`);
-        } finally {
-          setLoyaltyAction(null);
-        }
+      void run('downloadCard', async () => {
+        downloadPdf(await api.cardPdf(createdCardCode), `carte-fidelite-${createdCardCode}.pdf`);
       });
     },
     email: (type: DocumentType): void => {
       if (!sale) return;
       const waiting = deliveries[type]?.status === 'pending';
-      void run(async () => {
+      void run(`email:${type}`, async () => {
         const request = waiting
           ? api.status(sale.id, type)
           : api.queue(sale.id, type, sale.loyaltyCustomer?.email);
@@ -289,7 +299,7 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
     invoiceIssued,
     issue: (body: BillingDetails): void => {
       if (!sale) return;
-      void run(async () => {
+      void run('issue', async () => {
         await api.issue(sale.id, body);
         setSale({ ...sale, invoiceIssued: true });
         setShowInvoice(false);
@@ -305,12 +315,10 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
       else setScan((value) => nextEntry(value, key, loyaltyBarcodeLength));
     },
 
-    loyaltyAction,
-
     method,
 
     newSale: (): void => {
-      void run(async () => {
+      void run('newSale', async () => {
         chooseSale(await api.create());
       });
     },
@@ -318,7 +326,7 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
     notice,
 
     openSale: (id: string): void => {
-      void run(async () => {
+      void run(`sale:${id}`, async () => {
         chooseSale(await api.find(id));
       });
     },
@@ -335,7 +343,7 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
 
     resume: (): void => {
       if (!sale || !pending) return;
-      void run(() => finalize(sale, pending));
+      void run('resume', () => finalize(sale, pending));
     },
 
     sale,
@@ -343,7 +351,7 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
     scan,
 
     scanFromCamera: (code: string): Promise<boolean> => {
-      return run(() => addByCode(code, true));
+      return run('camera', () => addByCode(code, true));
     },
 
     selected,
@@ -364,13 +372,15 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
     },
 
     toggleHistory: (): void => {
-      void run(async () => {
-        if (panel === 'history') setPanel(null);
-        else {
-          const recentSales = await api.recent();
-          setRecent(recentSales.items);
-          setPanel('history');
-        }
+      if (panel === 'history') {
+        setPanel(null);
+        return;
+      }
+
+      void run('history', async () => {
+        const recentSales = await api.recent();
+        setRecent(recentSales.items);
+        setPanel('history');
       });
     },
 
