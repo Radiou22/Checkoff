@@ -1,10 +1,12 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import type { Article, Sale, User } from '@checkoff/contracts';
 
 import { ArticlesPage } from './admin-products.js';
 import { checkoutApi, login } from './api.js';
 import { LoginForm } from './components.js';
+import type { Live } from './live.js';
+import { createLive, follow } from './live.js';
 import { LoyaltyCardsPage } from './loyalty-cards.js';
 import { currentPage, pages, usePage } from './navigation.js';
 import { Register } from './register.js';
@@ -19,6 +21,7 @@ export function App() {
     api: Api;
     articles: Article[];
     initialSale: null | Sale;
+    live: Live;
     user: User;
   }>(null);
   /** Message affiché sur l'écran de connexion après une clôture de caisse. */
@@ -27,7 +30,21 @@ export function App() {
     setConnection(null);
     setFarewell(message);
   }, []);
+  const api = connection?.api;
+  const live = connection?.live;
   const admin = connection?.user.role === 'admin';
+
+  // Un seul flux temps réel par session, partagé par les écrans ; coupé à la déconnexion.
+  useEffect(() => {
+    if (!api || !live) return;
+    const controller = new AbortController();
+    void follow(api.events, live, controller.signal, () => {
+      exit('Ta session a pris fin : reconnecte-toi.');
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [api, exit, live]);
   const visiblePage = admin ? page : '/';
 
   function removeArticle(gencod: string): void {
@@ -62,7 +79,7 @@ export function App() {
 
     if (session.user.role !== 'admin' && currentPage() !== '/') reset();
 
-    setConnection({ api, articles, initialSale, user: session.user });
+    setConnection({ api, articles, initialSale, live: createLive(), user: session.user });
   }
 
   return (
@@ -95,6 +112,7 @@ export function App() {
             articles={connection.articles}
             exit={exit}
             initialSale={connection.initialSale}
+            live={connection.live}
             onArticle={saveArticle}
           />
           {visiblePage === '/articles' && (
@@ -106,7 +124,9 @@ export function App() {
               onSaved={saveArticle}
             />
           )}
-          {visiblePage === '/stock' && <StockPage api={connection.api} onExpired={exit} />}
+          {visiblePage === '/stock' && (
+            <StockPage api={connection.api} live={connection.live} onExpired={exit} />
+          )}
           {visiblePage === '/fidelite' && (
             <LoyaltyCardsPage api={connection.api} onExpired={exit} />
           )}

@@ -294,6 +294,21 @@ export const delivery = z.object({
   workerInstance: z.string().nullable(),
 });
 
+/**
+ * Évènements temps réel du flux `GET /api/events` (Server-Sent Events) : suivi d'un envoi de
+ * justificatif et stock d'un article. Ils sont relayés par Redis pub/sub entre les réplicas.
+ */
+export const liveEvent = z.discriminatedUnion('type', [
+  z.object({ delivery, documentType, saleId: uuid, type: z.literal('delivery') }),
+  z.object({ stock, type: z.literal('stock') }),
+]);
+
+/**
+ * Message publié sur Redis par un service : `cashierId` réserve l'évènement à ce caissier et aux
+ * administrateurs ; null le diffuse à tous les utilisateurs connectés.
+ */
+export const publishedEvent = z.object({ cashierId: uuid.nullable(), event: liveEvent });
+
 export const page = <T extends z.ZodType>(item: T) =>
   z.object({ items: z.array(item), nextAfter: z.string().nullable() });
 
@@ -373,7 +388,11 @@ export type Invoice = z.infer<typeof invoice>;
 
 export type ImportedArticle = z.infer<typeof importedArticle>;
 
+export type LiveEvent = z.infer<typeof liveEvent>;
+
 export type PaymentInput = z.infer<typeof paymentInput>;
+
+export type PublishedEvent = z.infer<typeof publishedEvent>;
 
 export type PricedArticle = z.infer<typeof pricedArticle>;
 

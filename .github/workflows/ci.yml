@@ -1,8 +1,9 @@
 name: CI Checkoff
 
 on:
+  # Toutes les PR, y compris celles empilées sur une autre branche de travail. Les checks portent
+  # sur le commit de tête : ils restent valables quand la PR passe ensuite sur `develop`.
   pull_request:
-    branches: [develop, main]
   push:
     branches: [develop, main]
 

@@ -11,6 +11,7 @@ import type {
   LoyaltyCardDocument,
   PaymentInput,
   PricedArticle,
+  PublishedEvent,
   Receipt,
   RegisterReportEmail,
   Sale,
@@ -66,6 +67,25 @@ export const closingQueueOptions: JobsOptions = {
   removeOnComplete: true,
   removeOnFail: { age: 604_800 },
 };
+
+/** Canal Redis pub/sub des évènements temps réel, relayés par chaque réplica de l'API. */
+export const eventsChannel = 'checkoff:events';
+
+/** Canal Redis des sessions révoquées : chaque réplica de l'API ferme leurs flux d'évènements. */
+export const revokedSessionsChannel = 'checkoff:sessions:revoked';
+
+/** Client Redis capable de publier (ioredis), sans imposer la dépendance aux paquets. */
+export interface Publisher {
+  publish(channel: string, message: string): Promise<number>;
+}
+
+/**
+ * Publie un évènement après la validation de la transaction qui l'a produit. Le temps réel est un
+ * confort : une panne de Redis ne fait pas échouer l'opération, le front garde ses relectures.
+ */
+export async function publishEvent(redis: Publisher, message: PublishedEvent): Promise<void> {
+  await redis.publish(eventsChannel, JSON.stringify(message)).catch(() => 0);
+}
 
 export function storeTimeZone(): string {
   return process.env.STORE_TIME_ZONE || 'Europe/Paris';

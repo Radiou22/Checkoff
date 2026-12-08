@@ -17,7 +17,7 @@ const admin = {
   username: testEnvironment.ADMIN_USERNAME,
 };
 
-function login(credentials = admin, ip = '10.0.0.1') {
+function login(credentials = admin, ip = '192.0.2.1') {
   return users.request('/internal/sessions', { body: { ...credentials, ip }, method: 'POST' });
 }
 
@@ -159,8 +159,8 @@ describe('service users', () => {
 
   it('limite les tentatives de connexion par adresse IP', async () => {
     const wrong = { ...admin, password: 'mauvais-mot-de-passe' };
-    for (let attempt = 0; attempt < 15; attempt += 1) await login(wrong, '10.9.9.9');
-    expect(await errorCode(await login(admin, '10.9.9.9'))).toBe('login_rate_limited');
-    expect((await login(admin, '10.9.9.10')).status).toBe(201);
+    for (let attempt = 0; attempt < 15; attempt += 1) await login(wrong, '198.51.100.9');
+    expect(await errorCode(await login(admin, '198.51.100.9'))).toBe('login_rate_limited');
+    expect((await login(admin, '198.51.100.10')).status).toBe(201);
   });
 });

@@ -66,16 +66,16 @@ class ArticlesController {
     return this.openFoodFacts.preview(code);
   }
 
-  @HttpCode(200)
-  @Post('scan')
-  scan(@Body() { gencod: code }: ArticleImportDto) {
-    return this.catalog.findScanned(code);
-  }
-
   @Delete(':gencod')
   @HttpCode(204)
   remove(@Param() { gencod: code }: GencodParam) {
     return this.catalog.remove(code);
+  }
+
+  @HttpCode(200)
+  @Post('scan')
+  scan(@Body() { gencod: code }: ArticleImportDto) {
+    return this.catalog.findScanned(code);
   }
 
   @Patch(':gencod')
