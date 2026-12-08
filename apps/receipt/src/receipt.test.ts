@@ -103,6 +103,25 @@ describe('microservice receipt', () => {
     expect(pdf.match(/\/Type \/Page\b/gu)).toHaveLength(1);
   });
 
+  it('rend le PDF d’une carte de fidélité et valide son code-barres', async () => {
+    const card = { code: '98012345678901234567', firstName: 'Camille', lastName: 'Martin' };
+    const generate = (code: string) =>
+      fetch(`${url}/internal/loyalty-card`, {
+        body: JSON.stringify({ ...card, code }),
+        headers: { 'content-type': 'application/json', 'x-checkoff-internal': internalToken },
+        method: 'POST',
+      });
+
+    const response = await generate(card.code);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/pdf');
+
+    const pdf = Buffer.from(await response.arrayBuffer()).toString('latin1');
+    expect(pdf).toMatch(/^%PDF-/u);
+    expect(pdf.match(/\/Type \/Page\b/gu)).toHaveLength(1);
+    expect((await generate('3760123456789')).status).toBe(400);
+  });
+
   it('pagine un long ticket en conservant la largeur du rouleau', async () => {
     const response = await render(ticket(80));
     expect(response.status).toBe(200);

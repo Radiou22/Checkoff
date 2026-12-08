@@ -1,8 +1,14 @@
 import type { SubmitEvent } from 'react';
 
-import type { Delivery, DocumentType, PaymentInput, SaleSummary } from '@checkoff/contracts';
+import type {
+  Delivery,
+  DocumentType,
+  LoyaltyInput,
+  PaymentInput,
+  SaleSummary,
+} from '@checkoff/contracts';
 
-import { displayPrice, formText } from './components.js';
+import { displayPrice, formText, LoyaltyFields, readLoyaltyFields } from './components.js';
 
 type Method = PaymentInput['method'];
 type Deliveries = Partial<Record<DocumentType, Delivery>>;
@@ -82,41 +88,54 @@ export function PaymentPanel({
 }
 
 export function LoyaltyPanel({
+  action,
   busy,
-  loyaltyCode,
+  createdCode,
   onAttach,
-  onDetach,
+  onCreate,
+  onDownload,
 }: Readonly<{
+  action: 'create' | 'download' | null;
   busy: boolean;
-  loyaltyCode: null | string;
-  onAttach: (code: string, email: string) => void;
-  onDetach: () => void;
+  createdCode: string;
+  onAttach: (code: string) => void;
+  onCreate: (input: LoyaltyInput) => void;
+  onDownload: () => void;
 }>) {
   function submit(event: SubmitEvent<HTMLFormElement>): void {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    onAttach(formText(data, 'code').trim(), formText(data, 'email').trim());
+    onCreate(readLoyaltyFields(new FormData(event.currentTarget)));
   }
 
   return (
-    <section aria-label="Carte de fidélité" className="panel subpanel">
+    <section aria-label="Carte de fidélité" className="panel subpanel loyalty-panel">
       <h2>Carte de fidélité</h2>
-      {loyaltyCode && <p>Carte associée : {loyaltyCode}</p>}
-      <form className="inline-form" onSubmit={submit}>
+      <form className="actions inline-form" key={createdCode} onSubmit={submit}>
+        <LoyaltyFields disabled={busy} />
+        <button aria-busy={action === 'create'} className="primary" disabled={busy}>
+          Créer la carte
+        </button>
+      </form>
+      {createdCode && (
+        <div className="actions">
+          <span>Code de la carte {createdCode}</span>
+          <button aria-busy={action === 'download'} disabled={busy} onClick={onDownload}>
+            Télécharger la carte
+          </button>
+        </div>
+      )}
+      <form
+        className="actions inline-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onAttach(formText(new FormData(event.currentTarget), 'code').trim());
+        }}
+      >
         <label className="field">
-          Code de carte
-          <input maxLength={64} name="code" pattern="[A-Za-z0-9_\u002D]+" required />
-        </label>
-        <label className="field">
-          E-mail (nouvelle carte)
-          <input maxLength={254} name="email" type="email" />
+          Code d’une carte existante
+          <input disabled={busy} maxLength={64} name="code" required />
         </label>
         <button disabled={busy}>Associer la carte</button>
-        {loyaltyCode && (
-          <button disabled={busy} onClick={onDetach} type="button">
-            Détacher
-          </button>
-        )}
       </form>
     </section>
   );

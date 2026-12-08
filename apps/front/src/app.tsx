@@ -5,6 +5,7 @@ import type { Article, Sale, User } from '@checkoff/contracts';
 import { ArticlesPage } from './admin-products.js';
 import { checkoutApi, login } from './api.js';
 import { LoginForm } from './components.js';
+import { LoyaltyCardsPage } from './loyalty-cards.js';
 import { currentPage, pages, usePage } from './navigation.js';
 import { Register } from './register.js';
 import { StockPage } from './stock-page.js';
@@ -108,6 +109,9 @@ export function App() {
             />
           )}
           {visiblePage === '/stock' && <StockPage api={connection.api} onExpired={exit} />}
+          {visiblePage === '/fidelite' && (
+            <LoyaltyCardsPage api={connection.api} onExpired={exit} />
+          )}
           {visiblePage === '/parametres' && <StoreSettings api={connection.api} onExpired={exit} />}
         </>
       ) : (

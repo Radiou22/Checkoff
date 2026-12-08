@@ -1,7 +1,14 @@
 import type { SubmitEvent } from 'react';
 import { useState } from 'react';
 
-import type { Article, BillingDetails, PricedArticle, Sale } from '@checkoff/contracts';
+import type {
+  Article,
+  BillingDetails,
+  LoyaltyCard,
+  LoyaltyInput,
+  PricedArticle,
+  Sale,
+} from '@checkoff/contracts';
 
 const euros = new Intl.NumberFormat('fr-FR', { currency: 'EUR', style: 'currency' });
 
@@ -307,6 +314,55 @@ export function LoginForm({
         Se connecter
       </button>
     </form>
+  );
+}
+
+export function readLoyaltyFields(data: FormData): LoyaltyInput {
+  return {
+    email: formText(data, 'email').trim(),
+    firstName: formText(data, 'firstName').trim(),
+    lastName: formText(data, 'lastName').trim(),
+  };
+}
+
+export function LoyaltyFields({
+  card,
+  disabled,
+}: Readonly<{ card?: LoyaltyCard; disabled: boolean }>) {
+  return (
+    <>
+      <label className="field">
+        Prénom
+        <input
+          defaultValue={card?.firstName ?? ''}
+          disabled={disabled}
+          maxLength={120}
+          name="firstName"
+          required
+        />
+      </label>
+      <label className="field">
+        Nom
+        <input
+          defaultValue={card?.lastName ?? ''}
+          disabled={disabled}
+          maxLength={120}
+          name="lastName"
+          required
+        />
+      </label>
+      <label className="field">
+        E-mail
+        <input
+          defaultValue={card?.email ?? ''}
+          disabled={disabled}
+          maxLength={254}
+          name="email"
+          required
+          type="email"
+        />
+      </label>
+    </>
   );
 }
 

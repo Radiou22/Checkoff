@@ -35,6 +35,11 @@ export function Register({
   const register = useRegister({ api, entryRef, exit, initialSale, onArticle });
   const { busy, cashMode, frozen, paid, panel, pending, sale } = register;
   const paying = panel === 'payment';
+  const customer = sale?.loyaltyCustomer;
+  const customerName =
+    customer?.firstName && customer.lastName
+      ? `${customer.firstName} ${customer.lastName}`
+      : sale?.loyaltyCode;
 
   return (
     <main className="register" hidden={!active}>
@@ -57,12 +62,13 @@ export function Register({
             <label className="field">
               {cashMode ? 'Montant reçu en espèces (€)' : 'Saisie du code-barres'}
               <input
-                disabled={busy || frozen || (paying && !cashMode)}
+                disabled={frozen || (paying && !cashMode)}
                 inputMode={cashMode ? 'decimal' : 'numeric'}
                 onChange={(event) => {
                   register.setEntry(event.target.value);
                 }}
-                placeholder={cashMode ? '0,00' : 'Scanner ou saisir un GENCOD'}
+                placeholder={cashMode ? '0,00' : 'Scanner ou saisir un code-barres'}
+                readOnly={busy}
                 ref={entryRef}
                 value={cashMode ? register.amount : register.scan}
               />
@@ -84,6 +90,7 @@ export function Register({
       {paid && (
         <section aria-label="Justificatifs" className="panel subpanel">
           <h2>Justificatifs</h2>
+          {customer && <p>Adresse d’envoi du client&nbsp;: {customer.email}</p>}
           <DocumentsPanel
             busy={busy}
             deliveries={register.deliveries}
@@ -109,10 +116,12 @@ export function Register({
       )}
       {panel === 'loyalty' && (
         <LoyaltyPanel
+          action={register.loyaltyAction}
           busy={busy}
-          loyaltyCode={sale?.loyaltyCode ?? null}
-          onAttach={register.attach}
-          onDetach={register.detach}
+          createdCode={register.createdCardCode}
+          onAttach={register.attachCard}
+          onCreate={register.createCard}
+          onDownload={register.downloadCard}
         />
       )}
       {panel === 'history' && (
@@ -136,19 +145,36 @@ export function Register({
         <button disabled={busy} onClick={register.closeRegister}>
           Clôturer la caisse
         </button>
-        {pending ? (
-          <button className="primary checkout-action" disabled={busy} onClick={register.resume}>
-            Reprendre l’encaissement
-          </button>
-        ) : (
-          <button
-            className="primary checkout-action"
-            disabled={busy || paid || !sale?.lines.length}
-            onClick={register.startPayment}
-          >
-            Encaisser {displayPrice(sale?.totals.totalCents ?? 0)}
-          </button>
-        )}
+        <div className="actions command-end">
+          {customerName && (
+            <div className="customer-badge">
+              <span>{customerName}</span>
+              {!frozen && (
+                <button
+                  aria-label="Dissocier le client de la vente"
+                  disabled={busy || paying}
+                  onClick={register.detach}
+                  type="button"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
+          {pending ? (
+            <button className="primary checkout-action" disabled={busy} onClick={register.resume}>
+              Reprendre l’encaissement
+            </button>
+          ) : (
+            <button
+              className="primary checkout-action"
+              disabled={busy || paid || !sale?.lines.length}
+              onClick={register.startPayment}
+            >
+              Encaisser {displayPrice(sale?.totals.totalCents ?? 0)}
+            </button>
+          )}
+        </div>
       </footer>
     </main>
   );

@@ -55,23 +55,49 @@ it('transmet le mode de paiement choisi, la validation et le retour', () => {
   expect(onBack).toHaveBeenCalledOnce();
 });
 
-it('associe une carte saisie et détache la carte de la vente', () => {
+it('crée une carte à partir du nom et de l’e-mail, puis propose son téléchargement', () => {
   const onAttach = vi.fn();
-  const onDetach = vi.fn();
-  render(
-    <LoyaltyPanel busy={false} loyaltyCode="CARTE-1" onAttach={onAttach} onDetach={onDetach} />,
+  const onCreate = vi.fn();
+  const onDownload = vi.fn();
+  const { rerender } = render(
+    <LoyaltyPanel
+      action={null}
+      busy={false}
+      createdCode=""
+      onAttach={onAttach}
+      onCreate={onCreate}
+      onDownload={onDownload}
+    />,
   );
 
-  expect(screen.getByText('Carte associée : CARTE-1')).toBeTruthy();
-  fireEvent.change(screen.getByLabelText('Code de carte'), { target: { value: 'CARTE-2' } });
-  fireEvent.change(screen.getByLabelText('E-mail (nouvelle carte)'), {
-    target: { value: ' client@example.com ' },
+  fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: 'Camille' } });
+  fireEvent.change(screen.getByLabelText('Nom'), { target: { value: 'Martin' } });
+  fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'client@example.com' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
+  expect(onCreate).toHaveBeenCalledWith({
+    email: 'client@example.com',
+    firstName: 'Camille',
+    lastName: 'Martin',
+  });
+
+  rerender(
+    <LoyaltyPanel
+      action={null}
+      busy={false}
+      createdCode="98012345678901234567"
+      onAttach={onAttach}
+      onCreate={onCreate}
+      onDownload={onDownload}
+    />,
+  );
+  expect(screen.getByText('Code de la carte 98012345678901234567')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Télécharger la carte' }));
+  expect(onDownload).toHaveBeenCalledOnce();
+  fireEvent.change(screen.getByLabelText('Code d’une carte existante'), {
+    target: { value: 'CARTE-1' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Associer la carte' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Détacher' }));
-
-  expect(onAttach).toHaveBeenCalledWith('CARTE-2', 'client@example.com');
-  expect(onDetach).toHaveBeenCalledOnce();
+  expect(onAttach).toHaveBeenCalledWith('CARTE-1');
 });
 
 it('liste les ventes récentes et ouvre celle choisie', () => {
