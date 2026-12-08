@@ -4,6 +4,7 @@ import type { Article, Sale } from '@checkoff/contracts';
 
 import { CameraScanner } from './camera-scanner.js';
 import { ArticleCard, Basket, BillingForm, Catalog, displayPrice, Keypad } from './components.js';
+import type { Live } from './live.js';
 import {
   DocumentsPanel,
   HistoryPanel,
@@ -22,6 +23,7 @@ export function Register({
   articles,
   exit,
   initialSale,
+  live,
   onArticle,
 }: Readonly<{
   active: boolean;
@@ -29,10 +31,11 @@ export function Register({
   articles: Article[];
   exit: (message?: string) => void;
   initialSale: null | Sale;
+  live: Live;
   onArticle: (article: Article) => void;
 }>) {
   const entryRef = useRef<HTMLInputElement>(null);
-  const register = useRegister({ api, entryRef, exit, initialSale, onArticle });
+  const register = useRegister({ api, entryRef, exit, initialSale, live, onArticle });
   const { busy, cashMode, frozen, paid, panel, pending, sale } = register;
   const paying = panel === 'payment';
 

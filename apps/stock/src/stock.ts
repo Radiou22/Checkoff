@@ -26,8 +26,8 @@ import {
   uuid,
 } from '@checkoff/contracts';
 import type { Queryable } from '@checkoff/infra';
-import { Database } from '@checkoff/infra';
-import { healthController, InternalGuard, Migrations } from '@checkoff/service';
+import { Database, publishEvent } from '@checkoff/infra';
+import { healthController, InternalGuard, Migrations, SharedRedis } from '@checkoff/service';
 
 type Lines = z.infer<typeof stockLines>['lines'];
 
@@ -82,7 +82,10 @@ async function shortage(db: Queryable, lines: Lines, lock: boolean): Promise<voi
  */
 @Injectable()
 export class StockService {
-  constructor(private readonly db: Database) {}
+  constructor(
+    private readonly db: Database,
+    private readonly redis: SharedRedis,
+  ) {}
 
   /**
    * Contrôle avant paiement. Si la sortie de cette vente est déjà enregistrée (réponse perdue
@@ -105,7 +108,7 @@ export class StockService {
 
   /** Sortie des articles d'une vente payée, une seule fois par vente même si l'appel est rejoué. */
   async exit(saleId: string, lines: Lines): Promise<void> {
-    await this.db.transaction(async (tx) => {
+    const moved = await this.db.transaction(async (tx) => {
       const { rowCount } = await tx.query(
         'INSERT INTO stock_movements (sale_id, lines) VALUES ($1,$2) ON CONFLICT DO NOTHING',
         [saleId, JSON.stringify(normalized(lines))],
@@ -118,16 +121,20 @@ export class StockService {
           [saleId],
         );
         if (!sameLines(movement?.lines ?? null, lines)) throw mismatch();
-        return;
+        return [];
       }
       // Verrous pris dans l'ordre des GENCOD : deux ventes concurrentes ne s'interbloquent pas.
       await shortage(tx, lines, true);
-      await tx.query(
+      const { rows } = await tx.query<Stock>(
         `UPDATE inventory i SET on_hand = i.on_hand - line.quantity
-         FROM unnest($1::text[], $2::integer[]) AS line(gencod,quantity) WHERE i.gencod = line.gencod`,
+         FROM unnest($1::text[], $2::integer[]) AS line(gencod,quantity) WHERE i.gencod = line.gencod
+         RETURNING i.gencod, i.on_hand AS "onHand", 0 AS reserved, i.on_hand AS available`,
         [lines.map((line) => line.gencod), lines.map((line) => line.quantity)],
       );
+      return rows;
     });
+    // Après la validation : les autres caisses voient le stock restant sans recharger la page.
+    for (const stock of moved) await this.announce(stock);
   }
 
   async find(code: string): Promise<Stock> {
@@ -170,7 +177,10 @@ export class StockService {
       `UPDATE inventory SET on_hand=$2 WHERE gencod=$1 AND on_hand=$3 RETURNING ${stockColumns}`,
       [code, onHand, expectedOnHand],
     );
-    if (stock) return stock;
+    if (stock) {
+      await this.announce(stock);
+      return stock;
+    }
 
     const current = await this.find(code);
     throw new DomainError(
@@ -178,6 +188,10 @@ export class StockService {
       'stock_changed',
       `Le stock a changé pendant la saisie : il est maintenant de ${current.onHand}. Vérifie la quantité puis enregistre à nouveau.`,
     );
+  }
+
+  private announce(stock: Stock): Promise<void> {
+    return publishEvent(this.redis.client, { cashierId: null, event: { stock, type: 'stock' } });
   }
 }
 
@@ -227,6 +241,12 @@ class StockController {
 
 @Module({
   controllers: [healthController('stock'), StockController],
-  providers: [Database, Migrations, StockService, { provide: APP_GUARD, useClass: InternalGuard }],
+  providers: [
+    Database,
+    Migrations,
+    SharedRedis,
+    StockService,
+    { provide: APP_GUARD, useClass: InternalGuard },
+  ],
 })
 export class StockModule {}

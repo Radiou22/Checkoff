@@ -19,6 +19,7 @@ import {
   importArticle,
   importedArticle,
   invoice,
+  liveEvent,
   login,
   loyaltyInput,
   loyaltyLink,
@@ -118,6 +119,10 @@ export class InvoiceDto extends createZodDto(invoice) {}
 export class DeliveryDto extends createZodDto(delivery) {}
 
 export class ErrorDto extends createZodDto(errorEnvelope) {}
+
+export class DeliveryEventDto extends createZodDto(liveEvent.options[0]) {}
+
+export class StockEventDto extends createZodDto(liveEvent.options[1]) {}
 
 export class ClosingReportsDto extends createZodDto(page(closingReport)) {}
 
