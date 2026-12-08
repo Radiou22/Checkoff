@@ -84,7 +84,7 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       return Response.json(item);
     }
     if (path === '/api/checkouts' && method === 'GET')
-      return Response.json({ items: [], nextAfter: null });
+      return Response.json({ items: current.status === 'paid' ? [current] : [], nextAfter: null });
     if (path === '/api/checkouts' && method === 'POST')
       return Response.json(current, { status: 201 });
     if (path === checkout + '/lines/' + item.gencod) {
@@ -163,6 +163,7 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
     }
     if (path === checkout + '/invoice') {
       expect(input).toEqual({ address: 'Paris', name: 'Client Test' });
+      current = { ...current, invoiceIssued: true };
       return Response.json({
         address: 'Paris',
         issuedAt: date,
@@ -227,7 +228,9 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   fireEvent.click(await screen.findByRole('button', { name: 'Vérifier l’envoi du ticket' }));
   expect((await screen.findByRole('status')).textContent).toBe('Justificatif envoyé.');
 
-  fireEvent.click(screen.getByRole('button', { name: 'Facture' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Préparer la facture' }));
+  expect(screen.queryByRole('button', { name: 'Envoyer la facture' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Télécharger la facture' })).toBeNull();
   fireEvent.change(screen.getByLabelText('Nom du client'), { target: { value: 'Client Test' } });
   fireEvent.change(screen.getByLabelText('Adresse de facturation'), { target: { value: 'Paris' } });
   fireEvent.click(screen.getByRole('button', { name: 'Émettre la facture' }));
@@ -239,6 +242,14 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   await waitFor(() => {
     expect(calls).toContain('POST ' + checkout + '/documents/invoice/email');
   });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Ventes récentes' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Encaissée/u }));
+  await waitFor(() => {
+    expect(screen.queryByRole('region', { name: 'Ventes récentes' })).toBeNull();
+  });
+  expect(screen.getByRole('button', { name: 'Télécharger la facture' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Préparer la facture' })).toBeNull();
 });
 
 it('fige la vente après une coupure pendant l’encaissement et la reprend à l’identique', async () => {

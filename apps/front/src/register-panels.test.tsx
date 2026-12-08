@@ -126,20 +126,20 @@ it('propose les justificatifs et suit l’envoi en attente', () => {
       busy={false}
       deliveries={{ invoice: { ...delivery, status: 'sent' }, ticket: delivery }}
       hasCard
-      invoiceOpen
+      invoiceIssued
       onDownload={onDownload}
       onEmail={onEmail}
       onToggleInvoice={onToggleInvoice}
+      showBillingForm={false}
     />,
   );
 
   fireEvent.click(screen.getByRole('button', { name: 'Télécharger le ticket' }));
   fireEvent.click(screen.getByRole('button', { name: 'Télécharger la facture' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Facture' }));
   fireEvent.click(screen.getByRole('button', { name: 'Vérifier l’envoi du ticket' }));
 
   expect(onDownload.mock.calls).toEqual([['ticket'], ['invoice']]);
-  expect(onToggleInvoice).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('button', { name: 'Préparer la facture' })).toBeNull();
   expect(onEmail).toHaveBeenCalledWith('ticket');
   expect(
     screen.getByRole<HTMLButtonElement>('button', { name: 'Envoyer la facture' }).disabled,

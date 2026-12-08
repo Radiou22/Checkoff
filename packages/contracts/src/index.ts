@@ -193,6 +193,7 @@ export const saleSummary = z.object({
 });
 
 export const sale = saleSummary.extend({
+  invoiceIssued: z.boolean().optional(),
   lines: z.array(line),
   loyaltyCustomer: z
     .object({ email, firstName: name.nullable(), lastName: name.nullable() })

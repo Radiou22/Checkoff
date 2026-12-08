@@ -175,7 +175,13 @@ export class SalesService {
   }
 
   async find(id: string, actor: User): Promise<Sale> {
-    return this.db.transaction(async (tx) => saleDetails(tx, await readSale(tx, id, actor, true)));
+    return this.db.transaction(async (tx) => {
+      const row = await readSale(tx, id, actor, true);
+      const sale = await saleDetails(tx, row);
+      const invoice = row.paidAt ? await readInvoice(tx, id) : null;
+
+      return { ...sale, invoiceIssued: invoice !== null };
+    });
   }
 
   async issueInvoice(id: string, input: BillingDetails, actor: User) {
