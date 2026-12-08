@@ -266,7 +266,11 @@ it('reprend un panier ouvert et clôture la session', async () => {
     if (path === '/api/articles') return Response.json({ items: [item], nextAfter: null });
     if (path === '/api/checkouts') return Response.json({ items: [summary], nextAfter: null });
     if (path === '/api/checkouts/' + saleId) return Response.json(current);
-    if (path === '/api/auth/logout') return new Response(null, { status: 204 });
+    if (path === '/api/registers/close')
+      return Response.json(
+        { closedAt: date, id: deliveryId, openedAt: date, status: 'queued' },
+        { status: 202 },
+      );
     throw new Error('Unexpected request: ' + path);
   });
   vi.stubGlobal('fetch', request);
@@ -286,6 +290,8 @@ it('reprend un panier ouvert et clôture la session', async () => {
   expect(await screen.findByRole('region', { name: 'Ventes récentes' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Clôturer la caisse' }));
   expect(await screen.findByRole('heading', { name: 'Connexion à la caisse' })).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toContain('Caisse clôturée');
+  expect(request).toHaveBeenCalledWith('/api/registers/close', expect.anything());
 });
 
 it('ajoute le code caméra une seule fois tant qu’il reste visible et libère la caméra au paiement', async () => {

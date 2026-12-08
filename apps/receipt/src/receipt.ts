@@ -19,9 +19,15 @@ import nodemailer from 'nodemailer';
 import PDFDocument from 'pdfkit';
 
 import type { Receipt } from '@checkoff/contracts';
-import { receipt, receiptEmail } from '@checkoff/contracts';
-import { instanceId, required } from '@checkoff/infra';
+import {
+  closingReportEmail,
+  receipt,
+  receiptEmail,
+  registerReportEmail,
+} from '@checkoff/contracts';
+import { businessDateOf, instanceId, required } from '@checkoff/infra';
 
+import { closingDay, renderClosingReport, renderRegisterReport } from './closing.js';
 import { money, percent } from './formatting.js';
 import { renderTicket } from './ticket.js';
 
@@ -114,22 +120,64 @@ export class ReceiptMailer implements OnModuleDestroy {
     if (!parsed.success || !parsed.data.receipt.sale.payment)
       throw new BadRequestException('Envoi invalide.');
     const { messageId, receipt: document, to } = parsed.data;
-    const pdf = await pdfBuffer(render(document));
+    return this.mail({
+      filename: `${document.type}-${document.sale.id}.pdf`,
+      messageId,
+      pdf: render(document),
+      subject: document.type === 'ticket' ? 'Votre ticket de caisse' : 'Votre facture',
+      text: 'Votre document Checkoff est en pièce jointe.',
+      to,
+    });
+  }
+
+  /** Rapport de clôture d'une journée, envoyé à la direction du magasin. */
+  async sendClosingReport(input: unknown): Promise<{ accepted: true }> {
+    const parsed = closingReportEmail.safeParse(input);
+    if (!parsed.success) throw new BadRequestException('Rapport invalide.');
+    const { messageId, report, storeName, to } = parsed.data;
+    return this.mail({
+      filename: `cloture-${report.businessDate}.pdf`,
+      messageId,
+      pdf: renderClosingReport(report, storeName),
+      subject: `Clôture de caisse du ${closingDay(report.businessDate)}`,
+      text: `Le rapport de clôture de ${storeName} est en pièce jointe.`,
+      to,
+    });
+  }
+
+  /** Rapport d'une caisse clôturée par son caissier, envoyé à la direction du magasin. */
+  async sendRegisterReport(input: unknown): Promise<{ accepted: true }> {
+    const parsed = registerReportEmail.safeParse(input);
+    if (!parsed.success) throw new BadRequestException('Rapport invalide.');
+    const { messageId, report, storeName, to } = parsed.data;
+    return this.mail({
+      filename: `cloture-caisse-${report.id}.pdf`,
+      messageId,
+      pdf: renderRegisterReport(report, storeName),
+      subject: `Clôture de la caisse de ${report.cashier} du ${closingDay(businessDateOf(Date.parse(report.closedAt)))}`,
+      text: `Le rapport de clôture de la caisse de ${report.cashier} (${storeName}) est en pièce jointe.`,
+      to,
+    });
+  }
+
+  private async mail(message: {
+    filename: string;
+    messageId: string;
+    pdf: PDFKit.PDFDocument;
+    subject: string;
+    text: string;
+    to: string;
+  }): Promise<{ accepted: true }> {
+    const content = await pdfBuffer(message.pdf);
     const info = await this.transport
       .sendMail({
-        attachments: [
-          {
-            content: pdf,
-            contentType: 'application/pdf',
-            filename: `${document.type}-${document.sale.id}.pdf`,
-          },
-        ],
+        attachments: [{ content, contentType: 'application/pdf', filename: message.filename }],
         from: this.from,
-        // Message-ID stable pour toutes les tentatives d'une même génération d'envoi.
-        messageId,
-        subject: document.type === 'ticket' ? 'Votre ticket de caisse' : 'Votre facture',
-        text: 'Votre document Checkoff est en pièce jointe.',
-        to: { address: to, name: '' },
+        // Message-ID stable pour toutes les tentatives d'un même envoi.
+        messageId: message.messageId,
+        subject: message.subject,
+        text: message.text,
+        to: { address: message.to, name: '' },
       })
       .catch(() => null);
     if (!info?.accepted.length)
@@ -143,6 +191,16 @@ class ReceiptController {
   private readonly secret = Buffer.from(required('INTERNAL_TOKEN', 32));
 
   constructor(private readonly mailer: ReceiptMailer) {}
+
+  @HttpCode(200)
+  @Post('internal/reports/closing/email')
+  closingReport(
+    @Headers('x-checkoff-internal') token: string | undefined,
+    @Body() payload: unknown,
+  ) {
+    this.authorize(token);
+    return this.mailer.sendClosingReport(payload);
+  }
 
   @HttpCode(200)
   @Post('internal/receipt/email')
@@ -173,6 +231,16 @@ class ReceiptController {
   @Get('health')
   health() {
     return { instance: instanceId(), service: 'receipt', status: 'ok' };
+  }
+
+  @HttpCode(200)
+  @Post('internal/reports/register/email')
+  registerReport(
+    @Headers('x-checkoff-internal') token: string | undefined,
+    @Body() payload: unknown,
+  ) {
+    this.authorize(token);
+    return this.mailer.sendRegisterReport(payload);
   }
 
   private authorize(token: string | undefined): void {

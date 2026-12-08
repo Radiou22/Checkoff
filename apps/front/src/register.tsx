@@ -1,0 +1,155 @@
+import { useRef } from 'react';
+
+import type { Article, Sale } from '@checkoff/contracts';
+
+import { CameraScanner } from './camera-scanner.js';
+import { ArticleCard, Basket, BillingForm, Catalog, displayPrice, Keypad } from './components.js';
+import {
+  DocumentsPanel,
+  HistoryPanel,
+  LoyaltyPanel,
+  Messages,
+  PaymentPanel,
+  PendingNotice,
+} from './register-panels.js';
+import type { Api } from './use-register.js';
+import { useRegister } from './use-register.js';
+
+/** Écran de caisse : assemble les composants d'affichage autour de l'état de `useRegister`. */
+export function Register({
+  active,
+  api,
+  articles,
+  exit,
+  initialSale,
+  onArticle,
+}: Readonly<{
+  active: boolean;
+  api: Api;
+  articles: Article[];
+  exit: (message?: string) => void;
+  initialSale: null | Sale;
+  onArticle: (article: Article) => void;
+}>) {
+  const entryRef = useRef<HTMLInputElement>(null);
+  const register = useRegister({ api, entryRef, exit, initialSale, onArticle });
+  const { busy, cashMode, frozen, paid, panel, pending, sale } = register;
+  const paying = panel === 'payment';
+
+  return (
+    <main className="register" hidden={!active}>
+      <div className="workspace">
+        <Catalog
+          choose={register.choose}
+          disabled={busy || frozen || paying}
+          items={articles}
+          selected={register.selected?.gencod}
+        />
+        <div className="center">
+          <ArticleCard article={register.selected} />
+          <form
+            className="scan-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              register.enter();
+            }}
+          >
+            <label className="field">
+              {cashMode ? 'Montant reçu en espèces (€)' : 'Saisie du code-barres'}
+              <input
+                disabled={busy || frozen || (paying && !cashMode)}
+                inputMode={cashMode ? 'decimal' : 'numeric'}
+                onChange={(event) => {
+                  register.setEntry(event.target.value);
+                }}
+                placeholder={cashMode ? '0,00' : 'Scanner ou saisir un GENCOD'}
+                ref={entryRef}
+                value={cashMode ? register.amount : register.scan}
+              />
+            </label>
+          </form>
+          {active && !frozen && !paying && (
+            <CameraScanner onCode={register.scanFromCamera} paused={busy} />
+          )}
+          <Keypad
+            decimal={cashMode}
+            disabled={busy || frozen || (paying && !cashMode)}
+            onKey={register.keypress}
+          />
+        </div>
+        <Basket busy={busy || paying || pending !== null} change={register.change} sale={sale} />
+      </div>
+      <Messages error={register.error} notice={register.notice} />
+      {pending && <PendingNotice pending={pending} />}
+      {paid && (
+        <section aria-label="Justificatifs" className="panel subpanel">
+          <h2>Justificatifs</h2>
+          <DocumentsPanel
+            busy={busy}
+            deliveries={register.deliveries}
+            hasCard={Boolean(sale?.loyaltyCode)}
+            invoiceOpen={register.invoiceOpen}
+            onDownload={register.download}
+            onEmail={register.email}
+            onToggleInvoice={register.toggleInvoice}
+          />
+          {register.showBillingForm && <BillingForm disabled={busy} submit={register.issue} />}
+        </section>
+      )}
+      {paying && (
+        <PaymentPanel
+          busy={busy}
+          method={register.method}
+          onBack={() => {
+            register.setPanel(null);
+          }}
+          onMethod={register.setMethod}
+          onPay={register.pay}
+        />
+      )}
+      {panel === 'loyalty' && (
+        <LoyaltyPanel
+          busy={busy}
+          loyaltyCode={sale?.loyaltyCode ?? null}
+          onAttach={register.attach}
+          onDetach={register.detach}
+        />
+      )}
+      {panel === 'history' && (
+        <HistoryPanel busy={busy} onChoose={register.openSale} sales={register.recent} />
+      )}
+      <footer className="panel actions command-bar">
+        <button
+          disabled={busy || frozen || paying}
+          onClick={() => {
+            register.togglePanel('loyalty');
+          }}
+        >
+          Fidélité
+        </button>
+        <button disabled={busy || paying} onClick={register.newSale}>
+          Nouvelle vente
+        </button>
+        <button disabled={busy || paying} onClick={register.toggleHistory}>
+          Ventes récentes
+        </button>
+        <button disabled={busy} onClick={register.closeRegister}>
+          Clôturer la caisse
+        </button>
+        {pending ? (
+          <button className="primary checkout-action" disabled={busy} onClick={register.resume}>
+            Reprendre l’encaissement
+          </button>
+        ) : (
+          <button
+            className="primary checkout-action"
+            disabled={busy || paid || !sale?.lines.length}
+            onClick={register.startPayment}
+          >
+            Encaisser {displayPrice(sale?.totals.totalCents ?? 0)}
+          </button>
+        )}
+      </footer>
+    </main>
+  );
+}

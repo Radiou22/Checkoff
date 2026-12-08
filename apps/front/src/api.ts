@@ -16,6 +16,7 @@ import {
   invoice,
   loyaltyResult,
   page,
+  registerClosed,
   sale,
   saleSummary,
   session,
@@ -93,6 +94,7 @@ export function checkoutApi(token: string) {
   const { all, json, response } = http(token);
   return {
     articles: () => all(article, '/articles'),
+    closeRegister: () => json(registerClosed, '/registers/close', 'POST'),
     create: () => json(sale, '/checkouts', 'POST'),
     createArticle: (input: ArticleCreate) => json(article, '/articles', 'POST', input),
     createCard: (code: string, email: string) =>
@@ -108,7 +110,6 @@ export function checkoutApi(token: string) {
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'PUT', { quantity }),
     link: (id: string, code: null | string) =>
       json(sale, checkout(id) + '/loyalty-card', 'PUT', { code }),
-    logout: () => response('/auth/logout', 'POST'),
     pay: (id: string, body: PaymentInput) => json(sale, checkout(id) + '/finalize', 'POST', body),
     pdf: async (id: string, type: DocumentType) => {
       const file = await response(document(id, type), 'GET');

@@ -14,9 +14,13 @@ flowchart LR
   Articles -->|"HTTPS"| OFF["Open Food Facts"]
   API & Users & Articles & Stock & Payment --> PG[("PostgreSQL principale")]
   API & Users & Articles --> Redis[("Redis")]
-  Worker["Job runner NestJS (2 réplicas)"] -->|"Outbox et suivi"| PG
+  Worker["Job runner receipt-email (2 réplicas)"] -->|"Outbox et suivi"| PG
   Worker -->|"BullMQ"| Redis
   Worker -->|"Envoi d'un justificatif"| Receipt
+  Reports["Job runner closing-report (2 réplicas)"] -->|"Ventes du jour, rapport"| PG
+  Reports -->|"Planification BullMQ"| Redis
+  Reports -->|"Envoi du rapport"| Receipt
+  API -->|"Demande de rapport"| Redis
   Receipt -->|"SMTP"| Mail["Mailpit ou serveur SMTP"]
 ```
 
@@ -33,7 +37,7 @@ L’authentification se fait à la passerelle. Pour chaque route `/api/*` sauf l
 | `apps/stock`      | Quantités, corrections avec contrôle de la valeur affichée, contrôle de disponibilité et sortie idempotente des articles d’une vente.                   | `inventory`, `stock_movements`                                                                    |
 | `apps/payment`    | Paiement par carte uniquement (prestataire simulé), référence de paiement, paiement rejouable par vente, annulation par vente.                          | `payment_attempts`                                                                                |
 | `apps/receipt`    | Rendu PDF des tickets et factures à partir d’un instantané de vente, et envoi par mail (SMTP) avec le PDF en pièce jointe.                              | —                                                                                                 |
-| `apps/job-runner` | Publication depuis PostgreSQL, file BullMQ, nouvelles tentatives et suivi des envois confiés au service receipt.                                        | lit `deliveries` et les ventes                                                                    |
+| `apps/job-runner` | Files BullMQ choisies par `JOB_QUEUES` : envois de justificatifs (outbox, reprises, suivi) et rapports de clôture (journée du magasin et caisses).      | lit `deliveries` et les ventes, écrit `closing_reports` et `register_closings`                    |
 
 Toutes les applications partagent la base PostgreSQL principale ; chacune n’y lit et n’écrit que ses tables. Au démarrage, chaque service applique les migrations manquantes sous le même verrou consultatif : une seule instance les exécute, même quand tous les réplicas démarrent ensemble.
 
@@ -52,7 +56,7 @@ Les contrats Zod et les calculs en centimes sont dans `packages/contracts`. Les 
   Si le service stock confirme à l’étape 3 qu’il manque des articles (`409 insufficient_stock`, rien n’a été sorti), l’API annule le paiement carte accepté (compensation) et répond `409`. Si le résultat de la sortie est inconnu (coupure, délai dépassé, erreur du service), l’API garde le paiement et répond `503` : le stock a peut-être déjà été sorti. Rejouer la même requête reprend alors l’encaissement. Le contrôle de l’étape 1 laisse passer une vente dont la sortie est déjà enregistrée, le paiement et la sortie ne sont pas refaits, et la vente est close. Pour que ce rejeu porte sur les articles déjà payés et sortis, l’API fige le panier dès le début de l’encaissement (`sales.checkout_started_at`) : tant que la vente n’est pas payée, modifier ou retirer une ligne est refusé (`409 checkout_in_progress`). La demande de paiement (mode et montant présenté) est enregistrée au même moment (`sales.checkout_attempt`) : un rejeu avec un autre mode ou un autre montant est refusé (`409 payment_attempt_conflict`), pour qu’un débit carte déjà accepté ne reste pas actif pendant que la vente est close en espèces. Le panier et la demande ne sont libérés que sur un refus confirmé (panier vide, paiement refusé, stock insuffisant), quand rien n’a été sorti du stock. Sur un stock insuffisant, au premier essai comme au rejeu, l’API demande d’abord au service payment d’annuler le débit carte accepté pour cette vente : le débit a pu être accepté lors d’un essai dont la réponse s’est perdue. Si cette annulation échoue, l’API répond `503` et la vente reste figée jusqu’au prochain rejeu. La vente expose la demande en cours (`pendingPayment`) : la caisse grise alors le panier et propose « Reprendre l’encaissement » avec le mode et le montant d’origine. Le service stock garde aussi les lignes de chaque sortie dans `stock_movements` et refuse un rejeu dont les lignes diffèrent (`409 stock_exit_mismatch`). Un paiement carte porte une référence `PAY-…` attribuée par le service payment, imprimée sur le ticket et la facture ; un règlement en espèces n’en a pas. Un index unique partiel interdit un deuxième paiement accepté et non annulé sur la même vente. Un paiement carte refusé est historisé ; un paiement refusé laisse le panier ouvert.
 
 - `invoices` associe un seul numéro de facture à une vente. `deliveries` associe un seul suivi à une vente et à un type de document. Sa clé étrangère de vente évite la duplication. Le retrait d’une carte supprime l’association avec les ventes et bloque les futurs envois.
-- Les comptes utilisent des mots de passe hachés avec scrypt et des JWT de huit heures. Pour chaque requête, la passerelle fait vérifier le jeton par le service users, qui contrôle la signature puis la session en base ; l’API applique ensuite le rôle. Une déconnexion ou désactivation révoque l’accès sur tous les réplicas. Les requêtes SQL utilisent des paramètres préparés.
+- Les comptes utilisent des mots de passe hachés avec scrypt et des JWT de huit heures. Pour chaque requête, la passerelle fait vérifier le jeton par le service users, qui contrôle la signature puis la session ; l’API applique ensuite le rôle. Pour ne pas interroger PostgreSQL à chaque requête, la session vérifiée est gardée 60 secondes dans Redis (`checkoff:session:<jti>`). Une déconnexion ou une désactivation supprime la session en base puis écrit à sa place un marqueur `revoked`, que le cache ne peut pas écraser (`SET NX`) : le jeton est refusé dès la requête suivante, sur tous les réplicas. Passé 60 secondes, la vérification relit PostgreSQL, qui reste la référence ; si Redis est indisponible, elle lit directement PostgreSQL. Les requêtes SQL utilisent des paramètres préparés.
 
 Le schéma détaillé, les index et les mécanismes de concurrence sont décrits dans [Base de données](base-de-donnees.md). L’initialisation PostgreSQL est dans `infra/db/001-init.sql` et s’exécute lors de la création du volume. L’ancienne version SQLite a un schéma distinct. Les données SQLite éventuelles ne sont pas importées par cette initialisation.
 
@@ -61,15 +65,26 @@ Le schéma détaillé, les index et les mécanismes de concurrence sont décrits
 | Clés                                   | Rôle                                                                                                                                                         |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `checkoff:login:<minute>:<ip-hash>`    | Compte de tentatives de connexion partagé entre toutes les instances, expirant après 65 secondes.                                                            |
+| `checkoff:session:<jti>`               | Session vérifiée (acteur en JSON) pendant 60 secondes, ou marqueur `revoked` écrit à la déconnexion et à la désactivation du compte.                         |
 | `checkoff:catalog:<revision>:<gencod>` | Cache de fiche article, expirant après cinq minutes. La modification du catalogue incrémente la révision dans la même transaction SQL que l’article.         |
 | `checkoff:openfoodfacts:requests`      | Ensemble trié des lectures Open Food Facts de la dernière minute, partagé par les réplicas : au-delà de 15, l’import répond `429`. Expire après 61 secondes. |
 | `checkoff:queue:receipt-email:*`       | Clés BullMQ de la file d’envoi des tickets et factures. Redis persiste ces données via AOF.                                                                  |
+| `checkoff:queue:closing-report:*`      | Clés BullMQ de la file des rapports de clôture, dont le planificateur `daily-closing` (un seul, quel que soit le nombre d’instances).                        |
+
+| File             | Déposée par                                                                                                | Traitement                                                                                        | Pourquoi une file                                                                                      |
+| ---------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `receipt-email`  | Le job runner, depuis l’outbox `deliveries` alimentée par l’API                                            | Rendu du ticket ou de la facture et envoi SMTP par le service receipt                             | L’envoi dépend d’un serveur SMTP lent ou indisponible : la caisse répond tout de suite, avec reprises. |
+| `closing-report` | Le planificateur BullMQ chaque soir (`CLOSING_REPORT_CRON`), un administrateur, ou la clôture d’une caisse | Calcul des ventes de la journée, enregistrement dans `closing_reports`, PDF envoyé à la direction | Calcul sur toutes les ventes du jour, déclenché à heure fixe sans dépendre d’une requête HTTP.         |
 
 `POST /api/checkouts/:id/documents/:type/email` inscrit la tâche durable et retourne `202`. La même URL en `GET` expose l’état `pending`, `sent` ou `failed`. Les diffuseurs sélectionnent les demandes prêtes avec `FOR UPDATE SKIP LOCKED`. L’identifiant Redis combine l’identifiant SQL et le numéro de génération, ce qui déduplique les publications concurrentes. Après un échec définitif, un nouveau POST démarre une nouvelle génération.
 
 Les workers vérifient la génération sous verrou, rechargent le destinataire, demandent l’envoi au service receipt puis enregistrent le résultat. Un service receipt injoignable laisse l’envoi en attente d’une nouvelle tentative. BullMQ effectue jusqu’à quatre tentatives avec délai exponentiel. Le Message-ID reste stable pour les tentatives d’une même génération. Comme pour tout envoi SMTP, un arrêt entre l’acceptation du mail par le serveur et la confirmation en base peut produire une nouvelle livraison. Le justificatif PDF reste disponible.
 
-Par défaut, `WORKER_MODE=both` active la publication et le traitement. Les valeurs `dispatch` et `email` permettent d’affecter ces rôles à des instances différentes. `WORKER_CONCURRENCY` règle le nombre de traitements par instance.
+Le rapport de clôture porte sur une journée du magasin, dans le fuseau `STORE_TIME_ZONE`. Chaque soir à 22 h (`CLOSING_REPORT_CRON`, `0 22 * * *` par défaut), le planificateur BullMQ dépose une tâche. Il est enregistré sous l’identifiant fixe `daily-closing` : les réplicas qui démarrent le mettent à jour sans le dupliquer, et une seule instance traite chaque tâche. Un administrateur peut aussi demander une journée avec `POST /api/reports/closing` (`202`). L’identifiant de tâche `closing-<date>` évite les doublons tant qu’une demande est en attente. Le job runner calcule les totaux HT, la TVA par taux et le montant par mode de paiement, enregistre le rapport, puis le service receipt envoie le PDF à `CLOSING_REPORT_TO`. Un nouveau calcul de la même journée remplace l’ancien. `GET /api/reports/closing` liste les rapports.
+
+Chaque caisse a aussi son propre rapport. Le bouton « Clôturer la caisse » appelle `POST /api/registers/close` (`202`), ouvert aux caissiers comme aux administrateurs. La période de la caisse commence à la clôture précédente de l’utilisateur, ou au début de la journée du magasin s’il n’a pas encore clôturé ce jour-là, et se termine au moment de la clôture. L’API enregistre la clôture dans `register_closings` et dépose la tâche `register-<id>` dans la file `closing-report` au sein de la même transaction : si Redis refuse la tâche, la clôture est annulée (`503 queue_unavailable`) et la période reste ouverte. La session prend fin ensuite. Une clôture est refusée avec `409 checkout_pending` tant qu’un encaissement de l’utilisateur est en cours. Le job runner calcule les ventes payées par cet utilisateur sur la période, puis le service receipt envoie le PDF « Clôture de la caisse de … » à `CLOSING_REPORT_TO`. Le rapport de la journée de 22 h reste envoyé en plus.
+
+`JOB_QUEUES` choisit les files traitées par une instance (`receipt-email,closing-report` par défaut). Compose lance deux groupes : `job-runner` pour `receipt-email` et `job-runner-reports` pour `closing-report`, deux réplicas chacun. Une instance qui ne traite pas les rapports n’a pas besoin de `CLOSING_REPORT_TO`. Par défaut, `WORKER_MODE=both` active la publication (outbox, planification) et le traitement. Les valeurs `dispatch` et `email` permettent d’affecter ces rôles à des instances différentes. `WORKER_CONCURRENCY` règle le nombre d’envois traités en parallèle par instance.
 
 ## Démo des réplicas et observabilité
 
@@ -97,7 +112,7 @@ export COMPOSE_FILE=docker-compose.yml:docker-compose.coverage.yml
 docker compose up --build --wait
 docker compose cp gateway:/data/caddy/pki/authorities/local/root.crt /tmp/checkoff-ca.crt
 NODE_EXTRA_CA_CERTS=/tmp/checkoff-ca.crt pnpm smoke
-docker compose stop api job-runner receipt users articles stock payment
+docker compose stop api job-runner job-runner-reports receipt users articles stock payment
 docker compose run --rm --no-deps api node scripts/coverage-backend.ts
 mkdir -p coverage
 docker compose cp --index 1 api:/app/coverage-v8/report coverage/backend-e2e

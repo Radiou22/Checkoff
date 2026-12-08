@@ -60,6 +60,12 @@ function render(body: unknown, token = internalToken) {
   });
 }
 
+/** Hauteur de la première page du PDF rendu, en points. */
+async function pageHeight(receipt: Receipt): Promise<number> {
+  const pdf = Buffer.from(await (await render(receipt)).arrayBuffer()).toString('latin1');
+  return Number(/\/MediaBox \[0 0 [\d.]+ ([\d.]+)\]/u.exec(pdf)?.[1]);
+}
+
 beforeAll(async () => {
   Object.assign(process.env, testEnvironment);
   app = await NestFactory.create<NestExpressApplication>(ReceiptModule, {
@@ -104,6 +110,15 @@ describe('microservice receipt', () => {
     const pages = pdf.match(/\/Type \/Page\b/gu) ?? [];
     expect(pages.length).toBeGreaterThan(1);
     expect(pdf.match(/\/MediaBox \[0 0 226\.\d+ /gu)).toHaveLength(pages.length);
+  });
+
+  it('imprime la référence de paiement sur une seule ligne', async () => {
+    const card = ticket(1, 'card');
+    // Référence la plus large possible : D est le caractère hexadécimal le plus large en Helvetica.
+    if (card.sale.payment) card.sale.payment.reference = 'PAY-DDDDDDDDDDDD';
+
+    // Carte (montant + référence) et espèces (reçu + monnaie) ajoutent chacune deux lignes.
+    expect(await pageHeight(card)).toBe(await pageHeight(ticket(1, 'cash')));
   });
 
   it('intègre le logo de la fiche magasin dans un ticket payé par carte', async () => {
@@ -220,6 +235,94 @@ describe('envoi des justificatifs par mail', () => {
     } finally {
       await unreachable.close();
     }
+  });
+
+  it('envoie le rapport de clôture d’une journée à la direction', async () => {
+    const report = {
+      businessDate: '2026-12-07',
+      byMethod: { card: 480, cash: 390 },
+      generatedAt: '2026-12-07T21:00:00.000Z',
+      itemCount: 3,
+      netCents: 825,
+      salesCount: 2,
+      sentAt: null,
+      totalCents: 870,
+      vatBreakdown: [{ amountCents: 45, rateBps: 550 }],
+      vatCents: 45,
+    };
+    const send = (body: unknown, token = internalToken) =>
+      fetch(`${url}/internal/reports/closing/email`, {
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', 'x-checkoff-internal': token },
+        method: 'POST',
+      });
+    const body = {
+      messageId: '<closing-2026-12-07@checkoff.local>',
+      report,
+      storeName: 'Checkoff test',
+      to: 'direction@example.test',
+    };
+    expect((await send(body, 'mauvais-jeton')).status).toBe(401);
+    expect(
+      (await send({ ...body, report: { ...report, businessDate: '07/12/2026' } })).status,
+    ).toBe(400);
+    expect(await (await send(body)).json()).toEqual({ accepted: true });
+    const search = await fetch(
+      `${mailpitUrl}/api/v1/search?query=${encodeURIComponent('to:direction@example.test')}`,
+    );
+    const { messages } = (await search.json()) as {
+      messages: { Attachments: number; MessageID: string; Subject: string }[];
+    };
+    expect(messages[0]).toMatchObject({
+      Attachments: 1,
+      MessageID: 'closing-2026-12-07@checkoff.local',
+      Subject: 'Clôture de caisse du lundi 7 décembre 2026',
+    });
+  });
+
+  it('envoie le rapport d’une caisse clôturée à la direction', async () => {
+    const report = {
+      byMethod: { card: 1200, cash: 480 },
+      cashier: 'marie',
+      closedAt: '2026-12-07T17:30:00.000Z',
+      generatedAt: '2026-12-07T17:30:01.000Z',
+      id: '9b2f5c1e-3c64-4f4e-9a55-0d6f3f1c2a10',
+      itemCount: 3,
+      netCents: 1455,
+      openedAt: '2026-12-07T08:00:00.000Z',
+      salesCount: 2,
+      sentAt: null,
+      totalCents: 1680,
+      vatBreakdown: [
+        { amountCents: 25, rateBps: 550 },
+        { amountCents: 200, rateBps: 2000 },
+      ],
+      vatCents: 225,
+    };
+    const send = (body: unknown, token = internalToken) =>
+      fetch(`${url}/internal/reports/register/email`, {
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', 'x-checkoff-internal': token },
+        method: 'POST',
+      });
+    const body = {
+      messageId: `<register-${report.id}@checkoff.local>`,
+      report,
+      storeName: 'Checkoff test',
+      to: 'direction@example.test',
+    };
+    expect((await send(body, 'mauvais-jeton')).status).toBe(401);
+    expect((await send({ ...body, report: { ...report, cashier: '' } })).status).toBe(400);
+    expect(await (await send(body)).json()).toEqual({ accepted: true });
+    const query = encodeURIComponent(`message-id:register-${report.id}@checkoff.local`);
+    const search = await fetch(`${mailpitUrl}/api/v1/search?query=${query}`);
+    const { messages } = (await search.json()) as {
+      messages: { Attachments: number; Subject: string }[];
+    };
+    expect(messages[0]).toMatchObject({
+      Attachments: 1,
+      Subject: 'Clôture de la caisse de marie du lundi 7 décembre 2026',
+    });
   });
 
   it('refuse un serveur de messagerie qui n’utilise pas SMTP', () => {

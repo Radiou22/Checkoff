@@ -15,6 +15,8 @@ export const migrations = [
   '008-card-payments',
   '009-checkout-resumption',
   '010-checkout-attempt',
+  '011-closing-reports',
+  '012-register-closings',
 ];
 
 /**

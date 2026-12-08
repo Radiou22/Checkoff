@@ -42,13 +42,14 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 
 #### E3 — Encaissement
 
-| ID    | En tant que    | Je veux                                                                             | Afin de                             | Priorité |
-| ----- | -------------- | ----------------------------------------------------------------------------------- | ----------------------------------- | -------- |
-| US3.1 | caissier       | ajouter, modifier et retirer des lignes du panier                                   | constituer la vente                 | M        |
-| US3.2 | caissier       | encaisser en espèces avec calcul de la monnaie, ou par carte (simulée)              | clôturer la vente                   | M        |
-| US3.3 | gérant         | que deux caisses ne puissent pas vendre le même dernier article                     | garder un stock juste               | M        |
-| US3.4 | caissier       | pouvoir renvoyer le même paiement après une coupure réseau sans encaisser deux fois | ne pas facturer deux fois le client | M        |
-| US3.5 | administrateur | consulter l’historique des ventes                                                   | suivre l’activité                   | S        |
+| ID    | En tant que    | Je veux                                                                             | Afin de                               | Priorité |
+| ----- | -------------- | ----------------------------------------------------------------------------------- | ------------------------------------- | -------- |
+| US3.1 | caissier       | ajouter, modifier et retirer des lignes du panier                                   | constituer la vente                   | M        |
+| US3.2 | caissier       | encaisser en espèces avec calcul de la monnaie, ou par carte (simulée)              | clôturer la vente                     | M        |
+| US3.3 | gérant         | que deux caisses ne puissent pas vendre le même dernier article                     | garder un stock juste                 | M        |
+| US3.4 | caissier       | pouvoir renvoyer le même paiement après une coupure réseau sans encaisser deux fois | ne pas facturer deux fois le client   | M        |
+| US3.5 | administrateur | consulter l’historique des ventes                                                   | suivre l’activité                     | S        |
+| US3.6 | caissier       | clôturer ma caisse et que la direction reçoive son rapport par mail                 | rendre compte des ventes de ma caisse | S        |
 
 #### E4 — Justificatifs et fidélité
 
@@ -85,7 +86,7 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 | Scalabilité, plusieurs réplicas sans conflit                       | 2 API et 2 workers derrière Caddy, JWT, sessions vérifiées en base, verrous SQL, `SKIP LOCKED`                           | [Architecture](architecture.md)                    |
 | Base optimisée, index cohérents                                    | PostgreSQL, index des accès réels                                                                                        | [Base de données](base-de-donnees.md)              |
 | API documentée par Swagger                                         | `/docs/` et `/docs/openapi.json`                                                                                         | [README](../README.md)                             |
-| Jobs BullMQ configurables par variables d’environnement            | `WORKER_MODE`, `WORKER_CONCURRENCY`                                                                                      | [Architecture](architecture.md)                    |
+| Jobs BullMQ configurables par variables d’environnement            | `JOB_QUEUES`, `WORKER_MODE`, `WORKER_CONCURRENCY`                                                                        | [Architecture](architecture.md)                    |
 | Redis : données partagées, jobs, cache                             | Limitation de connexion, quota Open Food Facts, cache du catalogue, files BullMQ                                         | [Architecture](architecture.md)                    |
 | Sécurité : rôles, SQLi, XSS                                        | Guard global, requêtes paramétrées, validation Zod, Helmet, aucun HTML injecté côté React                                | [Architecture](architecture.md)                    |
 | Couverture de tests front et back                                  | Vitest, tests d’intégration sur PostgreSQL, Redis et Mailpit                                                             | [Architecture](architecture.md#stratégie-de-tests) |
