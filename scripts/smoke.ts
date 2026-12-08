@@ -7,6 +7,7 @@ import {
   delivery,
   errorEnvelope,
   invoice,
+  loyaltyResult,
   page,
   sale,
   saleSummary,
@@ -138,9 +139,16 @@ assert.equal(
 );
 await data('/api/stock/' + gencod, 'PUT', { expectedOnHand: 0, onHand: 1 });
 
-const card = 'TEST-' + unique;
 const recipient = unique + '@example.test';
-await data('/api/loyalty-cards', 'POST', { code: card, email: recipient }, 201, cashierToken);
+const { code: card } = loyaltyResult.parse(
+  await data(
+    '/api/loyalty-cards',
+    'POST',
+    { email: recipient, firstName: 'Client', lastName: 'Test' },
+    201,
+    cashierToken,
+  ),
+);
 
 async function basket(): Promise<string> {
   const opened = sale.parse(await data('/api/checkouts', 'POST', undefined, 201, cashierToken));

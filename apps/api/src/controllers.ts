@@ -44,6 +44,7 @@ import {
   ClosingRequestDto,
   CodeParam,
   DeliveryDto,
+  DeliveryRequestDto,
   DocumentParam,
   ErrorDto,
   GencodCursor,
@@ -53,6 +54,9 @@ import {
   InvoiceDto,
   LineParam,
   LoginDto,
+  LoyaltyCardDto,
+  LoyaltyCardsDto,
+  LoyaltyCursor,
   LoyaltyDto,
   LoyaltyInputDto,
   LoyaltyLinkDto,
@@ -296,8 +300,25 @@ export class LoyaltyController {
 
   @ApiCreatedResponse({ type: LoyaltyDto })
   @Post()
-  create(@Body() { code, email }: LoyaltyInputDto) {
-    return this.loyalty.create(code, email);
+  create(@Body() input: LoyaltyInputDto) {
+    return this.loyalty.create(input);
+  }
+
+  @ApiOkResponse({ schema: { format: 'binary', type: 'string' } })
+  @ApiProduces('application/pdf')
+  @Get(':code/document')
+  async document(@Param() { code }: CodeParam) {
+    return new StreamableFile(await this.loyalty.pdf(code), {
+      disposition: `attachment; filename="carte-fidelite-${code}.pdf"`,
+      type: 'application/pdf',
+    });
+  }
+
+  @Admin()
+  @ApiOkResponse({ type: LoyaltyCardsDto })
+  @Get()
+  list(@Query() { after }: LoyaltyCursor) {
+    return this.loyalty.list(after);
   }
 
   @Admin()
@@ -309,10 +330,10 @@ export class LoyaltyController {
   }
 
   @Admin()
-  @ApiOkResponse({ type: LoyaltyDto })
+  @ApiOkResponse({ type: LoyaltyCardDto })
   @Patch(':code')
-  update(@Param() { code }: CodeParam, @Body() { email }: LoyaltyUpdateDto) {
-    return this.loyalty.update(code, email);
+  update(@Param() { code }: CodeParam, @Body() input: LoyaltyUpdateDto) {
+    return this.loyalty.update(code, input);
   }
 }
 
@@ -355,8 +376,12 @@ export class SalesController {
   @ApiResponse({ status: 202, type: DeliveryDto })
   @HttpCode(202)
   @Post(':id/documents/:type/email')
-  enqueue(@Param() { id, type }: DocumentParam, @CurrentActor() actor: Actor) {
-    return this.sales.enqueue(id, type, actor);
+  enqueue(
+    @Param() { id, type }: DocumentParam,
+    @Body() { recipientEmail }: DeliveryRequestDto,
+    @CurrentActor() actor: Actor,
+  ) {
+    return this.sales.enqueue(id, type, actor, recipientEmail);
   }
 
   @ApiOkResponse({ type: SaleDto })

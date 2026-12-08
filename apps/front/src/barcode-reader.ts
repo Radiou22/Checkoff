@@ -8,7 +8,7 @@ import {
   RGBLuminanceSource,
 } from '@zxing/library';
 
-import { gencod } from '@checkoff/contracts';
+import { gencod, loyaltyBarcode } from '@checkoff/contracts';
 
 export function createBarcodeReader(includeQr = false) {
   const formats = [
@@ -62,7 +62,9 @@ export function createBarcodeReader(includeQr = false) {
 
     try {
       const code = reader.decodeWithState(bitmap).getText();
-      return includeQr || gencod.safeParse(code).success ? code : null;
+      return includeQr || gencod.safeParse(code).success || loyaltyBarcode.safeParse(code).success
+        ? code
+        : null;
     } catch (error) {
       if (error instanceof NotFoundException) return null;
       throw error;

@@ -17,6 +17,7 @@ import {
 } from '@checkoff/infra';
 
 import { ArticlesClient, PaymentClient, StockClient } from './clients.js';
+import { findCard } from './loyalty.js';
 import { StoreService } from './store.js';
 
 type Payment = NonNullable<Sale['payment']>;
@@ -93,21 +94,31 @@ export class SalesService {
     return deliveryFor(this.db.pool, id, type);
   }
 
-  async enqueue(id: string, type: DocumentType, actor: User) {
+  async enqueue(id: string, type: DocumentType, actor: User, expectedEmail?: string) {
     return this.db.transaction(async (tx) => {
       const row = await readSale(tx, id, actor, true);
       if (!row.paidAt) throw new DomainError(409, 'checkout_unpaid', 'La vente doit être réglée.');
-      if (!row.loyaltyId)
+      const recipient = row.loyaltyCustomer?.email;
+      if (!recipient)
         throw new DomainError(409, 'loyalty_card_required', 'Aucune carte de fidélité associée.');
+      if (expectedEmail && expectedEmail !== recipient) {
+        throw new DomainError(
+          409,
+          'recipient_changed',
+          'L’e-mail du client a changé. Vérifie la nouvelle adresse avant l’envoi.',
+        );
+      }
+
       if (type === 'invoice' && !(await readInvoice(tx, id))) {
         throw new DomainError(404, 'invoice_not_found', 'Facture inconnue.');
       }
       await tx.query(
-        `INSERT INTO deliveries (sale_id,type) VALUES ($1,$2)
+        `INSERT INTO deliveries (sale_id,type,recipient_email) VALUES ($1,$2,$3)
          ON CONFLICT (sale_id,type) DO UPDATE SET status='pending', generation=deliveries.generation+1,
-           attempts=0, dispatch_after=now(), last_error=null, worker_instance=null
+           attempts=0, dispatch_after=now(), last_error=null, worker_instance=null,
+           recipient_email=excluded.recipient_email
          WHERE deliveries.status='failed'`,
-        [id, type],
+        [id, type, recipient],
       );
       return deliveryFor(tx, id, type);
     });
@@ -199,17 +210,20 @@ export class SalesService {
     return this.db.transaction(async (tx) => {
       const row = await readSale(tx, id, actor, true);
       open(row);
-      let card: undefined | { id: string };
-      if (code) {
-        const cards = await tx.query<{ id: string }>('SELECT id FROM loyalty_cards WHERE code=$1', [
-          code,
-        ]);
-        card = cards.rows[0];
+      if (code && row.loyaltyId) {
+        throw new DomainError(
+          409,
+          'loyalty_card_already_linked',
+          'Une carte de fidélité est déjà associée à cette vente.',
+        );
       }
+
+      const card = code ? await findCard(tx, code) : undefined;
       if (code && !card)
         throw new DomainError(404, 'loyalty_card_not_found', 'Carte de fidélité inconnue.');
+
       await tx.query('UPDATE sales SET loyalty_id=$2 WHERE id=$1', [id, card?.id ?? null]);
-      return saleDetails(tx, { ...row, loyaltyCode: code, loyaltyId: card?.id ?? null });
+      return saleDetails(tx, await readSale(tx, id, actor));
     });
   }
 

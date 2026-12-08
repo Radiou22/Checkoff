@@ -428,8 +428,40 @@ button[aria-pressed='true'] {
 .command-bar {
   padding: 0.8rem;
 }
-.checkout-action {
+.command-end {
+  justify-content: flex-end;
   margin-left: auto;
+  min-width: 0;
+}
+.customer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.6rem 0.45rem 0.8rem;
+  border-radius: 0.65rem;
+  background: #efedeb;
+  color: var(--ink);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.customer-badge button {
+  flex: none;
+  padding: 0.2rem 0.55rem;
+  background: transparent;
+  color: #931328;
+  font-size: 1.125rem;
+}
+.customer-badge button,
+.loyalty-panel button {
+  border: 0;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+.customer-badge button:hover:not(:disabled) {
+  background: #dedbd8;
+}
+.checkout-action {
   min-width: 12rem;
 }
 .subpanel {
@@ -593,10 +625,15 @@ button[aria-pressed='true'] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.65rem;
 }
+.loyalty-panel button[aria-busy='true'],
 .management button[aria-busy='true'] {
   background-image: repeating-linear-gradient(45deg, transparent 0 7px, #fff5 7px 14px);
   background-size: 20px 20px;
   animation: camera-opening 650ms linear infinite;
+}
+.loyalty-panel button[aria-busy='true'] {
+  background-color: #b6b1ad;
+  color: #24211f;
 }
 .management-error {
   color: #931328;
@@ -632,6 +669,8 @@ button[aria-pressed='true'] {
 }
 @media (prefers-reduced-motion: reduce) {
   .app-nav a,
+  .customer-badge button,
+  .loyalty-panel button,
   .management button,
   .management button[aria-busy='true'] {
     animation: none;
@@ -699,4 +738,21 @@ button[aria-pressed='true'] {
   .store-layout {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.loyalty-management .management-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+.loyalty-management .management-editor h2 {
+  font-size: 1.125rem;
+}
+.loyalty-management .management-editor p {
+  overflow-wrap: anywhere;
+}
+.loyalty-management .management-editor .actions p {
+  flex-basis: 100%;
+}
+.loyalty-management button[aria-busy='true'] {
+  background-color: #b6b1ad;
+  color: #24211f;
 }

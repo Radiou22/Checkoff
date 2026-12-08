@@ -4,6 +4,7 @@ import type {
   ArticleCreate,
   BillingDetails,
   DocumentType,
+  LoyaltyInput,
   PaymentInput,
   PricedArticle,
   StoreUpdate,
@@ -14,6 +15,7 @@ import {
   delivery,
   errorEnvelope,
   invoice,
+  loyaltyCard,
   loyaltyResult,
   page,
   registerClosed,
@@ -24,10 +26,23 @@ import {
   storeProfile,
 } from '@checkoff/contracts';
 
+export function downloadPdf(file: Blob, filename: string): void {
+  const url = URL.createObjectURL(file);
+  const link = globalThis.document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 30_000);
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -49,6 +64,7 @@ function http(token?: string) {
       throw new ApiError(
         result.status,
         parsed.success ? parsed.data.error.message : 'La requête n’a pas abouti.',
+        parsed.success ? parsed.data.error.code : undefined,
       );
     }
     return result;
@@ -87,6 +103,7 @@ export function login(username: string, password: string) {
   return http().json(session, '/auth/login', 'POST', { password, username });
 }
 
+const card = (code: string) => '/loyalty-cards/' + encodeURIComponent(code);
 const checkout = (id: string) => '/checkouts/' + encodeURIComponent(id);
 const document = (id: string, type: DocumentType) => checkout(id) + '/documents/' + type;
 
@@ -94,13 +111,23 @@ export function checkoutApi(token: string) {
   const { all, json, response } = http(token);
   return {
     articles: () => all(article, '/articles'),
+    cardPdf: async (code: string) => {
+      const file = await response(
+        '/loyalty-cards/' + encodeURIComponent(code) + '/document',
+        'GET',
+      );
+      return file.blob();
+    },
+    cards: () => all(loyaltyCard, '/loyalty-cards'),
     closeRegister: () => json(registerClosed, '/registers/close', 'POST'),
     create: () => json(sale, '/checkouts', 'POST'),
     createArticle: (input: ArticleCreate) => json(article, '/articles', 'POST', input),
-    createCard: (code: string, email: string) =>
-      json(loyaltyResult, '/loyalty-cards', 'POST', { code, email }),
+    createCard: (input: LoyaltyInput) => json(loyaltyResult, '/loyalty-cards', 'POST', input),
     deleteArticle: async (gencod: string) => {
       await response('/articles/' + encodeURIComponent(gencod), 'DELETE');
+    },
+    deleteCard: async (code: string) => {
+      await response(card(code), 'DELETE');
     },
     find: (id: string) => json(sale, checkout(id)),
     inventory: () => all(stock, '/stock'),
@@ -117,8 +144,8 @@ export function checkoutApi(token: string) {
     },
     previewArticle: (gencod: string) =>
       json(articlePreview, `/articles/${encodeURIComponent(gencod)}/preview`),
-    queue: (id: string, type: DocumentType) =>
-      json(delivery, document(id, type) + '/email', 'POST'),
+    queue: (id: string, type: DocumentType, recipientEmail?: string) =>
+      json(delivery, document(id, type) + '/email', 'POST', { recipientEmail }),
     recent: () => json(page(saleSummary), '/checkouts'),
     removeLine: (id: string, code: string) =>
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
@@ -130,6 +157,8 @@ export function checkoutApi(token: string) {
     store: () => json(storeProfile, '/store'),
     updateArticle: (gencod: string, input: Partial<Omit<PricedArticle, 'gencod'>>) =>
       json(article, '/articles/' + encodeURIComponent(gencod), 'PATCH', input),
+    updateCard: (code: string, input: LoyaltyInput) =>
+      json(loyaltyCard, card(code), 'PATCH', input),
     updateStore: (input: StoreUpdate) => json(storeProfile, '/store', 'PUT', input),
   };
 }

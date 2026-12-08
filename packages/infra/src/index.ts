@@ -8,6 +8,7 @@ import type {
   Delivery,
   DocumentType,
   Invoice,
+  LoyaltyCardDocument,
   PaymentInput,
   PricedArticle,
   Receipt,
@@ -28,6 +29,7 @@ export interface SaleRow {
   createdAt: Date;
   id: string;
   loyaltyCode: null | string;
+  loyaltyCustomer: NonNullable<Sale['loyaltyCustomer']> | null;
   loyaltyId: null | string;
   paidAt: Date | null;
   /** Copie du paiement accepté, faite par la caisse au moment de l'encaissement. */
@@ -107,6 +109,9 @@ export const productColumns =
 
 export const saleColumns = `s.id, s.cashier_id AS "cashierId", s.created_at AS "createdAt", s.paid_at AS "paidAt",
   s.loyalty_id AS "loyaltyId", c.code AS "loyaltyCode", s.payment, s.seller,
+  CASE WHEN c.id IS NOT NULL THEN jsonb_build_object(
+    'email', c.email, 'firstName', c.first_name, 'lastName', c.last_name
+  ) END AS "loyaltyCustomer",
   s.checkout_started_at AS "checkoutStartedAt", s.checkout_attempt AS "checkoutAttempt"`;
 
 export const userColumns = 'id, username, role, active';
@@ -202,7 +207,10 @@ function presentSale(row: SaleRow, products: (PricedArticle & { quantity: number
 }
 
 export async function saleDetails(db: Queryable, row: SaleRow): Promise<Sale> {
-  return presentSale(row, await readSaleLines(db, row.id));
+  return {
+    ...presentSale(row, await readSaleLines(db, row.id)),
+    loyaltyCustomer: row.loyaltyCustomer,
+  };
 }
 
 export async function saleSummaries(db: Queryable, rows: SaleRow[]) {
@@ -259,8 +267,16 @@ export async function readReceipt(
 }
 
 export async function renderReceipt(payload: Receipt): Promise<Buffer> {
+  return renderPdf('/internal/receipt', payload);
+}
+
+export async function renderLoyaltyCard(payload: LoyaltyCardDocument): Promise<Buffer> {
+  return renderPdf('/internal/loyalty-card', payload);
+}
+
+async function renderPdf(path: string, payload: LoyaltyCardDocument | Receipt): Promise<Buffer> {
   try {
-    const response = await fetch(new URL('/internal/receipt', required('RECEIPT_URL')), {
+    const response = await fetch(new URL(path, required('RECEIPT_URL')), {
       body: JSON.stringify(payload),
       headers: {
         'content-type': 'application/json',

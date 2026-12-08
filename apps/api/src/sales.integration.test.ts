@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { Delivery, Sale } from '@checkoff/contracts';
-import { stock } from '@checkoff/contracts';
+import { loyaltyBarcode, loyaltyCard, loyaltyResult, page, stock } from '@checkoff/contracts';
 import { Database } from '@checkoff/infra';
 
 import type { TestApi } from './testing.js';
@@ -18,6 +18,20 @@ async function newSale(token = cashier): Promise<Sale> {
   const response = await api.request('/api/checkouts', { method: 'POST', token });
   expect(response.status).toBe(201);
   return (await response.json()) as Sale;
+}
+
+function createCard(email: string, token = cashier) {
+  return api.request('/api/loyalty-cards', {
+    body: { email, firstName: 'Camille', lastName: 'Martin' },
+    method: 'POST',
+    token,
+  });
+}
+
+async function cardCode(email: string): Promise<string> {
+  const response = await createCard(email);
+  expect(response.status).toBe(201);
+  return loyaltyResult.parse(await response.json()).code;
 }
 
 async function setLine(sale: Sale, gencod: string, quantity: number, token = cashier) {
@@ -127,12 +141,63 @@ describe('panier', () => {
     expect(new Set(mine.items.map((item) => item.cashierId)).size).toBe(1);
   });
 
-  it('associe puis retire une carte de fidélité', async () => {
-    await api.request('/api/loyalty-cards', {
-      body: { code: 'FIDELE', email: 'fidele@example.test' },
-      method: 'POST',
-      token: cashier,
-    });
+  it('génère la carte et son PDF pour un caissier, avec un e-mail unique', async () => {
+    const email = 'fidele@example.test';
+    const responses = await Promise.all([
+      createCard(email),
+      createCard(email.toUpperCase(), admin),
+    ]);
+    expect(responses.map(({ status }) => status).sort((left, right) => left - right)).toEqual([
+      201, 409,
+    ]);
+
+    const created = responses.find(({ status }) => status === 201);
+    if (!created) throw new Error('Carte non créée.');
+    const { code } = loyaltyResult.parse(await created.json());
+    expect(loyaltyBarcode.safeParse(code).success).toBe(true);
+    const pdf = await api.request(`/api/loyalty-cards/${code}/document`, { token: cashier });
+    expect(pdf.headers.get('content-type')).toBe('application/pdf');
+    expect(api.pdf.payloads.at(-1)).toEqual({ code, firstName: 'Camille', lastName: 'Martin' });
+  });
+
+  it('réserve la liste, la modification et la suppression des cartes aux administrateurs', async () => {
+    const code = await cardCode('ancienne-adresse@example.test');
+    const cardPath = `/api/loyalty-cards/${code}`;
+    const identity = {
+      email: 'NOUVELLE-ADRESSE@example.test',
+      firstName: 'Lou',
+      lastName: 'Dupont',
+    };
+    const patch = (token: string, email = identity.email) =>
+      api.request(cardPath, { body: { ...identity, email }, method: 'PATCH', token });
+
+    expect(await errorCode(await api.request('/api/loyalty-cards', { token: cashier }))).toBe(
+      'admin_required',
+    );
+    expect(await errorCode(await patch(cashier))).toBe('admin_required');
+    const forbidden = await api.request(cardPath, { method: 'DELETE', token: cashier });
+    expect(await errorCode(forbidden)).toBe('admin_required');
+
+    await cardCode('adresse-prise@example.test');
+    expect(await errorCode(await patch(admin, 'ADRESSE-PRISE@example.test'))).toBe(
+      'loyalty_card_exists',
+    );
+    const updated = await patch(admin);
+    expect(updated.status).toBe(200);
+    const card = { ...identity, code, email: identity.email.toLowerCase() };
+    expect(await updated.json()).toEqual(card);
+    const listed = await api.request('/api/loyalty-cards', { token: admin });
+    expect(page(loyaltyCard).parse(await listed.json()).items).toContainEqual(card);
+
+    const removed = await api.request(cardPath, { method: 'DELETE', token: admin });
+    expect(removed.status).toBe(204);
+    const pdf = await api.request(cardPath + '/document', { token: admin });
+    expect(await errorCode(pdf)).toBe('loyalty_card_not_found');
+  });
+
+  it('refuse deux cartes sur la même vente et permet de dissocier le client', async () => {
+    const first = await cardCode('premiere@example.test');
+    const second = await cardCode('seconde@example.test');
     const sale = await newSale();
     const link = (code: null | string) =>
       api.request(`/api/checkouts/${sale.id}/loyalty-card`, {
@@ -140,13 +205,24 @@ describe('panier', () => {
         method: 'PUT',
         token: cashier,
       });
-    expect(await link('FIDELE').then((response) => response.json())).toMatchObject({
-      loyaltyCode: 'FIDELE',
-    });
+
     expect(await errorCode(await link('INCONNUE'))).toBe('loyalty_card_not_found');
-    expect(await link(null).then((response) => response.json())).toMatchObject({
-      loyaltyCode: null,
-    });
+    const linked = await Promise.all([link(first), link(second)]);
+    expect(linked.map(({ status }) => status).sort((left, right) => left - right)).toEqual([
+      200, 409,
+    ]);
+    const accepted = linked.find(({ status }) => status === 200);
+    const refused = linked.find(({ status }) => status === 409);
+    if (!accepted || !refused) throw new Error('Résultats d’association inattendus.');
+    expect(await errorCode(refused)).toBe('loyalty_card_already_linked');
+
+    const current = (await accepted.json()) as Sale;
+    expect(current.loyaltyCustomer).toMatchObject({ firstName: 'Camille', lastName: 'Martin' });
+    expect(await errorCode(await link(current.loyaltyCode))).toBe('loyalty_card_already_linked');
+    const saved = await api.request(`/api/checkouts/${sale.id}`, { token: cashier });
+    expect(await saved.json()).toMatchObject({ loyaltyCode: current.loyaltyCode });
+    const detached = await link(null);
+    expect(await detached.json()).toMatchObject({ loyaltyCode: null, loyaltyCustomer: null });
   });
 });
 
@@ -460,13 +536,9 @@ describe('justificatifs', () => {
       'loyalty_card_required',
     );
     const paidWithCard = await newSale();
-    await api.request('/api/loyalty-cards', {
-      body: { code: 'ENVOI', email: 'envoi@example.test' },
-      method: 'POST',
-      token: cashier,
-    });
+    const code = await cardCode('envoi@example.test');
     await api.request(`/api/checkouts/${paidWithCard.id}/loyalty-card`, {
-      body: { code: 'ENVOI' },
+      body: { code },
       method: 'PUT',
       token: cashier,
     });
@@ -490,5 +562,28 @@ describe('justificatifs', () => {
     expect(
       await errorCode(await api.request(invoicePath, { method: 'POST', token: cashier })),
     ).toBe('invoice_not_found');
+
+    await api.request(`/api/checkouts/${paidWithCard.id}/invoice`, {
+      body: { address: '1 rue de la Paix', name: 'Camille Martin' },
+      method: 'PUT',
+      token: cashier,
+    });
+    const beforeConsent = await api.request(invoicePath, { token: cashier });
+    expect(await errorCode(beforeConsent)).toBe('delivery_not_found');
+
+    const outdated = await api.request(invoicePath, {
+      body: { recipientEmail: 'ancienne-adresse@example.test' },
+      method: 'POST',
+      token: cashier,
+    });
+    expect(await errorCode(outdated)).toBe('recipient_changed');
+
+    const sendInvoice = await api.request(invoicePath, {
+      body: { recipientEmail: 'envoi@example.test' },
+      method: 'POST',
+      token: cashier,
+    });
+    expect(sendInvoice.status).toBe(202);
+    expect(await sendInvoice.json()).toMatchObject({ status: 'pending' });
   });
 });

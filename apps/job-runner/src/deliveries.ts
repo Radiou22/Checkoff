@@ -25,6 +25,7 @@ interface ReadyJob {
 }
 interface DeliveryTask {
   generation: number;
+  recipientEmail: null | string;
   saleId: string;
   status: 'failed' | 'pending' | 'sent';
   type: DocumentType;
@@ -118,7 +119,8 @@ export class ReceiptDeliveries implements JobHandler {
       const {
         rows: [task],
       } = await tx.query<DeliveryTask>(
-        'SELECT generation,status,sale_id AS "saleId",type FROM deliveries WHERE id=$1 FOR UPDATE',
+        `SELECT generation,recipient_email AS "recipientEmail",status,sale_id AS "saleId",type
+         FROM deliveries WHERE id=$1 FOR UPDATE`,
         [deliveryId],
       );
       if (task?.generation !== generation || task.status !== 'pending') return null;
@@ -135,7 +137,7 @@ export class ReceiptDeliveries implements JobHandler {
           throw new DomainError(409, 'recipient_missing', 'La carte de fidélité a été retirée.');
         await sendReceiptEmail(
           await readReceipt(tx, sale, task.type),
-          card.email,
+          task.recipientEmail ?? card.email,
           `<${deliveryId}-${generation}@checkoff.local>`,
         );
       } catch (error) {

@@ -6,14 +6,20 @@ import type {
   BillingDetails,
   Delivery,
   DocumentType,
+  LoyaltyInput,
   PaymentInput,
   Sale,
   SaleSummary,
 } from '@checkoff/contracts';
-import { gencod } from '@checkoff/contracts';
+import {
+  code as cardCode,
+  gencod,
+  loyaltyBarcode,
+  loyaltyBarcodeLength,
+} from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
-import { ApiError } from './api.js';
+import { ApiError, downloadPdf } from './api.js';
 import { displayError, displayPrice, isPriced, tenderedCents } from './components.js';
 
 export type Api = ReturnType<typeof checkoutApi>;
@@ -44,6 +50,8 @@ function nextEntry(value: string, key: string, maxLength: number): string {
  * lance pas deux requêtes.
  */
 export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Options) {
+  const [createdCardCode, setCreatedCardCode] = useState('');
+  const [loyaltyAction, setLoyaltyAction] = useState<'create' | 'download' | null>(null);
   const [sale, setSale] = useState(initialSale);
   const [selected, setSelected] = useState<Article | null>(initialSale?.lines.at(-1) ?? null);
   const [scan, setScan] = useState('');
@@ -106,9 +114,24 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
     selectArticle(article, focusEntry);
   }
 
+  async function linkCard(code: string, focusEntry: boolean): Promise<void> {
+    if (!cardCode.safeParse(code).success) throw new Error('Saisis un code de carte valide.');
+
+    const current = await ensureSale();
+    setSale(await api.link(current.id, code));
+    setScan('');
+    setPanel(null);
+    setNotice('Carte de fidélité associée.');
+    if (focusEntry) entryRef.current?.focus();
+  }
+
   async function addByCode(code: string, fromCamera = false): Promise<void> {
+    if (loyaltyBarcode.safeParse(code).success) {
+      await linkCard(code, !fromCamera);
+      return;
+    }
     if (!gencod.safeParse(code).success) {
-      throw new Error('Saisis un code-barres de 8 à 14 chiffres.');
+      throw new Error('Saisis un code-barres d’article ou de carte de fidélité.');
     }
 
     const article = await api.scanArticle(code);
@@ -178,14 +201,8 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
 
   return {
     amount,
-    attach: (code: string, email: string): void => {
-      void run(async () => {
-        const current = await ensureSale();
-        if (email) await api.createCard(code, email);
-        setSale(await api.link(current.id, code));
-        setPanel(null);
-        setNotice('Carte de fidélité associée.');
-      });
+    attachCard: (code: string): void => {
+      void run(() => linkCard(code, true));
     },
     busy,
     cashMode,
@@ -206,32 +223,57 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
         exit('Caisse clôturée : le rapport de la caisse est envoyé à la direction.');
       });
     },
+    createCard: (input: LoyaltyInput): void => {
+      void run(async () => {
+        setLoyaltyAction('create');
+        try {
+          const card = await api.createCard(input);
+          setCreatedCardCode(card.code);
+          setNotice('Carte de fidélité créée.');
+        } finally {
+          setLoyaltyAction(null);
+        }
+      });
+    },
+    createdCardCode,
     deliveries,
     detach: (): void => {
       if (!sale) return;
       void run(async () => {
         setSale(await api.link(sale.id, null));
         setPanel(null);
+        entryRef.current?.focus();
       });
     },
     download: (type: DocumentType): void => {
       if (!sale) return;
       void run(async () => {
-        const url = URL.createObjectURL(await api.pdf(sale.id, type));
-        const link = globalThis.document.createElement('a');
-        link.href = url;
-        link.download = `${type}-${sale.id}.pdf`;
-        link.click();
-        setTimeout(() => {
-          URL.revokeObjectURL(url);
-        }, 30_000);
+        downloadPdf(await api.pdf(sale.id, type), `${type}-${sale.id}.pdf`);
+      });
+    },
+    downloadCard: (): void => {
+      void run(async () => {
+        setLoyaltyAction('download');
+        try {
+          downloadPdf(await api.cardPdf(createdCardCode), `carte-fidelite-${createdCardCode}.pdf`);
+        } finally {
+          setLoyaltyAction(null);
+        }
       });
     },
     email: (type: DocumentType): void => {
       if (!sale) return;
       const waiting = deliveries[type]?.status === 'pending';
       void run(async () => {
-        const result = await (waiting ? api.status(sale.id, type) : api.queue(sale.id, type));
+        const request = waiting
+          ? api.status(sale.id, type)
+          : api.queue(sale.id, type, sale.loyaltyCustomer?.email);
+        const result = await request.catch(async (error_: unknown) => {
+          if (error_ instanceof ApiError && error_.code === 'recipient_changed') {
+            await reload(sale.id);
+          }
+          throw error_;
+        });
         setDeliveries((previous) => ({ ...previous, [type]: result }));
         if (result.status === 'failed')
           setError(result.lastError ?? 'Le justificatif n’a pas pu être envoyé.');
@@ -260,8 +302,10 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
         return;
       }
       if (cashMode) setAmount((value) => nextEntry(value, key, 12));
-      else setScan((value) => nextEntry(value, key, 14));
+      else setScan((value) => nextEntry(value, key, loyaltyBarcodeLength));
     },
+
+    loyaltyAction,
 
     method,
 
@@ -305,7 +349,7 @@ export function useRegister({ api, entryRef, exit, initialSale, onArticle }: Opt
     selected,
 
     setEntry: (value: string): void => {
-      (cashMode ? setAmount : setScan)(value.slice(0, 14));
+      (cashMode ? setAmount : setScan)(value.slice(0, cashMode ? 14 : loyaltyBarcodeLength));
     },
 
     setMethod,
