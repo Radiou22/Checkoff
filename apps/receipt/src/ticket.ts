@@ -45,8 +45,13 @@ function text(document: PDFKit.PDFDocument, label: string, style: TextStyle = {}
 }
 
 function columns(document: PDFKit.PDFDocument, label: string, amount: string, bold = false): Block {
-  const amountWidth = 80;
   const size = bold ? 12 : 9;
+  // La colonne de droite s'élargit pour une valeur longue (référence de paiement) au lieu de la couper.
+  const measured = document
+    .font(bold ? 'Helvetica-Bold' : 'Helvetica')
+    .fontSize(size)
+    .widthOfString(amount);
+  const amountWidth = Math.max(80, Math.ceil(measured) + 1);
   const left = text(document, label, { bold, size, width: contentWidth - amountWidth - 6 });
   const right = text(document, amount, {
     align: 'right',

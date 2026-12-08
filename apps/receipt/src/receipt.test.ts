@@ -60,6 +60,12 @@ function render(body: unknown, token = internalToken) {
   });
 }
 
+/** Hauteur de la première page du PDF rendu, en points. */
+async function pageHeight(receipt: Receipt): Promise<number> {
+  const pdf = Buffer.from(await (await render(receipt)).arrayBuffer()).toString('latin1');
+  return Number(/\/MediaBox \[0 0 [\d.]+ ([\d.]+)\]/u.exec(pdf)?.[1]);
+}
+
 beforeAll(async () => {
   Object.assign(process.env, testEnvironment);
   app = await NestFactory.create<NestExpressApplication>(ReceiptModule, {
@@ -104,6 +110,15 @@ describe('microservice receipt', () => {
     const pages = pdf.match(/\/Type \/Page\b/gu) ?? [];
     expect(pages.length).toBeGreaterThan(1);
     expect(pdf.match(/\/MediaBox \[0 0 226\.\d+ /gu)).toHaveLength(pages.length);
+  });
+
+  it('imprime la référence de paiement sur une seule ligne', async () => {
+    const card = ticket(1, 'card');
+    // Référence la plus large possible : D est le caractère hexadécimal le plus large en Helvetica.
+    if (card.sale.payment) card.sale.payment.reference = 'PAY-DDDDDDDDDDDD';
+
+    // Carte (montant + référence) et espèces (reçu + monnaie) ajoutent chacune deux lignes.
+    expect(await pageHeight(card)).toBe(await pageHeight(ticket(1, 'cash')));
   });
 
   it('intègre le logo de la fiche magasin dans un ticket payé par carte', async () => {
