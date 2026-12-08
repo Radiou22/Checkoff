@@ -23,15 +23,15 @@ import { z } from 'zod';
 
 import type { Actor, User } from '@checkoff/contracts';
 import {
-  actor as actorSchema,
   actorHeader,
+  actor as actorSchema,
   DomainError,
   loginRequest,
   queryCursor,
   userInput,
-  userState,
   username as usernameSchema,
   user as userSchema,
+  userState,
   uuid,
 } from '@checkoff/contracts';
 import { Database, required, userColumns } from '@checkoff/infra';
@@ -236,7 +236,7 @@ export class UsersService implements OnModuleInit {
     const actor = { ...account, sessionId: identity.jti };
     await this.redis.client
       .set(key, JSON.stringify(actor), 'EX', sessionCacheSeconds, 'NX')
-      .catch(() => undefined);
+      .catch(() => null);
     return actor;
   }
 
@@ -245,7 +245,7 @@ export class UsersService implements OnModuleInit {
     if (sessionIds.length === 0) return;
     const pipeline = this.redis.client.pipeline();
     for (const id of sessionIds) pipeline.set(sessionKey(id), revoked, 'EX', sessionCacheSeconds);
-    await pipeline.exec().catch(() => undefined);
+    await pipeline.exec().catch(() => null);
   }
 }
 
@@ -264,21 +264,6 @@ class UsersController {
     return this.users.end(id);
   }
 
-  @Get('users')
-  list(@Query() { after }: UserCursor) {
-    return this.users.list(after);
-  }
-
-  @Post('sessions')
-  login(@Body() input: LoginDto) {
-    return this.users.login(input);
-  }
-
-  @Patch('users/:id')
-  setActive(@Param() { id }: UserParam, @Body() { active }: UserStateDto) {
-    return this.users.setActive(id, active);
-  }
-
   /**
    * Vérification déléguée par la passerelle (forward_auth de Caddy) : 200 avec l'acteur dans
    * l'en-tête x-checkoff-actor, que Caddy recopie vers l'API ; sinon 401, renvoyée au client.
@@ -293,6 +278,21 @@ class UsersController {
     const actor = await this.users.verify(token);
     response.setHeader(actorHeader, Buffer.from(JSON.stringify(actor)).toString('base64url'));
     return actor;
+  }
+
+  @Get('users')
+  list(@Query() { after }: UserCursor) {
+    return this.users.list(after);
+  }
+
+  @Post('sessions')
+  login(@Body() input: LoginDto) {
+    return this.users.login(input);
+  }
+
+  @Patch('users/:id')
+  setActive(@Param() { id }: UserParam, @Body() { active }: UserStateDto) {
+    return this.users.setActive(id, active);
   }
 }
 

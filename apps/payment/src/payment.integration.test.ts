@@ -23,7 +23,7 @@ async function newSale(): Promise<string> {
   const {
     rows: [sale],
   } = await db.query<{ id: string }>(
-    `INSERT INTO sales (cashier_id) SELECT id FROM accounts LIMIT 1 RETURNING id`,
+    'INSERT INTO sales (cashier_id) SELECT id FROM accounts LIMIT 1 RETURNING id',
   );
   if (!sale) throw new Error('Vente non créée.');
   return sale.id;
