@@ -3,17 +3,25 @@ x-server: &server
   pull_policy: never
   restart: unless-stopped
 
-x-backend-env: &backend-env
+# Base PostgreSQL principale partagée : chaque service n'utilise que ses propres tables
+# (voir infra/db/005-service-boundaries.sql). Les appels entre services portent INTERNAL_TOKEN.
+x-service-env: &service-env
   DATABASE_URL: postgres://checkoff:${POSTGRES_PASSWORD:?Renseigner POSTGRES_PASSWORD}@postgres:5432/checkoff
   REDIS_URL: redis://redis:6379
   INTERNAL_TOKEN: '${INTERNAL_TOKEN:?Renseigner INTERNAL_TOKEN}'
+
+x-backend-env: &backend-env
+  <<: *service-env
   RECEIPT_URL: http://receipt:8080
 
-x-backend-dependencies: &backend-dependencies
+x-database-dependencies: &database-dependencies
   postgres:
     condition: service_healthy
   redis:
     condition: service_healthy
+
+x-backend-dependencies: &backend-dependencies
+  <<: *database-dependencies
   receipt:
     condition: service_healthy
 
@@ -36,6 +44,8 @@ services:
     restart: unless-stopped
     environment:
       CHECKOFF_DOMAIN: '${CHECKOFF_DOMAIN:-localhost}'
+      # Secret posé par la passerelle vers l'API et users après l'authentification.
+      INTERNAL_TOKEN: '${INTERNAL_TOKEN:?Renseigner INTERNAL_TOKEN}'
     ports:
       - '${CHECKOFF_BIND_ADDRESS:-127.0.0.1}:${CHECKOFF_HTTPS_PORT:-8443}:443'
     volumes:
@@ -43,6 +53,8 @@ services:
       - gateway-data:/data
     depends_on:
       api:
+        condition: service_healthy
+      users:
         condition: service_healthy
       front:
         condition: service_healthy
@@ -69,14 +81,69 @@ services:
     environment:
       <<: *backend-env
       TRUST_PROXY: '1'
-      JWT_SECRET: '${JWT_SECRET:?Renseigner JWT_SECRET}'
-      ADMIN_USERNAME: '${ADMIN_USERNAME:-admin}'
-      ADMIN_PASSWORD: '${ADMIN_PASSWORD:?Renseigner ADMIN_PASSWORD}'
+      USERS_URL: http://users:8080
+      ARTICLES_URL: http://articles:8080
+      STOCK_URL: http://stock:8080
+      PAYMENT_URL: http://payment:8080
       STORE_NAME: '${STORE_NAME:-Checkoff}'
       STORE_ADDRESS: '${STORE_ADDRESS:-}'
       STORE_TAX_ID: '${STORE_TAX_ID:-}'
+    depends_on:
+      <<: *backend-dependencies
+      users:
+        condition: service_healthy
+      articles:
+        condition: service_healthy
+      stock:
+        condition: service_healthy
+      payment:
+        condition: service_healthy
+    healthcheck: *http-health
+
+  users:
+    <<: *server
+    command: ['node', 'apps/users/dist/main.js']
+    deploy:
+      replicas: 2
+    environment:
+      <<: *service-env
+      JWT_SECRET: '${JWT_SECRET:?Renseigner JWT_SECRET}'
+      ADMIN_USERNAME: '${ADMIN_USERNAME:-admin}'
+      ADMIN_PASSWORD: '${ADMIN_PASSWORD:?Renseigner ADMIN_PASSWORD}'
+    depends_on: *database-dependencies
+    healthcheck: *http-health
+
+  articles:
+    <<: *server
+    command: ['node', 'apps/articles/dist/main.js']
+    deploy:
+      replicas: 2
+    environment:
+      <<: *service-env
+      STOCK_URL: http://stock:8080
       OPEN_FOOD_FACTS_USER_AGENT: '${OPEN_FOOD_FACTS_USER_AGENT:-}'
-    depends_on: *backend-dependencies
+    depends_on:
+      <<: *database-dependencies
+      stock:
+        condition: service_healthy
+    healthcheck: *http-health
+
+  stock:
+    <<: *server
+    command: ['node', 'apps/stock/dist/main.js']
+    deploy:
+      replicas: 2
+    environment: *service-env
+    depends_on: *database-dependencies
+    healthcheck: *http-health
+
+  payment:
+    <<: *server
+    command: ['node', 'apps/payment/dist/main.js']
+    deploy:
+      replicas: 2
+    environment: *service-env
+    depends_on: *database-dependencies
     healthcheck: *http-health
 
   receipt:
@@ -85,6 +152,10 @@ services:
     environment:
       INTERNAL_TOKEN: '${INTERNAL_TOKEN:?Renseigner INTERNAL_TOKEN}'
       STORE_TIME_ZONE: '${STORE_TIME_ZONE:-Europe/Paris}'
+      # Le service receipt rend les justificatifs et les envoie par SMTP.
+      SMTP_URL: '${SMTP_URL:-smtp://mailpit:1025}'
+      SMTP_REQUIRE_TLS: '${SMTP_REQUIRE_TLS:-0}'
+      MAIL_FROM: '${MAIL_FROM:-checkoff@example.test}'
     healthcheck: *http-health
 
   job-runner:
@@ -96,13 +167,12 @@ services:
       <<: *backend-env
       WORKER_MODE: '${WORKER_MODE:-both}'
       WORKER_CONCURRENCY: '${WORKER_CONCURRENCY:-2}'
-      SMTP_URL: '${SMTP_URL:-smtp://mailpit:1025}'
-      SMTP_REQUIRE_TLS: '${SMTP_REQUIRE_TLS:-0}'
-      MAIL_FROM: '${MAIL_FROM:-checkoff@example.test}'
     depends_on: *backend-dependencies
 
   postgres:
     image: postgres:17-alpine
+    # API, job-runner et quatre microservices, deux réplicas chacun, avec un pool de 8 connexions.
+    command: ['postgres', '-c', 'max_connections=200']
     restart: unless-stopped
     environment:
       POSTGRES_DB: checkoff

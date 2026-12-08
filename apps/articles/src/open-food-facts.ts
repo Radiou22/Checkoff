@@ -4,11 +4,10 @@ import { z } from 'zod';
 
 import type { Article, ArticlePreview, ImportedArticle } from '@checkoff/contracts';
 import { DomainError, gencodVariants } from '@checkoff/contracts';
-import type { Queryable } from '@checkoff/infra';
 import { Database } from '@checkoff/infra';
+import { SharedRedis } from '@checkoff/service';
 
-import { catalogColumns, lockCatalogGencod, photoOf } from './catalog.js';
-import { SharedRedis } from './redis.js';
+import { findCatalogArticle, lockCatalogGencod, photoOf, StockClient } from './catalog.js';
 
 const fields = [
   'code',
@@ -46,8 +45,6 @@ interface Reference {
   quantity: null | string;
 }
 const referenceColumns = 'name, brand, category, quantity, details, fetched_at AS "fetchedAt"';
-const catalogWithInventory = `${catalogColumns}, (SELECT on_hand FROM inventory WHERE gencod=catalog.gencod) AS "onHand"`;
-type StockedArticle = Article & { onHand: number };
 function shortText(input: unknown): null | string {
   if (typeof input !== 'string') return null;
   return input.replaceAll('\0', '').replaceAll(/\s+/gu, ' ').trim().slice(0, 120).trim() || null;
@@ -121,22 +118,11 @@ function articleFromReference(barcode: string, reference: Reference): Article {
   };
 }
 
-async function findStockedArticle(
-  db: Queryable,
-  barcode: string,
-): Promise<StockedArticle | undefined> {
-  const {
-    rows: [product],
-  } = await db.query<StockedArticle>(
-    `SELECT ${catalogWithInventory} FROM catalog WHERE gencod IN ($1,$2)
-     ORDER BY (gencod=$1) DESC LIMIT 1`,
-    gencodVariants(barcode),
-  );
-  return product;
-}
-
-function importResult(product: StockedArticle, reference: null | Reference): ImportedArticle {
-  const { onHand, ...article } = product;
+function importResult(
+  article: Article,
+  onHand: number,
+  reference: null | Reference,
+): ImportedArticle {
   return {
     article,
     onHand,
@@ -166,30 +152,37 @@ export class OpenFoodFactsService {
   constructor(
     private readonly db: Database,
     private readonly redis: SharedRedis,
+    private readonly stock: StockClient,
   ) {}
 
   async import(barcode: string): Promise<ImportedArticle> {
-    const current = await findStockedArticle(this.db.pool, barcode);
-    if (current && !current.source) return importResult(current, null);
+    const current = await findCatalogArticle(this.db.pool, barcode);
+    if (current && !current.source) {
+      const { onHand } = await this.stock.init(current.gencod);
+      return importResult(current, onHand, null);
+    }
 
     const reference = await this.referenceFor(current?.gencod ?? barcode);
     const draft = articleFromReference(barcode, reference);
 
-    return this.db.transaction(async (tx) => {
+    const article = await this.db.transaction(async (tx) => {
       await lockCatalogGencod(tx, barcode);
-      const existing = await findStockedArticle(tx, barcode);
-      if (existing) return importResult(existing, reference);
+      const existing = await findCatalogArticle(tx, barcode);
+      if (existing) return existing;
 
       await tx.query(
         `INSERT INTO catalog (gencod,name,brand,category,source,image_url)
          VALUES ($1,$2,$3,$4,'openfoodfacts',$5)`,
         [barcode, draft.name, draft.brand, draft.category, draft.imageUrl],
       );
-      await tx.query('INSERT INTO inventory (gencod,on_hand) VALUES ($1,0)', [barcode]);
       await tx.query('UPDATE catalog_revision SET revision=revision+1');
-
-      return importResult({ ...draft, onHand: 0 }, reference);
+      // Stock initialisé avant la validation, comme pour une création manuelle.
+      await this.stock.init(barcode);
+      return draft;
     });
+    // init est idempotent : il renvoie aussi la quantité d'un article déjà importé.
+    const { onHand } = await this.stock.init(article.gencod);
+    return importResult(article, onHand, reference);
   }
 
   async preview(barcode: string): Promise<ArticlePreview> {

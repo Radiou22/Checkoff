@@ -1,0 +1,7 @@
+{
+  "extends": "@checkoff/tsconfig/node.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts"]
+}

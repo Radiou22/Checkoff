@@ -98,7 +98,7 @@ jobs:
           NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/checkoff-ca.crt" pnpm smoke
       - name: Couverture d’intégration back-end
         run: |
-          docker compose stop api job-runner receipt
+          docker compose stop api job-runner receipt users articles stock payment
           docker compose run --rm --no-deps -e NODE_V8_COVERAGE= api node scripts/coverage-backend.ts
           mkdir -p coverage
           docker compose cp --index 1 api:/app/coverage-v8/report coverage/backend-e2e

@@ -3,8 +3,8 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import type { Sale, StoreProfile } from '@checkoff/contracts';
 import { Database } from '@checkoff/infra';
+import { Migrations } from '@checkoff/service';
 
-import { DatabaseMigrations } from './migrations.js';
 import type { TestApi } from './testing.js';
 import { errorCode, startApi } from './testing.js';
 
@@ -57,7 +57,7 @@ it('gère la fiche magasin et conserve le logo et l’adresse du paiement sur le
 
   const db = new Database();
   try {
-    await new DatabaseMigrations(db).onModuleInit();
+    await new Migrations(db).onModuleInit();
     const { rows } = await db.pool.query<{ name: string }>(
       'SELECT name FROM schema_migrations ORDER BY name',
     );
@@ -65,6 +65,12 @@ it('gère la fiche magasin et conserve le logo et l’adresse du paiement sur le
       '002-openfoodfacts',
       '003-store-settings',
       '004-product-photos',
+      '005-service-boundaries',
+      '006-payment-references',
+      '007-article-deletion',
+      '008-card-payments',
+      '009-checkout-resumption',
+      '010-checkout-attempt',
     ]);
   } finally {
     await db.onApplicationShutdown();

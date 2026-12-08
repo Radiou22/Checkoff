@@ -1,3 +1,4 @@
+import type { OnModuleInit } from '@nestjs/common';
 import { Body, Controller, Get, Injectable, Put } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { createHash } from 'node:crypto';
@@ -41,8 +42,21 @@ async function prepareLogo(data: string): Promise<Buffer> {
 }
 
 @Injectable()
-export class StoreService {
+export class StoreService implements OnModuleInit {
   constructor(private readonly db: Database) {}
+
+  /** Identité du magasin créée au premier démarrage, depuis l'environnement. */
+  async onModuleInit(): Promise<void> {
+    await this.db.pool.query(
+      `INSERT INTO store_settings (name,address,tax_id) VALUES ($1,$2,$3)
+       ON CONFLICT (singleton) DO NOTHING`,
+      [
+        process.env.STORE_NAME?.trim().slice(0, 120) || 'Checkoff',
+        process.env.STORE_ADDRESS?.trim().slice(0, 320) ?? '',
+        process.env.STORE_TAX_ID?.trim().slice(0, 80) ?? '',
+      ],
+    );
+  }
 
   async profile(db: Queryable = this.db.pool): Promise<StoreProfile> {
     const {

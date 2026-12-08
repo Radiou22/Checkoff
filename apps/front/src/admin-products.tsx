@@ -13,7 +13,7 @@ import { productCode } from './product-code.js';
 
 type ProductApi = Pick<
   ReturnType<typeof checkoutApi>,
-  'createArticle' | 'previewArticle' | 'updateArticle'
+  'createArticle' | 'deleteArticle' | 'previewArticle' | 'updateArticle'
 >;
 type Editor = 'lookup' | 'manual' | null | { article: Article; draft?: boolean; quantity?: string };
 
@@ -62,14 +62,37 @@ function ArticleFields({ article, disabled }: Readonly<{ article?: Article; disa
   );
 }
 
+/** Premier clic : demande de confirmation ; second clic : suppression de l'article et de son stock. */
+function DeleteButton({
+  disabled,
+  onConfirm,
+}: Readonly<{ disabled: boolean; onConfirm: () => void }>) {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <button
+      className="danger"
+      disabled={disabled}
+      onClick={() => {
+        if (confirming) onConfirm();
+        else setConfirming(true);
+      }}
+      type="button"
+    >
+      {confirming ? 'Confirmer la suppression' : 'Supprimer l’article'}
+    </button>
+  );
+}
+
 export function ArticlesPage({
   api,
   articles,
+  onDeleted,
   onExpired,
   onSaved,
 }: Readonly<{
   api: ProductApi;
   articles: Article[];
+  onDeleted: (gencod: string) => void;
   onExpired: () => void;
   onSaved: (article: Article) => void;
 }>) {
@@ -137,6 +160,15 @@ export function ArticlesPage({
     event.preventDefault();
     const code = gencod.safeParse(lookupCode.trim());
     void lookup(code.success ? code.data : null);
+  }
+
+  function remove(article: Article): void {
+    void run(async () => {
+      await api.deleteArticle(article.gencod);
+      onDeleted(article.gencod);
+      open(null);
+      setNotice(`Article ${article.name} supprimé de la base.`);
+    });
   }
 
   function save(event: SubmitEvent<HTMLFormElement>): void {
@@ -318,6 +350,15 @@ export function ArticlesPage({
                 {editor === 'lookup' ? 'Rechercher le produit' : 'Enregistrer la fiche'}
               </button>
             </form>
+            {current && !selected.draft && (
+              <DeleteButton
+                disabled={busy}
+                key={current.gencod}
+                onConfirm={() => {
+                  remove(current);
+                }}
+              />
+            )}
           </section>
         )}
       </div>

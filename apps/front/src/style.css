@@ -595,6 +595,11 @@ button[aria-pressed='true'] {
 .management-error {
   color: #931328;
 }
+.management-editor .danger {
+  justify-self: start;
+  border-color: #931328;
+  color: #931328;
+}
 .management-notice {
   color: #24532e;
 }

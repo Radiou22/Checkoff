@@ -30,6 +30,7 @@ it('préremplit une fiche scannée et attend l’enregistrement avant de créer 
   const configured: Article = { ...article, unitPriceCents: 345, vatRateBps: 550 };
   const api = {
     createArticle: vi.fn().mockResolvedValue(configured),
+    deleteArticle: vi.fn(),
     previewArticle: vi.fn().mockResolvedValue(preview),
     updateArticle: vi.fn(),
   };
@@ -43,7 +44,15 @@ it('préremplit une fiche scannée et attend l’enregistrement avant de créer 
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
 
-  render(<ArticlesPage api={api} articles={[]} onExpired={vi.fn()} onSaved={onSaved} />);
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={onSaved}
+    />,
+  );
   fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
 
   vi.useFakeTimers({ toFake: ['clearInterval', 'performance', 'setInterval'] });
@@ -78,8 +87,21 @@ it('préremplit une fiche scannée et attend l’enregistrement avant de créer 
 });
 
 it('ouvre l’article existant pour un GENCOD équivalent sans relancer l’aperçu', async () => {
-  const api = { createArticle: vi.fn(), previewArticle: vi.fn(), updateArticle: vi.fn() };
-  render(<ArticlesPage api={api} articles={[article]} onExpired={vi.fn()} onSaved={vi.fn()} />);
+  const api = {
+    createArticle: vi.fn(),
+    deleteArticle: vi.fn(),
+    previewArticle: vi.fn(),
+    updateArticle: vi.fn(),
+  };
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[article]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
 
   fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
   fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod.slice(1) } });
@@ -100,11 +122,20 @@ it('crée une fiche à partir d’une saisie manuelle dans la base articles', as
   };
   const api = {
     createArticle: vi.fn().mockResolvedValue(created),
+    deleteArticle: vi.fn(),
     previewArticle: vi.fn(),
     updateArticle: vi.fn(),
   };
   const onSaved = vi.fn();
-  render(<ArticlesPage api={api} articles={[]} onExpired={vi.fn()} onSaved={onSaved} />);
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={onSaved}
+    />,
+  );
 
   fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
   fireEvent.click(screen.getByRole('button', { name: 'Saisie manuelle' }));
@@ -138,12 +169,19 @@ it('affiche la photo Open Food Facts trouvée avec le GENCOD saisi et la garde a
   const created: Article = { ...withPhoto, unitPriceCents: 199, vatRateBps: 550 };
   const api = {
     createArticle: vi.fn().mockResolvedValue(created),
+    deleteArticle: vi.fn(),
     previewArticle: vi.fn().mockResolvedValue({ article: withPhoto, quantity: null }),
     updateArticle: vi.fn(),
   };
 
   const { container } = render(
-    <ArticlesPage api={api} articles={[]} onExpired={vi.fn()} onSaved={vi.fn()} />,
+    <ArticlesPage
+      api={api}
+      articles={[]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
   );
   fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
   fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod } });
@@ -166,12 +204,19 @@ it('affiche la photo Open Food Facts trouvée avec le GENCOD saisi et la garde a
 it('n’affiche pas de cadre photo pour une fiche sans photo', async () => {
   const api = {
     createArticle: vi.fn(),
+    deleteArticle: vi.fn(),
     previewArticle: vi.fn().mockResolvedValue({ article, quantity: null }),
     updateArticle: vi.fn(),
   };
 
   const { container } = render(
-    <ArticlesPage api={api} articles={[]} onExpired={vi.fn()} onSaved={vi.fn()} />,
+    <ArticlesPage
+      api={api}
+      articles={[]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
   );
   fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
   fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod } });
@@ -179,4 +224,34 @@ it('n’affiche pas de cadre photo pour une fiche sans photo', async () => {
 
   await screen.findByText(/Fiche préremplie/u);
   expect(container.querySelector('.article-photo')).toBeNull();
+});
+
+it('demande une confirmation puis supprime l’article de la base', async () => {
+  const stocked: Article = { ...article, unitPriceCents: 345, vatRateBps: 550 };
+  const api = {
+    createArticle: vi.fn(),
+    deleteArticle: vi.fn(() => Promise.resolve()),
+    previewArticle: vi.fn(),
+    updateArticle: vi.fn(),
+  };
+  const onDeleted = vi.fn();
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[stocked]}
+      onDeleted={onDeleted}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Produit importé/u }));
+  fireEvent.click(screen.getByRole('button', { name: 'Supprimer l’article' }));
+  expect(api.deleteArticle).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmer la suppression' }));
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Article Produit importé supprimé de la base.',
+  );
+  expect(api.deleteArticle).toHaveBeenCalledWith(stocked.gencod);
+  expect(onDeleted).toHaveBeenCalledWith(stocked.gencod);
 });

@@ -4,10 +4,26 @@ import { readFile } from 'node:fs/promises';
 
 import { Database } from '@checkoff/infra';
 
-const migrations = ['002-openfoodfacts', '003-store-settings', '004-product-photos'];
+/** Historique unique de la base partagée. 001-init.sql est appliqué par l'image PostgreSQL. */
+export const migrations = [
+  '002-openfoodfacts',
+  '003-store-settings',
+  '004-product-photos',
+  '005-service-boundaries',
+  '006-payment-references',
+  '007-article-deletion',
+  '008-card-payments',
+  '009-checkout-resumption',
+  '010-checkout-attempt',
+];
 
+/**
+ * Chaque service applique les migrations manquantes à son démarrage. Le verrou consultatif et la
+ * table schema_migrations garantissent qu'une seule instance les exécute, une seule fois, même si
+ * tous les services et leurs réplicas démarrent ensemble.
+ */
 @Injectable()
-export class DatabaseMigrations implements OnModuleInit {
+export class Migrations implements OnModuleInit {
   constructor(private readonly db: Database) {}
 
   async onModuleInit(): Promise<void> {
@@ -22,20 +38,9 @@ export class DatabaseMigrations implements OnModuleInit {
         if (applied.rowCount) continue;
 
         const file = new URL(`../../../infra/db/${migration}.sql`, import.meta.url);
-        const sql = await readFile(file, 'utf8');
-        await tx.query(sql);
+        await tx.query(await readFile(file, 'utf8'));
         await tx.query('INSERT INTO schema_migrations (name) VALUES ($1)', [migration]);
       }
-
-      await tx.query(
-        `INSERT INTO store_settings (name,address,tax_id) VALUES ($1,$2,$3)
-         ON CONFLICT (singleton) DO NOTHING`,
-        [
-          process.env.STORE_NAME?.trim().slice(0, 120) || 'Checkoff',
-          process.env.STORE_ADDRESS?.trim().slice(0, 320) ?? '',
-          process.env.STORE_TAX_ID?.trim().slice(0, 80) ?? '',
-        ],
-      );
     });
   }
 }

@@ -6,6 +6,7 @@ import type {
   BillingDetails,
   Delivery,
   DocumentType,
+  PaymentInput,
   Sale,
   SaleSummary,
   User,
@@ -83,6 +84,14 @@ export function App() {
     setPage(path);
   }
 
+  function removeArticle(gencod: string): void {
+    setConnection((current) =>
+      current
+        ? { ...current, articles: current.articles.filter((item) => item.gencod !== gencod) }
+        : current,
+    );
+  }
+
   function saveArticle(article: Article): void {
     setConnection((current) => {
       if (!current) return current;
@@ -151,6 +160,7 @@ export function App() {
             <ArticlesPage
               api={connection.api}
               articles={connection.articles}
+              onDeleted={removeArticle}
               onExpired={exit}
               onSaved={saveArticle}
             />
@@ -200,6 +210,9 @@ function Register({
   const locked = useRef(false);
   const entryRef = useRef<HTMLInputElement>(null);
   const paid = sale?.status === 'paid';
+  // Encaissement interrompu (réponse perdue) : la vente est figée jusqu'à sa reprise à l'identique.
+  const pending = paid ? null : (sale?.pendingPayment ?? null);
+  const frozen = paid || pending !== null;
   const cashMode = panel === 'payment' && method === 'cash';
 
   async function run(action: () => Promise<void>): Promise<boolean> {
@@ -291,20 +304,44 @@ function Register({
     });
   }
 
+  async function reload(id: string): Promise<void> {
+    try {
+      setSale(await api.find(id));
+    } catch {
+      // La vente affichée reste valable si la relecture échoue aussi.
+    }
+  }
+
+  async function finalize(current: Sale, body: PaymentInput): Promise<void> {
+    let result: Sale;
+    try {
+      result = await api.pay(current.id, body);
+    } catch (error_) {
+      // Une coupure peut laisser l'encaissement en suspens : la vente relue l'indique.
+      await reload(current.id);
+      throw error_;
+    }
+    setSale(result);
+    setPanel(null);
+    setNotice(
+      result.payment?.changeCents
+        ? 'Monnaie à rendre : ' + displayPrice(result.payment.changeCents)
+        : 'Vente encaissée.',
+    );
+  }
+
   function pay(): void {
     if (!sale) return;
     void run(async () => {
       const tendered = method === 'cash' ? tenderedCents(amount) : sale.totals.totalCents;
       if (tendered === null) throw new Error('Saisis un montant valide, par exemple 10,50.');
-      const result = await api.pay(sale.id, { method, tenderedCents: tendered });
-      setSale(result);
-      setPanel(null);
-      setNotice(
-        result.payment?.changeCents
-          ? 'Monnaie à rendre : ' + displayPrice(result.payment.changeCents)
-          : 'Vente encaissée.',
-      );
+      await finalize(sale, { method, tenderedCents: tendered });
     });
+  }
+
+  function resume(): void {
+    if (!sale || !pending) return;
+    void run(() => finalize(sale, pending));
   }
 
   function attach(event: SubmitEvent<HTMLFormElement>): void {
@@ -376,7 +413,7 @@ function Register({
       <div className="workspace">
         <Catalog
           choose={(product) => void run(() => add(product))}
-          disabled={busy || paid || panel === 'payment'}
+          disabled={busy || frozen || panel === 'payment'}
           items={articles}
           selected={selected?.gencod}
         />
@@ -392,7 +429,7 @@ function Register({
             <label className="field">
               {cashMode ? 'Montant reçu en espèces (€)' : 'Saisie du code-barres'}
               <input
-                disabled={busy || paid || (panel === 'payment' && !cashMode)}
+                disabled={busy || frozen || (panel === 'payment' && !cashMode)}
                 inputMode={cashMode ? 'decimal' : 'numeric'}
                 onChange={(event) => {
                   (cashMode ? setAmount : setScan)(event.target.value.slice(0, 14));
@@ -403,16 +440,20 @@ function Register({
               />
             </label>
           </form>
-          {active && !paid && panel !== 'payment' && (
+          {active && !frozen && panel !== 'payment' && (
             <CameraScanner onCode={(code) => run(() => addByCode(code, true))} paused={busy} />
           )}
           <Keypad
             decimal={cashMode}
-            disabled={busy || paid || (panel === 'payment' && !cashMode)}
+            disabled={busy || frozen || (panel === 'payment' && !cashMode)}
             onKey={keypress}
           />
         </div>
-        <Basket busy={busy || panel === 'payment'} change={change} sale={sale} />
+        <Basket
+          busy={busy || panel === 'payment' || pending !== null}
+          change={change}
+          sale={sale}
+        />
       </div>
       {error && (
         <div className="message error" role="alert">
@@ -423,6 +464,13 @@ function Register({
         <div className="message" role="status">
           {notice}
         </div>
+      )}
+      {pending && (
+        <p className="message">
+          Encaissement {pending.method === 'card' ? 'par carte' : 'en espèces'} de{' '}
+          {displayPrice(pending.tenderedCents)} interrompu : reprends-le pour terminer la vente. Le
+          panier ne peut plus être modifié.
+        </p>
       )}
       {paid && (
         <section aria-label="Justificatifs" className="panel subpanel">
@@ -573,7 +621,7 @@ function Register({
       )}
       <footer className="panel actions command-bar">
         <button
-          disabled={busy || paid || panel === 'payment'}
+          disabled={busy || frozen || panel === 'payment'}
           onClick={() => {
             setPanel(panel === 'loyalty' ? null : 'loyalty');
           }}
@@ -616,16 +664,22 @@ function Register({
         >
           Clôturer la caisse
         </button>
-        <button
-          className="primary checkout-action"
-          disabled={busy || paid || !sale?.lines.length}
-          onClick={() => {
-            setPanel('payment');
-            entryRef.current?.focus();
-          }}
-        >
-          Encaisser {displayPrice(sale?.totals.totalCents ?? 0)}
-        </button>
+        {pending ? (
+          <button className="primary checkout-action" disabled={busy} onClick={resume}>
+            Reprendre l’encaissement
+          </button>
+        ) : (
+          <button
+            className="primary checkout-action"
+            disabled={busy || paid || !sale?.lines.length}
+            onClick={() => {
+              setPanel('payment');
+              entryRef.current?.focus();
+            }}
+          >
+            Encaisser {displayPrice(sale?.totals.totalCents ?? 0)}
+          </button>
+        )}
       </footer>
     </main>
   );

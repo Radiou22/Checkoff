@@ -6,6 +6,7 @@ import type {
   Delivery,
   DocumentType,
   Invoice,
+  PaymentInput,
   PricedArticle,
   Receipt,
   Sale,
@@ -17,11 +18,17 @@ export type Queryable = Pick<PoolClient, 'query'>;
 
 export interface SaleRow {
   cashierId: string;
+  /** Demande de paiement de l'encaissement en cours : un rejeu doit la reprendre à l'identique. */
+  checkoutAttempt: null | PaymentInput;
+  /** Début de l'encaissement : le panier est figé jusqu'au paiement ou à l'abandon sans effet. */
+  checkoutStartedAt: Date | null;
   createdAt: Date;
   id: string;
   loyaltyCode: null | string;
   loyaltyId: null | string;
   paidAt: Date | null;
+  /** Copie du paiement accepté, faite par la caisse au moment de l'encaissement. */
+  payment: null | Sale['payment'];
   seller: null | SellerSnapshot;
 }
 
@@ -47,7 +54,8 @@ export const productColumns =
   'gencod, name, brand, category, unit_price_cents AS "unitPriceCents", vat_rate_bps AS "vatRateBps"';
 
 export const saleColumns = `s.id, s.cashier_id AS "cashierId", s.created_at AS "createdAt", s.paid_at AS "paidAt",
-  s.loyalty_id AS "loyaltyId", c.code AS "loyaltyCode", s.seller`;
+  s.loyalty_id AS "loyaltyId", c.code AS "loyaltyCode", s.payment, s.seller,
+  s.checkout_started_at AS "checkoutStartedAt", s.checkout_attempt AS "checkoutAttempt"`;
 
 export const userColumns = 'id, username, role, active';
 
@@ -109,7 +117,7 @@ export async function readSale(
     rows: [row],
   } = await db.query<SaleRow>(
     `SELECT ${saleColumns} FROM sales s LEFT JOIN loyalty_cards c ON c.id = s.loyalty_id
-     WHERE s.id = $1 ${scope} ${lock ? 'FOR UPDATE OF s' : ''}`,
+     WHERE s.id = $1 ${scope} ${lock ? 'FOR NO KEY UPDATE OF s' : ''}`,
     values,
   );
   if (!row) throw new DomainError(404, 'checkout_not_found', 'Caisse inconnue.');
@@ -127,16 +135,7 @@ export async function readSaleLines(
   return rows;
 }
 
-type StoredPayment = Omit<NonNullable<Sale['payment']>, 'processedAt'> & { processedAt: Date };
-const paymentColumns = `method, amount_cents AS "amountCents", tendered_cents AS "tenderedCents",
-     change_cents AS "changeCents", processed_at AS "processedAt"
-`;
-
-function presentSale(
-  row: SaleRow,
-  products: (PricedArticle & { quantity: number })[],
-  transaction?: StoredPayment,
-): Sale {
+function presentSale(row: SaleRow, products: (PricedArticle & { quantity: number })[]): Sale {
   return {
     ...calculate(products),
     cashierId: row.cashierId,
@@ -144,37 +143,22 @@ function presentSale(
     id: row.id,
     loyaltyCode: row.loyaltyCode,
     paidAt: row.paidAt?.toISOString() ?? null,
-    payment:
-      transaction && row.paidAt
-        ? { ...transaction, processedAt: transaction.processedAt.toISOString() }
-        : null,
+    payment: row.paidAt ? (row.payment ?? null) : null,
+    pendingPayment: row.paidAt ? null : row.checkoutAttempt,
     status: row.paidAt ? 'paid' : 'open',
   };
 }
 
 export async function saleDetails(db: Queryable, row: SaleRow): Promise<Sale> {
-  const products = await readSaleLines(db, row.id);
-  const payments = row.paidAt
-    ? await db.query<StoredPayment>(
-        `SELECT ${paymentColumns} FROM payment_attempts WHERE sale_id = $1 AND accepted`,
-        [row.id],
-      )
-    : null;
-  return presentSale(row, products, payments?.rows[0]);
+  return presentSale(row, await readSaleLines(db, row.id));
 }
 
 export async function saleSummaries(db: Queryable, rows: SaleRow[]) {
   if (rows.length === 0) return [];
-  const ids = rows.map(({ id }) => id);
   const products = await db.query<PricedArticle & { quantity: number; saleId: string }>(
     `SELECT sale_id AS "saleId", ${productColumns}, quantity
      FROM sale_lines WHERE sale_id=ANY($1::uuid[]) ORDER BY gencod`,
-    [ids],
-  );
-  const payments = await db.query<StoredPayment & { saleId: string }>(
-    `SELECT sale_id AS "saleId", ${paymentColumns} FROM payment_attempts
-     WHERE sale_id=ANY($1::uuid[]) AND accepted`,
-    [ids],
+    [rows.map(({ id }) => id)],
   );
   const bySale = new Map<string, (PricedArticle & { quantity: number })[]>();
   for (const { saleId, ...line } of products.rows) {
@@ -182,13 +166,8 @@ export async function saleSummaries(db: Queryable, rows: SaleRow[]) {
     if (lines) lines.push(line);
     else bySale.set(saleId, [line]);
   }
-  const byPayment = new Map(payments.rows.map(({ saleId, ...payment }) => [saleId, payment]));
   return rows.map((row) => {
-    const { lines: _lines, ...summary } = presentSale(
-      row,
-      bySale.get(row.id) ?? [],
-      byPayment.get(row.id),
-    );
+    const { lines: _lines, ...summary } = presentSale(row, bySale.get(row.id) ?? []);
     return summary;
   });
 }
@@ -245,6 +224,39 @@ export async function renderReceipt(payload: Receipt): Promise<Buffer> {
   } catch {
     // Expose the same service error for timeouts and dropped connections.
   }
+  throw new DomainError(
+    503,
+    'receipt_unavailable',
+    'Le service de justificatifs est momentanément indisponible.',
+  );
+}
+
+/**
+ * Envoi d'un justificatif par le service receipt, qui le rend et le transmet en SMTP. Un refus
+ * du serveur de messagerie (502) se distingue d'un service receipt injoignable (503).
+ */
+export async function sendReceiptEmail(
+  payload: Receipt,
+  to: string,
+  messageId: string,
+): Promise<void> {
+  const response = await fetch(new URL('/internal/receipt/email', required('RECEIPT_URL')), {
+    body: JSON.stringify({ messageId, receipt: payload, to }),
+    headers: {
+      'content-type': 'application/json',
+      'x-checkoff-internal': required('INTERNAL_TOKEN', 32),
+    },
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(20_000),
+  }).catch(() => null);
+  if (response?.ok) return;
+  if (response?.status === 502)
+    throw new DomainError(
+      502,
+      'mail_rejected',
+      'Le serveur de messagerie a refusé ou interrompu l’envoi.',
+    );
   throw new DomainError(
     503,
     'receipt_unavailable',

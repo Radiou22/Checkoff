@@ -24,5 +24,30 @@ services:
         'NODE_V8_COVERAGE=/app/coverage-v8/$$HOSTNAME exec node apps/job-runner/dist/main.js',
       ]
 
+  users:
+    <<: *coverage
+    command:
+      ['sh', '-c', 'NODE_V8_COVERAGE=/app/coverage-v8/$$HOSTNAME exec node apps/users/dist/main.js']
+  articles:
+    <<: *coverage
+    command:
+      [
+        'sh',
+        '-c',
+        'NODE_V8_COVERAGE=/app/coverage-v8/$$HOSTNAME exec node apps/articles/dist/main.js',
+      ]
+  stock:
+    <<: *coverage
+    command:
+      ['sh', '-c', 'NODE_V8_COVERAGE=/app/coverage-v8/$$HOSTNAME exec node apps/stock/dist/main.js']
+  payment:
+    <<: *coverage
+    command:
+      [
+        'sh',
+        '-c',
+        'NODE_V8_COVERAGE=/app/coverage-v8/$$HOSTNAME exec node apps/payment/dist/main.js',
+      ]
+
 volumes:
   backend-coverage:

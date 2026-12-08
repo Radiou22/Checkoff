@@ -1,27 +1,16 @@
-import type { ArgumentsHost, ExceptionFilter } from '@nestjs/common';
-import {
-  Catch,
-  Controller,
-  Get,
-  Header,
-  HttpException,
-  Logger,
-  Module,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { Controller, Get, Header, Module, ServiceUnavailableException } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
-import { JwtModule } from '@nestjs/jwt';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
-import { cleanupOpenApiDoc, ZodValidationPipe } from 'nestjs-zod';
+import { cleanupOpenApiDoc } from 'nestjs-zod';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-import { DomainError } from '@checkoff/contracts';
-import { Database, instanceId, required } from '@checkoff/infra';
+import { Database, instanceId } from '@checkoff/infra';
+import { configureService, Migrations, SharedRedis } from '@checkoff/service';
 
-import { AuthGuard, AuthService, Public } from './auth.js';
-import { CatalogService } from './catalog.js';
+import { AuthGuard, Public } from './auth.js';
+import { ArticlesClient, PaymentClient, StockClient, UsersClient } from './clients.js';
 import {
   AuthController,
   CatalogController,
@@ -29,60 +18,15 @@ import {
   SalesController,
   UsersController,
 } from './controllers.js';
-import { DatabaseMigrations } from './migrations.js';
-import { OpenFoodFactsService } from './open-food-facts.js';
-import { SharedRedis } from './redis.js';
+import { LoyaltyService } from './loyalty.js';
 import { SalesService } from './sales.js';
 import { StoreController, StoreService } from './store.js';
-
-interface Response {
-  json(body: unknown): void;
-  status(code: number): Response;
-}
-const logger = new Logger('HTTP');
-const httpErrorCodes: Partial<Record<number, string>> = {
-  400: 'invalid_input',
-  404: 'route_not_found',
-};
 
 /** En-têtes communs aux réponses de l'API : pas de cache, instance qui a répondu. */
 function decorateApi(_request: IncomingMessage, response: ServerResponse, next: () => void): void {
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Checkoff-Instance', instanceId());
   next();
-}
-
-@Catch()
-class Errors implements ExceptionFilter {
-  catch(error: unknown, host: ArgumentsHost): void {
-    const response = host.switchToHttp().getResponse<Response>();
-    if (error instanceof DomainError) {
-      response.status(error.status).json({ error: { code: error.code, message: error.message } });
-      return;
-    }
-    if (error instanceof HttpException) {
-      const status = error.getStatus();
-      response.status(status).json({
-        error: {
-          code: httpErrorCodes[status] ?? 'http_error',
-          message: status === 400 ? 'Paramètres ou corps JSON invalides.' : error.message,
-        },
-      });
-      return;
-    }
-    const code = error instanceof Error && 'code' in error ? error.code : null;
-    if (code === '40P01' || code === '40001' || code === '55P03') {
-      response.status(503).json({
-        error: {
-          code: 'retry_transaction',
-          message: 'Conflit temporaire. Réessayez la requête.',
-        },
-      });
-      return;
-    }
-    logger.error(error instanceof Error ? error.message : 'Unexpected request error');
-    response.status(500).json({ error: { code: 'internal_error', message: 'Erreur interne.' } });
-  }
 }
 
 @Controller()
@@ -97,7 +41,7 @@ class OperationalController {
   async health() {
     try {
       await Promise.all([
-        this.db.pool.query('SELECT 1 FROM catalog_revision'),
+        this.db.pool.query('SELECT 1 FROM sales LIMIT 1'),
         this.redis.client.ping(),
       ]);
     } catch {
@@ -134,26 +78,15 @@ class OperationalController {
     SalesController,
     StoreController,
   ],
-  imports: [
-    JwtModule.registerAsync({
-      useFactory: () => ({
-        secret: required('JWT_SECRET', 32),
-        signOptions: { algorithm: 'HS256', audience: 'checkoff-front', issuer: 'checkoff-api' },
-        verifyOptions: {
-          algorithms: ['HS256'],
-          audience: 'checkoff-front',
-          issuer: 'checkoff-api',
-        },
-      }),
-    }),
-  ],
   providers: [
     Database,
-    DatabaseMigrations,
+    Migrations,
     SharedRedis,
-    CatalogService,
-    OpenFoodFactsService,
-    AuthService,
+    ArticlesClient,
+    PaymentClient,
+    StockClient,
+    UsersClient,
+    LoyaltyService,
     SalesService,
     StoreService,
     { provide: APP_GUARD, useClass: AuthGuard },
@@ -163,11 +96,8 @@ export class ApiModule {}
 
 /** Middlewares, validation, erreurs et Swagger : partagé par le démarrage et les tests. */
 export function configureApi(app: NestExpressApplication): void {
-  app.useBodyParser('json', { limit: '512kb' });
-  app.disable('x-powered-by');
+  configureService(app);
   if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
-  app.useGlobalFilters(new Errors());
-  app.useGlobalPipes(new ZodValidationPipe());
   app.use('/api', helmet());
   app.use('/api', decorateApi);
 

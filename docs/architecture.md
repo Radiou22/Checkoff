@@ -3,32 +3,56 @@
 ```mermaid
 flowchart LR
   Poste["Caisse React"] -->|"HTTPS"| Gateway["Caddy"]
-  Gateway -->|"Round robin"| API["API NestJS (2 réplicas)"]
-  API --> PG[("PostgreSQL")]
-  API --> Redis[("Redis")]
-  API -->|"Rendu PDF interne"| Receipt["Microservice Receipt NestJS"]
+  Gateway -->|"forward_auth : jeton"| Users["users"]
+  Gateway -->|"Round robin + acteur"| API["API caisse NestJS (2 réplicas)"]
+  API -->|"Connexion, comptes"| Users
+  API -->|"Fiches"| Articles["articles"]
+  API -->|"Contrôle et sortie"| Stock["stock"]
+  API -->|"Carte, annulation"| Payment["payment"]
+  API -->|"Rendu PDF"| Receipt["receipt"]
+  Articles -->|"Stock initial"| Stock
+  Articles -->|"HTTPS"| OFF["Open Food Facts"]
+  API & Users & Articles & Stock & Payment --> PG[("PostgreSQL principale")]
+  API & Users & Articles --> Redis[("Redis")]
   Worker["Job runner NestJS (2 réplicas)"] -->|"Outbox et suivi"| PG
   Worker -->|"BullMQ"| Redis
-  Worker -->|"Rendu PDF interne"| Receipt
-  Worker -->|"SMTP"| Mail["Mailpit ou serveur SMTP"]
+  Worker -->|"Envoi d'un justificatif"| Receipt
+  Receipt -->|"SMTP"| Mail["Mailpit ou serveur SMTP"]
 ```
 
-| Application       | Responsabilité                                                                                                                           |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/front`      | Caisse React et client HTTP typé.                                                                                                        |
-| `apps/api`        | Catalogue, import Open Food Facts, inventaire, comptes, fidélité, panier, encaissement, émission des factures, API Swagger.              |
-| `apps/receipt`    | Rendu PDF à partir d’un instantané de vente et d’une facture facultative. Ce service interne valide la requête et son jeton avant rendu. |
-| `apps/job-runner` | Publication depuis PostgreSQL, traitement BullMQ, rendu et envoi SMTP.                                                                   |
+L’API est la seule application exposée par Caddy. Elle porte le panier, les totaux et la TVA, la coordination de l’encaissement, le règlement en espèces et Swagger.
 
-Les contrats Zod et les calculs en centimes sont dans `packages/contracts`. Les outils des tests d’intégration sont dans `packages/testing`. Les transactions PostgreSQL et les contrats de travail du runner sont dans `packages/infra`. Les configurations TypeScript strictes et ESLint flat sont partagées dans `packages/tsconfig` et `packages/eslint`.
+L’authentification se fait à la passerelle. Pour chaque route `/api/*` sauf la connexion, Caddy fait vérifier le jeton Bearer par le service users (`forward_auth`). Un refus `401` est renvoyé tel quel au client. Sinon, Caddy transmet à l’API l’acteur (en-tête `x-checkoff-actor`) avec le secret interne. Caddy retire d’abord ces deux en-têtes de la requête du client, qui ne peut donc pas les forger. L’API n’accepte l’acteur qu’accompagné du secret, puis applique le rôle des routes d’administration. Elle appelle les microservices en HTTP sur le réseau Docker, avec l’en-tête `x-checkoff-internal` qui porte `INTERNAL_TOKEN`. Chaque microservice refuse un appel sans ce secret et n’expose sans jeton que `GET /health`. Les mails restent asynchrones : l’API inscrit la demande, le job runner la publie dans BullMQ et demande l’envoi au service receipt, qui rend le PDF et l’envoie par SMTP.
+
+| Application       | Responsabilité                                                                                                                                          | Tables possédées                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `apps/front`      | Caisse React et client HTTP typé.                                                                                                                       | —                                                                                                 |
+| `apps/api`        | Passerelle publique `/api/...` et Swagger, panier, totaux et TVA, encaissement coordonné, fidélité, factures, fiche magasin, demandes d’envoi.          | `sales`, `sale_lines`, `loyalty_cards`, `invoices`, `deliveries`, `store_settings`, `store_logos` |
+| `apps/users`      | Comptes et rôles, mots de passe scrypt, sessions et JWT, vérification des jetons pour la passerelle, limitation des connexions, administrateur initial. | `accounts`, `sessions`                                                                            |
+| `apps/articles`   | Base articles (création, lecture, modification, suppression), cache Redis des fiches, import et aperçu Open Food Facts avec quota partagé.              | `catalog`, `catalog_revision`, `open_food_facts`                                                  |
+| `apps/stock`      | Quantités, corrections avec contrôle de la valeur affichée, contrôle de disponibilité et sortie idempotente des articles d’une vente.                   | `inventory`, `stock_movements`                                                                    |
+| `apps/payment`    | Paiement par carte uniquement (prestataire simulé), référence de paiement, paiement rejouable par vente, annulation par vente.                          | `payment_attempts`                                                                                |
+| `apps/receipt`    | Rendu PDF des tickets et factures à partir d’un instantané de vente, et envoi par mail (SMTP) avec le PDF en pièce jointe.                              | —                                                                                                 |
+| `apps/job-runner` | Publication depuis PostgreSQL, file BullMQ, nouvelles tentatives et suivi des envois confiés au service receipt.                                        | lit `deliveries` et les ventes                                                                    |
+
+Toutes les applications partagent la base PostgreSQL principale ; chacune n’y lit et n’écrit que ses tables. Au démarrage, chaque service applique les migrations manquantes sous le même verrou consultatif : une seule instance les exécute, même quand tous les réplicas démarrent ensemble.
+
+Les contrats Zod et les calculs en centimes sont dans `packages/contracts`. Les outils des tests d’intégration sont dans `packages/testing`. Les transactions PostgreSQL et les contrats de travail du runner sont dans `packages/infra`. Le socle commun des microservices (garde interne, client HTTP, enveloppe d’erreur, `/health`, migrations) est dans `packages/service`. Les configurations TypeScript strictes et ESLint flat sont partagées dans `packages/tsconfig` et `packages/eslint`.
 
 ## Données et concurrence
 
 - `catalog` et `inventory` ont pour clé le GENCOD. Le navigateur traite ce code comme une chaîne pour conserver ses zéros initiaux.
 - `sales` appartient à un compte et peut référencer une carte de fidélité. Les index `sales_recent` et `sales_cashier_recent` servent aux deux accès à l’historique. `sale_lines` fige le prix TTC et le taux de TVA par article. Les totaux HT et TVA sont arrondis au centime par ligne.
-- L’encaissement verrouille le panier et les lignes de stock dans l’ordre des GENCOD. Le paiement accepté, la mise à jour du stock et la clôture de vente sont validés dans la même transaction. Un index unique partiel interdit un deuxième paiement accepté sur la même vente. La même requête de paiement retourne la vente existante après une réponse perdue. Un paiement refusé est historisé et laisse le panier ouvert.
+- L’encaissement est coordonné par l’API, sur la vente verrouillée (`FOR NO KEY UPDATE`) :
+  1. le service stock contrôle la disponibilité ;
+  2. le règlement : en espèces, la caisse contrôle le montant et calcule la monnaie ; par carte, le service payment enregistre le paiement, une seule fois par vente ;
+  3. le service stock sort les articles, une seule fois par vente grâce à `stock_movements`, en verrouillant les lignes dans l’ordre des GENCOD ;
+  4. l’API recopie le paiement dans `sales.payment` et clôt la vente.
+
+  Si le service stock confirme à l’étape 3 qu’il manque des articles (`409 insufficient_stock`, rien n’a été sorti), l’API annule le paiement carte accepté (compensation) et répond `409`. Si le résultat de la sortie est inconnu (coupure, délai dépassé, erreur du service), l’API garde le paiement et répond `503` : le stock a peut-être déjà été sorti. Rejouer la même requête reprend alors l’encaissement. Le contrôle de l’étape 1 laisse passer une vente dont la sortie est déjà enregistrée, le paiement et la sortie ne sont pas refaits, et la vente est close. Pour que ce rejeu porte sur les articles déjà payés et sortis, l’API fige le panier dès le début de l’encaissement (`sales.checkout_started_at`) : tant que la vente n’est pas payée, modifier ou retirer une ligne est refusé (`409 checkout_in_progress`). La demande de paiement (mode et montant présenté) est enregistrée au même moment (`sales.checkout_attempt`) : un rejeu avec un autre mode ou un autre montant est refusé (`409 payment_attempt_conflict`), pour qu’un débit carte déjà accepté ne reste pas actif pendant que la vente est close en espèces. Le panier et la demande ne sont libérés que sur un refus confirmé (panier vide, paiement refusé, stock insuffisant), quand rien n’a été sorti du stock. Sur un stock insuffisant, au premier essai comme au rejeu, l’API demande d’abord au service payment d’annuler le débit carte accepté pour cette vente : le débit a pu être accepté lors d’un essai dont la réponse s’est perdue. Si cette annulation échoue, l’API répond `503` et la vente reste figée jusqu’au prochain rejeu. La vente expose la demande en cours (`pendingPayment`) : la caisse grise alors le panier et propose « Reprendre l’encaissement » avec le mode et le montant d’origine. Le service stock garde aussi les lignes de chaque sortie dans `stock_movements` et refuse un rejeu dont les lignes diffèrent (`409 stock_exit_mismatch`). Un paiement carte porte une référence `PAY-…` attribuée par le service payment, imprimée sur le ticket et la facture ; un règlement en espèces n’en a pas. Un index unique partiel interdit un deuxième paiement accepté et non annulé sur la même vente. Un paiement carte refusé est historisé ; un paiement refusé laisse le panier ouvert.
+
 - `invoices` associe un seul numéro de facture à une vente. `deliveries` associe un seul suivi à une vente et à un type de document. Sa clé étrangère de vente évite la duplication. Le retrait d’une carte supprime l’association avec les ventes et bloque les futurs envois.
-- Les comptes utilisent des mots de passe hachés avec scrypt et des JWT de huit heures. Chaque instance vérifie la session et le rôle en base. Une déconnexion ou désactivation révoque l’accès sur tous les réplicas. Les requêtes SQL utilisent des paramètres préparés.
+- Les comptes utilisent des mots de passe hachés avec scrypt et des JWT de huit heures. Pour chaque requête, la passerelle fait vérifier le jeton par le service users, qui contrôle la signature puis la session en base ; l’API applique ensuite le rôle. Une déconnexion ou désactivation révoque l’accès sur tous les réplicas. Les requêtes SQL utilisent des paramètres préparés.
 
 Le schéma détaillé, les index et les mécanismes de concurrence sont décrits dans [Base de données](base-de-donnees.md). L’initialisation PostgreSQL est dans `infra/db/001-init.sql` et s’exécute lors de la création du volume. L’ancienne version SQLite a un schéma distinct. Les données SQLite éventuelles ne sont pas importées par cette initialisation.
 
@@ -43,7 +67,7 @@ Le schéma détaillé, les index et les mécanismes de concurrence sont décrits
 
 `POST /api/checkouts/:id/documents/:type/email` inscrit la tâche durable et retourne `202`. La même URL en `GET` expose l’état `pending`, `sent` ou `failed`. Les diffuseurs sélectionnent les demandes prêtes avec `FOR UPDATE SKIP LOCKED`. L’identifiant Redis combine l’identifiant SQL et le numéro de génération, ce qui déduplique les publications concurrentes. Après un échec définitif, un nouveau POST démarre une nouvelle génération.
 
-Les workers vérifient la génération sous verrou, rechargent le destinataire avant l’envoi puis enregistrent la réponse SMTP. BullMQ effectue jusqu’à quatre tentatives avec délai exponentiel. Le Message-ID reste stable pour les tentatives d’une même génération. Comme pour tout envoi SMTP, un arrêt entre l’acceptation du mail par le serveur et la confirmation en base peut produire une nouvelle livraison. Le justificatif PDF reste disponible.
+Les workers vérifient la génération sous verrou, rechargent le destinataire, demandent l’envoi au service receipt puis enregistrent le résultat. Un service receipt injoignable laisse l’envoi en attente d’une nouvelle tentative. BullMQ effectue jusqu’à quatre tentatives avec délai exponentiel. Le Message-ID reste stable pour les tentatives d’une même génération. Comme pour tout envoi SMTP, un arrêt entre l’acceptation du mail par le serveur et la confirmation en base peut produire une nouvelle livraison. Le justificatif PDF reste disponible.
 
 Par défaut, `WORKER_MODE=both` active la publication et le traitement. Les valeurs `dispatch` et `email` permettent d’affecter ces rôles à des instances différentes. `WORKER_CONCURRENCY` règle le nombre de traitements par instance.
 
@@ -62,7 +86,7 @@ docker compose exec api node -e "fetch('http://127.0.0.1:8080/metrics').then(r=>
 
 Caddy distribue les requêtes aux deux instances API. Le test relève `X-Checkoff-Instance`, tente deux ventes sur le dernier article, rejoue le paiement gagnant, demande deux fois l’envoi d’un ticket et confirme la présence d’un seul message dans Mailpit. Les deux workers partagent la même file. Le statut d’envoi indique l’instance qui a traité le travail.
 
-`GET /health` vérifie PostgreSQL et Redis. L’API expose sur le réseau Docker un endpoint Prometheus `/metrics` avec le total des ventes payées, les envois en attente et les échecs. Ces compteurs SQL sont communs à tous les réplicas. La CI lance le lint, le build, les tests front et back avec couverture, puis une démonstration Compose de bout en bout.
+`GET /health` de chaque service vérifie PostgreSQL et, s’il l’utilise, Redis. L’API expose sur le réseau Docker un endpoint Prometheus `/metrics` avec le total des ventes payées, les envois en attente et les échecs. Ces compteurs SQL sont communs à tous les réplicas. La CI lance le lint, le build, les tests front et back avec couverture, puis une démonstration Compose de bout en bout.
 
 ## Couverture d’intégration
 
@@ -73,7 +97,7 @@ export COMPOSE_FILE=docker-compose.yml:docker-compose.coverage.yml
 docker compose up --build --wait
 docker compose cp gateway:/data/caddy/pki/authorities/local/root.crt /tmp/checkoff-ca.crt
 NODE_EXTRA_CA_CERTS=/tmp/checkoff-ca.crt pnpm smoke
-docker compose stop api job-runner receipt
+docker compose stop api job-runner receipt users articles stock payment
 docker compose run --rm --no-deps api node scripts/coverage-backend.ts
 mkdir -p coverage
 docker compose cp --index 1 api:/app/coverage-v8/report coverage/backend-e2e
@@ -81,11 +105,11 @@ docker compose cp --index 1 api:/app/coverage-v8/report coverage/backend-e2e
 
 ## Stratégie de tests
 
-| Niveau               | Outil                                                     | Ce qui est vérifié                                                                                                                                                                                                                                                |
-| -------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unitaire             | Vitest                                                    | Calculs de TVA et de monnaie, décodage des fiches Open Food Facts, règles de configuration du stock.                                                                                                                                                              |
-| Composants front     | Vitest, Testing Library, jsdom                            | Composants purs (catalogue, panier, pavé numérique) et parcours de caisse avec un `fetch` simulé.                                                                                                                                                                 |
-| Intégration back-end | Vitest, PostgreSQL, Redis, Mailpit (`pnpm test:services`) | Les vraies applications Nest démarrent sur une base créée depuis `001-init.sql` : authentification et rôles, limitation Redis, cache du catalogue, conflits de stock, paiements concurrents, factures, PDF, import Open Food Facts, envoi BullMQ jusqu’à Mailpit. |
-| Bout en bout         | `pnpm smoke` sur Docker Compose                           | Parcours HTTPS sur les deux réplicas API, course sur le dernier article, idempotence, PDF et SMTP. La CI mesure aussi la couverture du back-end pendant ce parcours.                                                                                              |
+| Niveau               | Outil                                                     | Ce qui est vérifié                                                                                                                                                                                                                                                                                                            |
+| -------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unitaire             | Vitest                                                    | Calculs de TVA et de monnaie, décision de paiement, décodage des fiches Open Food Facts.                                                                                                                                                                                                                                      |
+| Composants front     | Vitest, Testing Library, jsdom                            | Composants purs (catalogue, panier, pavé numérique) et parcours de caisse avec un `fetch` simulé.                                                                                                                                                                                                                             |
+| Intégration back-end | Vitest, PostgreSQL, Redis, Mailpit (`pnpm test:services`) | Chaque microservice est testé seul sur sa base ; l’API est testée avec les vrais services users, articles, stock et payment : authentification et rôles, limitation Redis, cache du catalogue, conflits de stock, paiements concurrents et compensation, factures, PDF, import Open Food Facts, envoi BullMQ jusqu’à Mailpit. |
+| Bout en bout         | `pnpm smoke` sur Docker Compose                           | Parcours HTTPS sur les deux réplicas API, course sur le dernier article, idempotence, PDF et SMTP. La CI mesure aussi la couverture du back-end pendant ce parcours.                                                                                                                                                          |
 
 Seuls les appels sortants vers Open Food Facts et le rendu PDF (dans les tests de l’API et du job runner) sont simulés ; le microservice `receipt` a ses propres tests sur le vrai rendu. Les `main.ts`, qui ne font que démarrer les processus, sont exclus de la mesure par un commentaire `v8 ignore`.

@@ -97,6 +97,9 @@ export function checkoutApi(token: string) {
     createArticle: (input: ArticleCreate) => json(article, '/articles', 'POST', input),
     createCard: (code: string, email: string) =>
       json(loyaltyResult, '/loyalty-cards', 'POST', { code, email }),
+    deleteArticle: async (gencod: string) => {
+      await response('/articles/' + encodeURIComponent(gencod), 'DELETE');
+    },
     find: (id: string) => json(sale, checkout(id)),
     inventory: () => all(stock, '/stock'),
     issue: (id: string, body: BillingDetails) =>

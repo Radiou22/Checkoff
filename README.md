@@ -2,7 +2,7 @@
 
 Checkoff est une caisse de magasin. Le caissier retrouve un produit dans le catalogue ou saisit son GENCOD, constitue le panier, encaisse la vente et obtient un ticket ou une facture PDF. Une carte de fidélité permet d’envoyer le document par mail.
 
-Le monorepo contient un front React, une API NestJS, un microservice NestJS de rendu PDF et un job runner NestJS/BullMQ. Ils utilisent TypeScript strict et PNPM workspaces. PostgreSQL stocke les ventes et les comptes. Redis assure le cache, la limitation de connexion et les files BullMQ.
+Le monorepo contient un front React, une API NestJS (la caisse, seule exposée), cinq microservices NestJS (`users`, `articles`, `stock`, `payment` et `receipt` pour le rendu PDF) et un job runner NestJS/BullMQ. Ils utilisent TypeScript strict et PNPM workspaces. PostgreSQL stocke les ventes et les comptes. Redis assure le cache, la limitation de connexion et les files BullMQ.
 
 ## Démarrer la démo
 
@@ -15,13 +15,13 @@ docker compose cp gateway:/data/caddy/pki/authorities/local/root.crt /tmp/checko
 curl --cacert /tmp/checkoff-ca.crt https://localhost:8443/health
 ```
 
-Le script crée un fichier `.env` avec des secrets aléatoires. Le premier démarrage initialise le catalogue et le stock de démonstration automatiquement. L’API initialise aussi le compte `ADMIN_USERNAME`, avec le mot de passe `ADMIN_PASSWORD` indiqué dans le même fichier. Ces valeurs ne réinitialisent pas un compte existant.
+Le script crée un fichier `.env` avec des secrets aléatoires. Le premier démarrage initialise le catalogue et le stock de démonstration automatiquement. Le service users initialise aussi le compte `ADMIN_USERNAME`, avec le mot de passe `ADMIN_PASSWORD` indiqué dans le même fichier. Ces valeurs ne réinitialisent pas un compte existant.
 
 - **Caisse React** à `https://localhost:8443`. Installer l’autorité Caddy copiée ci-dessus dans le magasin de confiance des postes de démonstration.
 - **Swagger** à `https://localhost:8443/docs/` et spécification JSON à `/docs/openapi.json`. Se connecter via `POST /api/auth/login`, puis saisir le JWT dans **Authorize**.
 - **Mailpit** à `http://127.0.0.1:8025` pour lire les messages de démonstration et leurs pièces jointes.
 
-Le paiement carte est simulé. Configurer `SMTP_URL`, `MAIL_FROM` et `SMTP_REQUIRE_TLS=1` pour utiliser un serveur SMTP qui exige STARTTLS, ou utiliser une URL `smtps://` pour TLS implicite. Pour une caisse accessible sur le réseau du magasin, renseigner `CHECKOFF_DOMAIN` et `CHECKOFF_BIND_ADDRESS`, et distribuer la CA Caddy aux postes.
+Le paiement carte est simulé par le service payment ; les espèces sont réglées par la caisse. Le service receipt envoie les mails : configurer `SMTP_URL`, `MAIL_FROM` et `SMTP_REQUIRE_TLS=1` pour utiliser un serveur SMTP qui exige STARTTLS, ou utiliser une URL `smtps://` pour TLS implicite. Pour une caisse accessible sur le réseau du magasin, renseigner `CHECKOFF_DOMAIN` et `CHECKOFF_BIND_ADDRESS`, et distribuer la CA Caddy aux postes.
 
 Dans **Paramètres → Fiche magasin**, un administrateur peut modifier le nom, l’adresse, l’identifiant fiscal et le logo du ticket (PNG ou JPEG, 256 Kio maximum). `STORE_NAME`, `STORE_ADDRESS` et `STORE_TAX_ID` servent à initialiser cette fiche au premier démarrage. Le ticket PDF est prévu pour un rouleau de 80 mm et affiche l’heure du magasin selon `STORE_TIME_ZONE` (`Europe/Paris` par défaut). Chaque vente conserve l’identité et le logo du magasin au moment de l’encaissement, pour le téléchargement comme pour l’envoi par mail.
 
@@ -42,7 +42,7 @@ pnpm coverage
 NODE_EXTRA_CA_CERTS=/tmp/checkoff-ca.crt pnpm smoke
 ```
 
-`pnpm test:services` démarre `docker-compose.test.yml` : PostgreSQL, Redis et Mailpit en mémoire, sur des ports dédiés. Les tests d’intégration de l’API, du job runner et du microservice receipt démarrent les vraies applications Nest sur ces services, chacun avec sa propre base. Le paquet `@checkoff/testing` regroupe la remise à zéro des bases et un faux service PDF. `pnpm test:services:stop` arrête ces services.
+`pnpm test:services` démarre `docker-compose.test.yml` : PostgreSQL, Redis et Mailpit en mémoire, sur des ports dédiés. Les tests d’intégration démarrent les vraies applications Nest sur ces services, chacune avec sa propre base : chaque microservice seul, et l’API avec les vrais services users, articles, stock et payment. Le paquet `@checkoff/testing` regroupe la remise à zéro des bases et un faux service PDF ; `@checkoff/service/testing` démarre un microservice sur un port libre. `pnpm test:services:stop` arrête ces services.
 
 Les rapports HTML se trouvent sous `apps/*/coverage`. Le code de démarrage des processus (`main.ts`) est exclu de la mesure par un commentaire `v8 ignore` : les modules qu’il démarre sont testés directement.
 
