@@ -140,11 +140,6 @@ export class StockService {
     return result;
   }
 
-  /** Article retiré de la base : son stock disparaît avec lui ; rejouer l'appel ne change rien. */
-  async remove(code: string): Promise<void> {
-    await this.db.pool.query('DELETE FROM inventory WHERE gencod=$1', [code]);
-  }
-
   /** Stock initial à zéro d'un nouvel article ; rejouer l'appel ne change rien. */
   async init(code: string): Promise<Stock> {
     await this.db.pool.query(
@@ -160,6 +155,11 @@ export class StockService {
       [after],
     );
     return { items: rows.slice(0, 100), nextAfter: rows[100] ? (rows[99]?.gencod ?? null) : null };
+  }
+
+  /** Article retiré de la base : son stock disparaît avec lui ; rejouer l'appel ne change rien. */
+  async remove(code: string): Promise<void> {
+    await this.db.pool.query('DELETE FROM inventory WHERE gencod=$1', [code]);
   }
 
   /** Correction manuelle : refusée si une vente a changé la quantité affichée entre-temps. */
@@ -208,15 +208,15 @@ class StockController {
     return this.stock.init(code);
   }
 
+  @Get('stock')
+  list(@Query() { after }: GencodCursor) {
+    return this.stock.list(after);
+  }
+
   @Delete('stock/:gencod')
   @HttpCode(204)
   remove(@Param() { gencod: code }: GencodParam) {
     return this.stock.remove(code);
-  }
-
-  @Get('stock')
-  list(@Query() { after }: GencodCursor) {
-    return this.stock.list(after);
   }
 
   @Put('stock/:gencod')
