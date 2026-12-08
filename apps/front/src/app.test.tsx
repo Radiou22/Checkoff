@@ -444,18 +444,30 @@ it('refuse un GENCOD absent sans créer de fiche ni de panier', async () => {
   expect(request.mock.calls.filter(([path]) => path === '/api/checkouts')).toHaveLength(1);
 });
 
-it('permet à un administrateur de rechercher, modifier et supprimer une carte', async () => {
+it('permet à un administrateur de gérer les cartes depuis la liste', async () => {
   const card = {
     code: '98012345678901234567',
     email: 'client@example.test',
     firstName: 'Camille',
     lastName: 'Martin',
   };
+  const newCard = {
+    code: '98012345678901234568',
+    email: 'alex@example.test',
+    firstName: 'Alex',
+    lastName: 'Dubois',
+  };
   const path = '/api/loyalty-cards';
   const fetchRequest = vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
     if (url === '/api/auth/login') return Response.json(session(), { status: 201 });
     if (url === '/api/articles' || url === '/api/checkouts')
       return Response.json({ items: [], nextAfter: null });
+    if (url === path && init?.method === 'POST') {
+      if (typeof init.body !== 'string') throw new Error('Données de carte absentes.');
+      const { code, ...identity } = newCard;
+      expect(JSON.parse(init.body)).toEqual(identity);
+      return Response.json({ code }, { status: 201 });
+    }
     if (url === path) return Response.json({ items: [card], nextAfter: null });
     if (url === path + '/' + card.code && init?.method === 'PATCH') {
       if (typeof init.body !== 'string') throw new Error('Données de carte absentes.');
@@ -508,6 +520,15 @@ it('permet à un administrateur de rechercher, modifier et supprimer une carte',
   expect(screen.getByRole('button', { name: /Lou Martin/u })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Confirmer la suppression' }));
   expect(await screen.findByText('Aucune carte trouvée.')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter une carte' }));
+  fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: newCard.firstName } });
+  fireEvent.change(screen.getByLabelText('Nom'), { target: { value: newCard.lastName } });
+  fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ALEX@example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
+  expect(await screen.findByRole('button', { name: /Alex Dubois/u })).toBeTruthy();
+  expect(screen.getByText('Code ' + newCard.code)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Télécharger la carte' })).toBeTruthy();
 });
 
 it('redirige un caissier qui ouvre la page de gestion des cartes', async () => {

@@ -97,13 +97,12 @@ input::file-selector-button {
     outline-color 140ms ease;
 }
 
-button:hover:not(:disabled),
+button:where(:hover:not(:disabled)),
 input:not(:disabled)::file-selector-button:hover {
   background-color: var(--control-hover);
 }
 
-button:active:not(:disabled),
-button[aria-pressed='true'] {
+button:where(:active:not(:disabled), [aria-pressed='true']) {
   background-color: var(--control-active);
 }
 
@@ -131,13 +130,16 @@ textarea {
 }
 
 input[type='file'] {
-  padding: 0.25rem;
-  border-radius: 0.75rem;
+  --file-padding: 0.25rem;
+  --file-radius: 0.75rem;
+
+  padding: var(--file-padding);
+  border-radius: var(--file-radius);
 }
 
 input::file-selector-button {
   margin-inline-end: 0.6rem;
-  border-radius: 0.5rem;
+  border-radius: max(0px, calc(var(--file-radius) - var(--file-padding) - 1px));
 }
 
 input::placeholder {
@@ -218,6 +220,22 @@ ul {
   padding: var(--panel-padding);
   min-width: 0;
 }
+.panel.catalog,
+.panel.management-list,
+.panel:has(> .history) {
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.panel.management-list {
+  padding: 0;
+}
+
+:is(.catalog ul, .management-list ul, .basket-items, .history) li + li {
+  border-top: 1px solid var(--border);
+}
+
 .center,
 .catalog {
   display: flex;
@@ -230,11 +248,8 @@ ul {
   font-weight: 650;
 }
 .catalog ul {
-  display: grid;
-  gap: 0.5rem;
   max-height: 33rem;
   overflow: auto;
-  padding: 0.25rem;
 }
 .article-choice {
   width: 100%;
@@ -285,7 +300,11 @@ ul {
 .product-glyph {
   width: 2.5rem;
   max-height: 2.5rem;
-  border-radius: 0.15rem;
+  background: transparent;
+}
+
+.product-glyph img {
+  background: transparent;
 }
 
 .article-visual {
@@ -462,7 +481,6 @@ ul {
   align-items: center;
   gap: 0.67rem;
   padding: 0.625rem 0;
-  border-bottom: 1px solid var(--border);
 }
 .basket-items small {
   display: block;
@@ -506,11 +524,14 @@ ul {
   min-width: 0;
 }
 .customer-badge {
+  --badge-padding: 0.5rem;
+  --badge-radius: 0.65rem;
+
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.5rem;
-  border-radius: 0.65rem;
+  padding: var(--badge-padding);
+  border-radius: var(--badge-radius);
   background: var(--surface-subtle);
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -519,7 +540,7 @@ ul {
   flex: none;
   min-height: 2.25rem;
   min-width: 2.25rem;
-  border-radius: 0.15rem;
+  border-radius: max(0px, calc(var(--badge-radius) - var(--badge-padding)));
   padding: 0.25rem 0.6rem;
   background: transparent;
   color: var(--danger);
@@ -539,10 +560,9 @@ ul {
 .inline-form {
   align-items: end;
 }
-.history {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
+.history button {
+  width: 100%;
+  text-align: start;
 }
 .message {
   border-radius: 0.65rem;
@@ -646,7 +666,6 @@ ul {
   max-height: 28rem;
   overflow: auto;
   scrollbar-gutter: stable;
-  padding: 0 0.25rem 0.25rem;
 }
 .management-columns,
 .management-row {
@@ -803,22 +822,24 @@ ul {
   color: var(--accent-ink);
 }
 
-.management-row:focus-visible,
-.article-choice:focus-visible {
+:is(.catalog ul, .management-list ul, .basket-items, .history) button:focus-visible {
   outline-offset: -3px;
 }
 
 .segmented {
+  --segment-padding: 0.25rem;
+  --segment-radius: 0.875rem;
+
   display: inline-flex;
   flex-wrap: wrap;
   gap: 0.25rem;
-  padding: 0.25rem;
-  border-radius: 0.875rem;
+  padding: var(--segment-padding);
+  border-radius: var(--segment-radius);
   background: var(--surface-subtle);
 }
 
 .segmented button {
-  border-radius: 0.625rem;
+  border-radius: max(0px, calc(var(--segment-radius) - var(--segment-padding)));
 }
 
 .segmented button:not([aria-pressed='true']):not(:hover):not(:disabled) {
@@ -840,6 +861,22 @@ button[aria-busy='true'] {
   background-size: 20px 20px;
   animation: button-loading 650ms linear infinite;
   cursor: progress;
+}
+
+:is(.catalog ul, .management-list ul, .basket-items, .history) button {
+  border-radius: 0;
+  background: none;
+  animation: none;
+}
+
+:is(.article-choice, .management-row, .history button):hover:not(:disabled) {
+  color: var(--accent-ink);
+}
+
+:is(.catalog ul, .management-list ul, .basket-items, .history) button[aria-busy='true'] {
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
 }
 
 @keyframes button-loading {
