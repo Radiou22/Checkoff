@@ -2,7 +2,7 @@ import { useState } from 'react';
 
 import type { Article } from '@checkoff/contracts';
 
-import { matchingArticles } from './components.js';
+import { matchingArticles, ProductPhoto } from './components.js';
 
 export function ManagementList({
   choose,
@@ -10,6 +10,7 @@ export function ManagementList({
   items,
   measure,
   measureLabel,
+  photos = false,
   selected,
 }: Readonly<{
   choose: (article: Article) => void;
@@ -17,6 +18,8 @@ export function ManagementList({
   items: Article[];
   measure: (article: Article) => string;
   measureLabel: string;
+  /** Affiche la photo de chaque article en tête de ligne, pour le reconnaître d'un coup d'œil. */
+  photos?: boolean;
   selected?: string;
 }>) {
   const [search, setSearch] = useState('');
@@ -46,13 +49,14 @@ export function ManagementList({
               <li key={article.gencod}>
                 <button
                   aria-pressed={selected === article.gencod}
-                  className="management-row"
+                  className={photos ? 'management-row with-photo' : 'management-row'}
                   disabled={disabled}
                   onClick={() => {
                     choose(article);
                   }}
                   type="button"
                 >
+                  {photos && <ProductPhoto article={article} className="row-photo" />}
                   <span>
                     <strong>{article.name}</strong>
                     <small>{[article.gencod, article.brand].join(' · ')}</small>

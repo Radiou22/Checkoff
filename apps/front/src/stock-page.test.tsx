@@ -97,3 +97,34 @@ it('affiche en kilogrammes le stock d’un article vendu au poids', async () => 
   fireEvent.click(await screen.findByRole('button', { name: /Pommes Gala.*4,258 kg/u }));
   expect(screen.getByLabelText<HTMLInputElement>('Quantité en stock (g)').value).toBe('4258');
 });
+
+it('sélectionne la quantité à l’ouverture d’un article pour la remplacer directement', async () => {
+  const articles: Article[] = ['3760123456789', '3017620422003'].map((gencod, index) => ({
+    brand: 'Verger',
+    category: 'Fruits',
+    gencod,
+    name: index ? 'Pâte à tartiner' : 'Pommes Pink Lady',
+    unitPriceCents: 240,
+    vatRateBps: 550,
+  }));
+  const api = {
+    articles: vi.fn().mockResolvedValue(articles),
+    inventory: vi
+      .fn()
+      .mockResolvedValue(
+        articles.map(({ gencod }) => ({ available: 5, gencod, onHand: 5, reserved: 0 })),
+      ),
+    setStock: vi.fn(),
+    stock: vi.fn(),
+  };
+  const select = vi.spyOn(HTMLInputElement.prototype, 'select');
+  render(<StockPage api={api} live={createLive()} onExpired={vi.fn()} />);
+
+  for (const name of [/Pommes Pink Lady/u, /Pâte à tartiner/u]) {
+    fireEvent.click(await screen.findByRole('button', { name }));
+    const input = screen.getByLabelText<HTMLInputElement>('Quantité en stock');
+    expect(select.mock.contexts.at(-1)).toBe(input);
+    expect(document.activeElement).toBe(input);
+  }
+  expect(select).toHaveBeenCalledTimes(2);
+});

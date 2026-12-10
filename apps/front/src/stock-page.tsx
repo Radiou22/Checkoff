@@ -1,5 +1,5 @@
 import type { SubmitEvent } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { Article, Stock } from '@checkoff/contracts';
 import { stockInput } from '@checkoff/contracts';
@@ -25,6 +25,7 @@ export function StockPage({
     null,
   );
   const [selected, setSelected] = useState<string>();
+  const quantity = useRef<HTMLInputElement>(null);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -34,6 +35,12 @@ export function StockPage({
   const stocks = new Map(snapshot?.inventory.map((row) => [row.gencod, row]));
   const article = snapshot?.articles.find((item) => item.gencod === selected);
   const stock = selected ? stocks.get(selected) : undefined;
+
+  // Quantité sélectionnée dès l'ouverture d'un article : la nouvelle valeur se tape directement.
+  useEffect(() => {
+    quantity.current?.focus();
+    quantity.current?.select();
+  }, [selected]);
 
   useEffect(() => {
     let active = true;
@@ -182,6 +189,7 @@ export function StockPage({
                     max={1_000_000_000}
                     min={0}
                     name="quantity"
+                    ref={quantity}
                     required
                     step={1}
                     type="number"

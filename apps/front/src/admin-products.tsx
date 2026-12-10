@@ -297,6 +297,7 @@ export function ArticlesPage({
               : unitPrice({ ...article, unitPriceCents: article.unitPriceCents })
           }
           measureLabel="Prix TTC"
+          photos
           selected={selected?.draft ? undefined : current?.gencod}
         />
         {editor && (

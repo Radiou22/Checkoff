@@ -299,6 +299,7 @@ ul {
   text-transform: uppercase;
 }
 .product-glyph,
+.row-photo,
 .article-visual,
 .article-photo-frame {
   display: grid;
@@ -312,6 +313,7 @@ ul {
 }
 
 .product-glyph img,
+.row-photo img,
 .article-visual img,
 .article-photo-frame img {
   display: block;
@@ -744,7 +746,17 @@ ul {
   width: 100%;
   text-align: left;
 }
-.management-row > span:first-child {
+.management-row.with-photo {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.row-photo {
+  width: 3rem;
+  max-height: 3rem;
+  border-radius: 0.4rem;
+  font-size: 1.2rem;
+}
+.management-row > span:first-child,
+.management-row.with-photo > span:nth-child(2) {
   display: grid;
   gap: 0.2rem;
   overflow-wrap: anywhere;
