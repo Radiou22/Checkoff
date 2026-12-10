@@ -87,6 +87,11 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const locked = useRef(false);
+  /**
+   * Justificatifs demandés depuis cet écran (`null`) et dernier état annoncé en direct. Une ref et
+   * non un état : l'annonce peut arriver avant que React ait affiché la réponse de la demande.
+   */
+  const followed = useRef<Partial<Record<DocumentType, Delivery | null>>>({});
   const busy = action !== null;
   const paid = sale?.status === 'paid';
   const invoiceIssued = sale?.invoiceIssued === true;
@@ -100,7 +105,8 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     if (event.type !== 'delivery' || event.saleId !== sale?.id) return;
     const { delivery, documentType } = event;
     // Seuls les justificatifs demandés depuis cet écran sont suivis.
-    if (!deliveries[documentType]) return;
+    if (followed.current[documentType] === undefined) return;
+    followed.current[documentType] = delivery;
     setDeliveries((previous) => ({ ...previous, [documentType]: delivery }));
     if (delivery.status === 'sent') setNotice('Justificatif envoyé.');
     else if (delivery.status === 'failed')
@@ -223,6 +229,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     setScan('');
     setShowInvoice(false);
     setDeliveries({});
+    followed.current = {};
   }
 
   /** Entrée du clavier ou du formulaire : paiement en cours, sinon ajout par GENCOD. */
@@ -290,6 +297,8 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     email: (type: DocumentType): void => {
       if (!sale) return;
       const waiting = deliveries[type]?.status === 'pending';
+      // Une nouvelle demande oublie les annonces de la précédente.
+      if (!waiting) followed.current[type] = null;
       void run(`email:${type}`, async () => {
         const request = waiting
           ? api.status(sale.id, type)
@@ -300,12 +309,15 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
           }
           throw error_;
         });
-        setDeliveries((previous) => ({ ...previous, [type]: result }));
-        if (result.status === 'failed')
-          setError(result.lastError ?? 'Le justificatif n’a pas pu être envoyé.');
+        // Le job runner a pu annoncer l'envoi avant la réponse : sa nouvelle prime sur « en attente ».
+        const latest = result.status === 'pending' ? (followed.current[type] ?? result) : result;
+        followed.current[type] = latest;
+        setDeliveries((previous) => ({ ...previous, [type]: latest }));
+        if (latest.status === 'failed')
+          setError(latest.lastError ?? 'Le justificatif n’a pas pu être envoyé.');
         else
           setNotice(
-            result.status === 'sent' ? 'Justificatif envoyé.' : 'Justificatif en attente d’envoi.',
+            latest.status === 'sent' ? 'Justificatif envoyé.' : 'Justificatif en attente d’envoi.',
           );
       });
     },

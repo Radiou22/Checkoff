@@ -79,6 +79,11 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   // Flux temps réel : le test y écrit ce que le job runner annoncerait.
   const live = new TransformStream<Uint8Array>();
   const writer = live.writable.getWriter();
+  // Réponse de la demande d'envoi de la facture, retenue jusqu'à l'annonce du job runner.
+  let answerInvoice: (() => void) | undefined;
+  const invoiceAnswered = new Promise<void>((resolve) => {
+    answerInvoice = resolve;
+  });
   void writer.write(new TextEncoder().encode('retry: 3000\n\n: ping\n\n'));
   const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
     const method = init?.method || 'GET';
@@ -161,6 +166,7 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
     }
     if (path === checkout + '/documents/invoice/email' && method === 'POST') {
       expect(input).toEqual({ recipientEmail: 'client@example.test' });
+      await invoiceAnswered;
       return Response.json({ ...pending, id: invoiceDeliveryId }, { status: 202 });
     }
     if (path === checkout + '/documents/ticket/email') {
@@ -252,8 +258,12 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   expect(calls).not.toContain('POST ' + checkout + '/documents/invoice/email');
 
   // L'envoi de la facture est confirmé par le flux temps réel, sans nouvelle vérification.
+  // Le job runner annonce l'envoi avant que la caisse ait reçu la réponse de sa demande : l'annonce
+  // ne doit pas être perdue ni remplacée par « en attente ».
   fireEvent.click(screen.getByRole('button', { name: 'Envoyer la facture' }));
-  await screen.findByRole('button', { name: 'Vérifier l’envoi de la facture' });
+  await waitFor(() => {
+    expect(calls).toContain('POST ' + checkout + '/documents/invoice/email');
+  });
   void writer.write(
     sse({
       delivery: {
@@ -270,10 +280,15 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
     }),
   );
   await waitFor(() => {
+    expect(screen.getByRole('status').textContent).toBe('Justificatif envoyé.');
+  });
+  answerInvoice?.();
+  await waitFor(() => {
     expect(
       screen.getByRole<HTMLButtonElement>('button', { name: 'Envoyer la facture' }).disabled,
     ).toBe(true);
   });
+  expect(screen.queryByRole('button', { name: 'Vérifier l’envoi de la facture' })).toBeNull();
   expect(screen.getByRole('status').textContent).toBe('Justificatif envoyé.');
   expect(calls).not.toContain('GET ' + checkout + '/documents/invoice/email');
 
