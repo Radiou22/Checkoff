@@ -18,6 +18,8 @@ La migration `013-loyalty-cards.sql` rattache chaque carte de fidélité à un c
 - Les adresses sont normalisées (minuscules, sans espaces autour), puis l’index unique `loyalty_cards_email_unique` interdit deux cartes pour la même adresse.
 - `deliveries.recipient_email` enregistre l’adresse à laquelle un justificatif a été demandé.
 
+La migration `014-weighed-articles.sql` ajoute `catalog.sold_by_weight` et `sale_lines.sold_by_weight` (faux par défaut). Pour un article vendu au poids, `unit_price_cents` est le prix au kilo, et la quantité d’une ligne comme le stock (`inventory.on_hand`) sont en grammes. Le total d’une ligne est le prix au kilo multiplié par le poids, arrondi au centime. La ligne garde le mode de vente de l’article au moment de la vente, comme son prix : modifier l’article ne change pas les ventes passées.
+
 La migration `006-payment-references.sql` ajoute `payment_attempts.reference` (unique, de la forme `PAY-` suivi de 12 caractères hexadécimaux). Les tentatives existantes reçoivent une référence dérivée de leur identifiant, et les ventes déjà payées la reçoivent dans `sales.payment`.
 
 ## Schéma

@@ -40,6 +40,7 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 | US2.4 | administrateur | importer un produit depuis Open Food Facts par son GENCOD                          | éviter la saisie de la fiche     | S        |
 | US2.5 | administrateur | que mon enregistrement du stock soit refusé si une vente l’a modifié entre-temps   | ne jamais écraser une vente      | S        |
 | US2.6 | administrateur | voir le stock changer en direct quand une caisse vend ou qu’un autre poste corrige | travailler sur la bonne quantité | C        |
+| US2.7 | administrateur | vendre un article au poids, avec un prix au kilo et un stock en grammes            | vendre les fruits et légumes     | S        |
 
 #### E3 — Encaissement
 
@@ -51,6 +52,7 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 | US3.4 | caissier       | pouvoir renvoyer le même paiement après une coupure réseau sans encaisser deux fois | ne pas facturer deux fois le client   | M        |
 | US3.5 | administrateur | consulter l’historique des ventes                                                   | suivre l’activité                     | S        |
 | US3.6 | caissier       | clôturer ma caisse et que la direction reçoive son rapport par mail                 | rendre compte des ventes de ma caisse | S        |
+| US3.7 | caissier       | peser un article vendu au poids sur le trackpad du Mac, ou saisir son poids         | encaisser les fruits et légumes       | C        |
 
 #### E4 — Justificatifs et fidélité
 
