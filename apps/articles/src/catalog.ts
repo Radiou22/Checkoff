@@ -103,8 +103,8 @@ export class CatalogService {
       const {
         rows: [article],
       } = await tx.query<Article>(
-        `INSERT INTO catalog (gencod,name,brand,category,unit_price_cents,vat_rate_bps,source,image_url)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+        `INSERT INTO catalog (gencod,name,brand,category,unit_price_cents,vat_rate_bps,source,image_url,sold_by_weight)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
         RETURNING ${catalogColumns}`,
         [
           product.gencod,
@@ -115,6 +115,7 @@ export class CatalogService {
           product.vatRateBps,
           source,
           imageUrl,
+          product.soldByWeight ?? false,
         ],
       );
       if (!article) throw new Error('Article was not created.');
@@ -185,9 +186,18 @@ export class CatalogService {
         rows: [updated],
       } = await tx.query<Article>(
         `UPDATE catalog SET name=coalesce($2,name), brand=coalesce($3,brand), category=coalesce($4,category),
-          unit_price_cents=coalesce($5,unit_price_cents), vat_rate_bps=coalesce($6,vat_rate_bps) WHERE gencod=$1
+          unit_price_cents=coalesce($5,unit_price_cents), vat_rate_bps=coalesce($6,vat_rate_bps),
+          sold_by_weight=coalesce($7,sold_by_weight) WHERE gencod=$1
           RETURNING ${catalogColumns}`,
-        [gencod, patch.name, patch.brand, patch.category, patch.unitPriceCents, patch.vatRateBps],
+        [
+          gencod,
+          patch.name,
+          patch.brand,
+          patch.category,
+          patch.unitPriceCents,
+          patch.vatRateBps,
+          patch.soldByWeight,
+        ],
       );
       if (!updated) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
       await tx.query('UPDATE catalog_revision SET revision=revision+1');

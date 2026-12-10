@@ -7,7 +7,7 @@ import type { Receipt } from '@checkoff/contracts';
 import { calculate } from '@checkoff/contracts';
 import { internalToken, mailpitUrl, testEnvironment } from '@checkoff/testing';
 
-import { ticketTimestamp } from './formatting.js';
+import { lineQuantity, ticketTimestamp } from './formatting.js';
 import { configureReceipt, ReceiptModule, smtpTransport } from './receipt.js';
 
 const saleId = '6e17c002-fd9d-4271-8204-a19aad5813bc';
@@ -169,6 +169,51 @@ describe('microservice receipt', () => {
     expect(response.status).toBe(200);
     const pdf = Buffer.from(await response.arrayBuffer()).toString('latin1');
     expect(pdf.match(/\/Type \/Page\b/g)?.length).toBeGreaterThan(1);
+  });
+
+  it('calcule et imprime une pesée au kilo', async () => {
+    const apples = {
+      brand: 'Vrac',
+      category: 'Fruits',
+      gencod: '2000000000015',
+      name: 'Pommes Gala',
+      soldByWeight: true,
+      unitPriceCents: 399,
+      vatRateBps: 550,
+    };
+    const priced = calculate([
+      { ...apples, quantity: 742 },
+      {
+        brand: 'Verger',
+        category: 'Fruits',
+        gencod: '3760123456000',
+        name: 'Article 0',
+        quantity: 2,
+        unitPriceCents: 240,
+        vatRateBps: 550,
+      },
+    ]);
+
+    // 0,742 kg × 3,99 € = 2,96058 € : arrondi au centime ; une pesée compte pour un article.
+    expect(priced.lines[0]?.totalCents).toBe(296);
+    expect(priced.totals.totalCents).toBe(296 + 480);
+    expect(priced.totals.itemCount).toBe(3);
+    expect(lineQuantity({ ...apples, quantity: 742 })).toBe('0,742 kg × 3,99 EUR/kg');
+    expect(lineQuantity({ quantity: 2, unitPriceCents: 240 })).toBe('2 × 2,40 EUR');
+
+    const weighed = ticket(1);
+    weighed.sale = { ...weighed.sale, ...priced };
+    for (const type of ['ticket', 'invoice'] as const) {
+      const response = await render({
+        ...weighed,
+        invoice:
+          type === 'invoice'
+            ? { address: '2 rue des Clients', issuedAt: paidAt, name: 'Client', number: 8, saleId }
+            : null,
+        type,
+      });
+      expect(response.status).toBe(200);
+    }
   });
 
   it('refuse un appel sans le jeton interne', async () => {

@@ -43,10 +43,15 @@ export const user = z.object({ active: z.boolean().optional(), id: uuid, role, u
 
 export const session = z.object({ expiresAt: date, token: z.string(), user });
 
+/** Poids maximal d'une ligne vendue au poids, en grammes : la quantité d'une telle ligne. */
+export const maxWeighedGrams = 10_000;
+
 export const articleFields = z.strictObject({
   brand: name,
   category: name,
   name,
+  /** Vendu au poids : `unitPriceCents` est le prix au kilo, la quantité et le stock en grammes. */
+  soldByWeight: z.boolean().optional(),
   unitPriceCents: cents.max(10_000_000),
   vatRateBps: z.int().min(0).max(10_000),
 });
@@ -309,6 +314,16 @@ export const liveEvent = z.discriminatedUnion('type', [
  */
 export const publishedEvent = z.object({ cashierId: uuid.nullable(), event: liveEvent });
 
+/**
+ * Lecture de la balance trackpad (outil `tools/trackpad-scale`), relayée par la passerelle sous
+ * `/scale/` : poids en grammes, stabilité et présence du doigt sans lequel le trackpad ne mesure rien.
+ */
+export const scaleReading = z.object({
+  grams: z.number().min(0),
+  stable: z.boolean(),
+  touching: z.boolean(),
+});
+
 export const page = <T extends z.ZodType>(item: T) =>
   z.object({ items: z.array(item), nextAfter: z.string().nullable() });
 
@@ -406,6 +421,8 @@ export type Sale = z.infer<typeof sale>;
 
 export type SaleSummary = z.infer<typeof saleSummary>;
 
+export type ScaleReading = z.infer<typeof scaleReading>;
+
 export type Stock = z.infer<typeof stock>;
 
 export type StoreProfile = z.infer<typeof storeProfile>;
@@ -422,14 +439,18 @@ export function calculate(
   let netCents = 0;
   let itemCount = 0;
   const priced = lines.map((item) => {
-    const gross = item.quantity * item.unitPriceCents;
+    // Au poids, la quantité est en grammes et le prix au kilo : arrondi au centime le plus proche.
+    const gross = item.soldByWeight
+      ? Math.round((item.quantity * item.unitPriceCents) / 1000)
+      : item.quantity * item.unitPriceCents;
     const divisor = 10_000 + item.vatRateBps;
     const net = Math.floor((gross * 10_000 + Math.floor(divisor / 2)) / divisor);
     const vat = gross - net;
     taxes.set(item.vatRateBps, (taxes.get(item.vatRateBps) ?? 0) + vat);
     totalCents += gross;
     netCents += net;
-    itemCount += item.quantity;
+    // Une pesée compte pour un article, quel que soit son poids.
+    itemCount += item.soldByWeight ? 1 : item.quantity;
     return { ...item, netCents: net, totalCents: gross, vatCents: vat };
   });
   const vatBreakdown = [...taxes.entries()]

@@ -265,6 +265,50 @@ describe('encaissement', () => {
     expect(metrics).toMatch(/checkoff_sales_paid [1-9]/);
   });
 
+  it('vend un article au poids : prix au kilo, quantité et stock en grammes', async () => {
+    const tomatoes = '2000000000022';
+    const created = await api.request('/api/articles', {
+      body: {
+        brand: 'Vrac',
+        category: 'Légumes',
+        gencod: tomatoes,
+        name: 'Tomates grappe',
+        soldByWeight: true,
+        unitPriceCents: 459,
+        vatRateBps: 550,
+      },
+      method: 'POST',
+      token: admin,
+    });
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({ soldByWeight: true });
+    await setStock(tomatoes, 5000);
+
+    const sale = await newSale();
+    const weighed = (await (await setLine(sale, tomatoes, 742)).json()) as Sale;
+    // 0,742 kg × 4,59 € = 3,40578 € : arrondi au centime, une pesée compte pour un article.
+    expect(weighed.lines[0]).toMatchObject({ quantity: 742, soldByWeight: true, totalCents: 341 });
+    expect(weighed.totals).toMatchObject({ itemCount: 1, totalCents: 341 });
+
+    await pay(sale, 500);
+    const left = stock.parse(
+      await (await api.request(`/api/stock/${tomatoes}`, { token: admin })).json(),
+    );
+    expect(left.onHand).toBe(5000 - 742);
+
+    // Repasser l'article à l'unité ne change pas la vente passée, figée avec son mode de vente.
+    const patched = await api.request(`/api/articles/${tomatoes}`, {
+      body: { soldByWeight: false },
+      method: 'PATCH',
+      token: admin,
+    });
+    expect(await patched.json()).toMatchObject({ soldByWeight: false });
+    const paid = (await (
+      await api.request(`/api/checkouts/${sale.id}`, { token: cashier })
+    ).json()) as Sale;
+    expect(paid.lines[0]).toMatchObject({ soldByWeight: true, totalCents: 341 });
+  });
+
   it('ne vend pas plus que le stock disponible', async () => {
     await setStock(apples, 1);
     const sale = await newSale();

@@ -238,6 +238,40 @@ const delivered = listing.messages.filter((message) =>
 assert.equal(delivered.length, 1, 'Mailpit a capturé exactement un message pour cette vente.');
 assert.equal(delivered[0]?.Attachments, 1);
 
+// Vente au poids : prix au kilo, quantité et stock en grammes.
+const weighedGencod = String(randomInt(1_000_000, 10_000_000)).padStart(13, '2');
+await data(
+  '/api/articles',
+  'POST',
+  {
+    ...product,
+    gencod: weighedGencod,
+    name: 'Pommes au poids',
+    soldByWeight: true,
+    unitPriceCents: 399,
+  },
+  201,
+);
+await data('/api/stock/' + weighedGencod, 'PUT', { expectedOnHand: 0, onHand: 5000 });
+const weighedSale = sale.parse(await data('/api/checkouts', 'POST', undefined, 201, cashierToken));
+const weighedPath = '/api/checkouts/' + weighedSale.id;
+const weighed = sale.parse(
+  await data(weighedPath + '/lines/' + weighedGencod, 'PUT', { quantity: 742 }, 200, cashierToken),
+);
+// 0,742 kg × 3,99 € = 2,96 € ; une pesée compte pour un article.
+assert.equal(weighed.totals.totalCents, 296);
+assert.equal(weighed.totals.itemCount, 1);
+await data(
+  weighedPath + '/finalize',
+  'POST',
+  { method: 'cash', tenderedCents: 500 },
+  200,
+  cashierToken,
+);
+assert.equal(stock.parse(await data('/api/stock/' + weighedGencod)).onHand, 5000 - 742);
+const weighedTicket = await call(weighedPath + '/documents/ticket', 'GET', undefined, cashierToken);
+assert.equal(weighedTicket.status, 200);
+
 await data('/api/users/' + cashier.id, 'PATCH', { active: false });
 assert.equal((await call('/api/auth/me', 'GET', undefined, cashierToken)).status, 401);
 assert.ok(
@@ -245,5 +279,5 @@ assert.ok(
   `Au moins deux réplicas API doivent répondre, observés: ${[...instances].join(', ')}`,
 );
 console.log(
-  `Parcours HTTPS validé sur ${instances.size} réplicas API. Tickets et factures PDF, course sur le stock et SMTP Mailpit validés.`,
+  `Parcours HTTPS validé sur ${instances.size} réplicas API. Tickets et factures PDF, vente au poids, course sur le stock et SMTP Mailpit validés.`,
 );
