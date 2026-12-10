@@ -255,3 +255,36 @@ it('demande une confirmation puis supprime l’article de la base', async () => 
   expect(api.deleteArticle).toHaveBeenCalledWith(stocked.gencod);
   expect(onDeleted).toHaveBeenCalledWith(stocked.gencod);
 });
+
+it('garde un seul formulaire après plusieurs enregistrements de la fiche', async () => {
+  const configured: Article = { ...article, unitPriceCents: 400, vatRateBps: 550 };
+  const api = {
+    createArticle: vi.fn(),
+    deleteArticle: vi.fn(),
+    previewArticle: vi.fn(),
+    updateArticle: vi.fn(async (_gencod: string, fields: Partial<Article>) => ({
+      ...configured,
+      ...fields,
+    })),
+  };
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[configured]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Produit importé/u }));
+
+  for (const price of ['4', '4,50']) {
+    fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: price } });
+    fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
+    expect((await screen.findByRole('status')).textContent).toBe('Fiche article enregistrée.');
+  }
+
+  expect(screen.getAllByRole('button', { name: 'Enregistrer la fiche' })).toHaveLength(1);
+  expect(screen.getAllByLabelText('Prix TTC (€)')).toHaveLength(1);
+  expect(api.updateArticle).toHaveBeenCalledTimes(2);
+});
