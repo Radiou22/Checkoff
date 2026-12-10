@@ -662,10 +662,12 @@ ul {
   flex: none;
   display: grid;
   place-items: center;
-  width: 2.25rem;
-  height: 2.25rem;
+  /* Carré de la hauteur minimale des boutons : le survol dessine un cercle. */
+  width: 2.75rem;
+  height: 2.75rem;
+  aspect-ratio: 1;
   padding: 0;
-  border-radius: 999px;
+  border-radius: 50%;
   background: transparent;
   color: var(--danger);
 }
