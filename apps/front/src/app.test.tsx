@@ -603,3 +603,58 @@ it('redirige un caissier qui ouvre la page de gestion des cartes', async () => {
   expect(globalThis.location.pathname).toBe('/');
   expect(fetchRequest.mock.calls.map(([url]) => url)).not.toContain('/api/loyalty-cards');
 });
+
+it('marque les articles en rupture dans le catalogue et suit le stock en direct', async () => {
+  const other: PricedArticle = { ...item, gencod: '3017620422003', name: 'Pâte à tartiner' };
+  const stockOf = (article: PricedArticle, available: number) => ({
+    available,
+    gencod: article.gencod,
+    onHand: available,
+    reserved: 0,
+  });
+  const live = new TransformStream<Uint8Array>();
+  const writer = live.writable.getWriter();
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles') return Response.json({ items: [item, other], nextAfter: null });
+    if (path === '/api/checkouts' && init?.method === 'GET')
+      return Response.json({ items: [], nextAfter: null });
+    if (path === '/api/stock')
+      return Response.json({ items: [stockOf(item, 1), stockOf(other, 0)], nextAfter: null });
+    if (path === '/api/events')
+      return new Response(live.readable, { headers: { 'content-type': 'text/event-stream' } });
+    if (path === '/api/articles/scan') return Response.json(other);
+    throw new Error('Unexpected request: ' + path);
+  });
+  vi.stubGlobal('fetch', request);
+  render(<App />);
+  signIn();
+
+  const choice = (name: RegExp) => screen.getByRole<HTMLButtonElement>('button', { name });
+  await waitFor(() => {
+    expect(choice(/Pâte à tartiner/u).textContent).toContain('Rupture de stock');
+  });
+  expect(choice(/Pâte à tartiner/u).disabled).toBe(true);
+  expect(choice(/Pommes Pink Lady/u).textContent).not.toContain('Rupture de stock');
+
+  // Scanné, l'article en rupture est refusé avant même d'ouvrir une vente.
+  fireEvent.change(screen.getByLabelText('Saisie du code-barres'), {
+    target: { value: other.gencod },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Entrée' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Cet article est en rupture de stock.',
+  );
+  expect(
+    request.mock.calls.some(([path, init]) => path === '/api/checkouts' && init?.method === 'POST'),
+  ).toBe(false);
+
+  // Une correction rend l'article disponible, une vente épuise l'autre : le catalogue suit en direct.
+  void writer.write(sse({ stock: stockOf(other, 4), type: 'stock' }));
+  void writer.write(sse({ stock: stockOf(item, 0), type: 'stock' }));
+  await waitFor(() => {
+    expect(choice(/Pommes Pink Lady/u).textContent).toContain('Rupture de stock');
+  });
+  expect(choice(/Pâte à tartiner/u).textContent).not.toContain('Rupture de stock');
+  expect(choice(/Pâte à tartiner/u).disabled).toBe(false);
+});
