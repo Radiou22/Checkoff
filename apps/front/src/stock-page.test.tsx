@@ -73,3 +73,27 @@ it('suit le stock vendu ou corrigé sur un autre poste', async () => {
   expect(screen.getByRole('button', { name: /Pommes Pink Lady.*3/u })).toBeTruthy();
   expect(screen.getByLabelText<HTMLInputElement>('Quantité en stock').value).toBe('3');
 });
+
+it('affiche en kilogrammes le stock d’un article vendu au poids', async () => {
+  const apples: Article = {
+    brand: 'Vrac',
+    category: 'Fruits',
+    gencod: '2000000000015',
+    name: 'Pommes Gala',
+    soldByWeight: true,
+    unitPriceCents: 399,
+    vatRateBps: 550,
+  };
+  const api = {
+    articles: vi.fn().mockResolvedValue([apples]),
+    inventory: vi
+      .fn()
+      .mockResolvedValue([{ available: 4258, gencod: apples.gencod, onHand: 4258, reserved: 0 }]),
+    setStock: vi.fn(),
+    stock: vi.fn(),
+  };
+  render(<StockPage api={api} live={createLive()} onExpired={vi.fn()} />);
+
+  fireEvent.click(await screen.findByRole('button', { name: /Pommes Gala.*4,258 kg/u }));
+  expect(screen.getByLabelText<HTMLInputElement>('Quantité en stock (g)').value).toBe('4258');
+});

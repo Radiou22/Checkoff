@@ -81,6 +81,7 @@ it('préremplit une fiche scannée, la crée puis revient à l’ajout avec la c
     category: article.category,
     gencod: article.gencod,
     name: article.name,
+    soldByWeight: false,
     unitPriceCents: 345,
     useOpenFoodFacts: true,
     vatRateBps: 550,
@@ -172,6 +173,7 @@ it('crée une fiche à partir d’une saisie manuelle dans la base articles', as
     category: created.category,
     gencod: created.gencod,
     name: created.name,
+    soldByWeight: false,
     unitPriceCents: 20,
     vatRateBps: 2000,
   });
@@ -378,4 +380,43 @@ it('n’enregistre pas une fiche sans changement et le signale en orange', async
   expect(container.querySelector('.management-warning')).not.toBeNull();
   expect(api.updateArticle).not.toHaveBeenCalled();
   expect(onSaved).not.toHaveBeenCalled();
+});
+
+it('crée un article vendu au poids avec un prix au kilo', async () => {
+  const created: Article = { ...article, soldByWeight: true, unitPriceCents: 399, vatRateBps: 550 };
+  const api = {
+    createArticle: vi.fn().mockResolvedValue(created),
+    deleteArticle: vi.fn(),
+    previewArticle: vi.fn(),
+    updateArticle: vi.fn(),
+  };
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Saisie manuelle' }));
+  fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod } });
+  for (const [label, value] of [
+    ['Nom', article.name],
+    ['Marque', article.brand],
+    ['Catégorie', article.category],
+  ] as const)
+    fireEvent.change(screen.getByLabelText(label, { exact: true }), { target: { value } });
+
+  expect(screen.getByLabelText('Prix TTC (€)')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText(/Vendu au poids/u));
+  fireEvent.change(screen.getByLabelText('Prix TTC (€/kg)'), { target: { value: '3,99' } });
+  fireEvent.change(screen.getByLabelText('TVA (%)'), { target: { value: '5,5' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
+
+  await screen.findByText(/ajouté à la base/u);
+  expect(api.createArticle).toHaveBeenCalledWith(
+    expect.objectContaining({ soldByWeight: true, unitPriceCents: 399 }),
+  );
 });

@@ -658,3 +658,88 @@ it('marque les articles en rupture dans le catalogue et suit le stock en direct'
   expect(choice(/Pâte à tartiner/u).textContent).not.toContain('Rupture de stock');
   expect(choice(/Pâte à tartiner/u).disabled).toBe(false);
 });
+
+it('pèse un article vendu au poids en deux appuis sur Entrée et l’ajoute au panier', async () => {
+  const apples: PricedArticle = {
+    brand: 'Vrac',
+    category: 'Fruits',
+    gencod: '2000000000015',
+    name: 'Pommes Gala',
+    soldByWeight: true,
+    unitPriceCents: 399,
+    vatRateBps: 550,
+  };
+  // Balance simulée : le test y écrit ce que le trackpad mesurerait.
+  const scale = new TransformStream<Uint8Array>();
+  const weigh = scale.writable.getWriter();
+  let current = emptySale();
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    const method = init?.method || 'GET';
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles') return Response.json({ items: [apples], nextAfter: null });
+    if (path === '/api/checkouts' && method === 'GET')
+      return Response.json({ items: [], nextAfter: null });
+    if (path === '/api/checkouts' && method === 'POST') return Response.json(current);
+    if (path === '/api/stock')
+      return Response.json({
+        items: [{ available: 5000, gencod: apples.gencod, onHand: 5000, reserved: 0 }],
+        nextAfter: null,
+      });
+    if (path === '/scale/events') {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer checkout-jwt');
+      return new Response(scale.readable, { headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (path === `/api/checkouts/${saleId}/lines/${apples.gencod}`) {
+      const quantity =
+        method === 'PUT' && typeof init?.body === 'string'
+          ? (JSON.parse(init.body) as { quantity: number }).quantity
+          : 0;
+      current = { ...current, ...calculate(quantity ? [{ ...apples, quantity }] : []) };
+      return Response.json(current);
+    }
+    if (path === '/api/events') return new Response(new ReadableStream());
+    throw new Error('Unexpected request: ' + method + ' ' + path);
+  });
+  vi.stubGlobal('fetch', request);
+  render(<App />);
+  signIn();
+
+  fireEvent.click(await screen.findByRole('button', { name: /Pommes Gala.*3,99.*kg/u }));
+  expect(await screen.findByRole('region', { name: 'Pesée' })).toBeTruthy();
+  expect(screen.queryByRole('group', { name: 'Pavé numérique' })).toBeNull();
+
+  void weigh.write(sse({ grams: 38, stable: true, touching: true }));
+  await screen.findByText(/1\. Pose un doigt/u);
+  fireEvent.keyDown(globalThis.window, { key: 'Enter' });
+  void weigh.write(sse({ grams: 780, stable: true, touching: true }));
+  await screen.findByText('0,742 kg');
+  fireEvent.keyDown(globalThis.window, { key: 'Enter' });
+
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Pommes Gala : 0,742 kg ajouté au panier.',
+  );
+  expect(request).toHaveBeenCalledWith(
+    `/api/checkouts/${saleId}/lines/${apples.gencod}`,
+    expect.objectContaining({ body: JSON.stringify({ quantity: 742 }), method: 'PUT' }),
+  );
+  const basket = screen.getByRole('region', { name: 'Panier' });
+  // Intl sépare le montant du symbole par une espace insécable.
+  expect(basket.textContent).toMatch(/0,742 kg × 3,99\s€ \/ kg/u);
+  expect(basket.textContent).toContain('1 article');
+  expect(screen.queryByRole('region', { name: 'Pesée' })).toBeNull();
+
+  // Une deuxième pesée dépasserait le stock : refusée sans appel à l'API.
+  fireEvent.click(screen.getByRole('button', { name: /Pommes Gala.*3,99.*kg/u }));
+  fireEvent.change(await screen.findByLabelText(/Poids saisi/u), { target: { value: '4,5' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter ce poids' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Stock insuffisant : il n’en reste que 5,000 kg.',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Annuler la pesée' }));
+  expect(screen.getByRole('group', { name: 'Pavé numérique' })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retirer la pesée de Pommes Gala' }));
+  await waitFor(() => {
+    expect(basket.textContent).toContain('Le panier est vide.');
+  });
+});

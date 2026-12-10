@@ -6,7 +6,7 @@ import { stockInput } from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
-import { CloseButton, displayError, formText } from './components.js';
+import { CloseButton, displayError, displayWeight, formText } from './components.js';
 import type { Live } from './live.js';
 import { useLiveEvent } from './live.js';
 import { ManagementList } from './management-list.js';
@@ -146,7 +146,12 @@ export function StockPage({
             }}
             disabled={loading || saving}
             items={snapshot.articles.filter((item) => stocks.has(item.gencod))}
-            measure={(item) => stocks.get(item.gencod)?.onHand.toString() ?? '—'}
+            measure={(item) => {
+              const onHand = stocks.get(item.gencod)?.onHand;
+              if (onHand === undefined) return '—';
+              // Au poids, le stock est en grammes : affiché en kilogrammes.
+              return item.soldByWeight ? displayWeight(onHand) : onHand.toString();
+            }}
             measureLabel="En stock"
             selected={selected}
           />
@@ -170,7 +175,7 @@ export function StockPage({
                 onSubmit={(event) => void save(event)}
               >
                 <label className="field">
-                  Quantité en stock
+                  {article.soldByWeight ? 'Quantité en stock (g)' : 'Quantité en stock'}
                   <input
                     defaultValue={stock.onHand}
                     disabled={loading || saving}
