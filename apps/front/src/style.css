@@ -272,6 +272,16 @@ ul {
 .article-name {
   overflow-wrap: anywhere;
 }
+.article-choice.out-of-stock {
+  opacity: 0.6;
+}
+.stock-badge {
+  display: block;
+  color: var(--danger);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
 .product-glyph,
 .article-visual,
 .article-photo-frame {

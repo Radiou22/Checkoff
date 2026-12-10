@@ -23,6 +23,7 @@ import { ApiError, downloadPdf } from './api.js';
 import { displayError, displayPrice, isPriced, tenderedCents } from './components.js';
 import type { Live } from './live.js';
 import { useLiveEvent } from './live.js';
+import { useAvailability } from './use-availability.js';
 
 export type Api = ReturnType<typeof checkoutApi>;
 
@@ -74,6 +75,7 @@ function nextEntry(value: string, key: string, maxLength: number): string {
  */
 export function useRegister({ api, entryRef, exit, initialSale, live, onArticle }: Options) {
   const [createdCardCode, setCreatedCardCode] = useState('');
+  const available = useAvailability(api.inventory, live);
   const [sale, setSale] = useState(initialSale);
   const [selected, setSelected] = useState<Article | null>(initialSale?.lines.at(-1) ?? null);
   const [scan, setScan] = useState('');
@@ -146,9 +148,22 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     if (focusEntry) entryRef.current?.focus();
   }
 
+  /** Refuse d'aller au-delà du stock connu, au lieu de l'apprendre à l'encaissement. */
+  function checkStock(code: string, quantity: number): void {
+    const left = available(code);
+    if (left === undefined || quantity <= left) return;
+    throw new Error(
+      left === 0
+        ? 'Cet article est en rupture de stock.'
+        : `Stock insuffisant : il n’en reste que ${String(left)}.`,
+    );
+  }
+
   async function add(article: Article, focusEntry = true) {
     if (!isPriced(article))
       throw new Error('Renseigne le prix et la TVA de cet article avant de le vendre.');
+    const inBasket = sale?.lines.find((line) => line.gencod === article.gencod)?.quantity ?? 0;
+    checkStock(article.gencod, inBasket + 1);
     const current = await ensureSale();
     const quantity = current.lines.find((line) => line.gencod === article.gencod)?.quantity ?? 0;
     setSale(await api.line(current.id, article.gencod, quantity + 1));
@@ -247,11 +262,14 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     attachCard: (code: string): void => {
       void run('attachCard', () => linkCard(code, true));
     },
+    available,
     busy,
     cashMode,
     change: (code: string, quantity: number): void => {
       if (!sale) return;
       void run(`quantity:${code}:${quantity}`, async () => {
+        const before = sale.lines.find((line) => line.gencod === code)?.quantity ?? 0;
+        if (quantity > before) checkStock(code, quantity);
         setSale(
           quantity ? await api.line(sale.id, code, quantity) : await api.removeLine(sale.id, code),
         );

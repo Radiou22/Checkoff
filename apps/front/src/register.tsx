@@ -49,6 +49,7 @@ export function Register({
       <div className="workspace">
         <Catalog
           action={action}
+          available={register.available}
           choose={register.choose}
           disabled={busy || frozen || paying}
           items={articles}

@@ -87,12 +87,15 @@ export function ProductPhoto({
 
 export function Catalog({
   action,
+  available,
   choose,
   disabled,
   items,
   selected,
 }: Readonly<{
   action?: null | RegisterAction;
+  /** Stock disponible par article : un article à zéro est marqué en rupture et ne peut être ajouté. */
+  available?: (gencod: string) => number | undefined;
   choose: (article: Article) => void;
   disabled: boolean;
   items: Article[];
@@ -115,26 +118,32 @@ export function Catalog({
         />
       </label>
       <ul>
-        {visible.map((article) => (
-          <li key={article.gencod}>
-            <button
-              aria-busy={action === `article:${article.gencod}`}
-              aria-pressed={selected === article.gencod}
-              className="article-choice"
-              disabled={disabled || !isPriced(article)}
-              onClick={() => {
-                choose(article);
-              }}
-              type="button"
-            >
-              <ProductPhoto article={article} className="product-glyph" />
-              <span className="article-name">{article.name}</span>
-              <strong>
-                {isPriced(article) ? displayPrice(article.unitPriceCents) : 'À configurer'}
-              </strong>
-            </button>
-          </li>
-        ))}
+        {visible.map((article) => {
+          const outOfStock = available?.(article.gencod) === 0;
+          return (
+            <li key={article.gencod}>
+              <button
+                aria-busy={action === `article:${article.gencod}`}
+                aria-pressed={selected === article.gencod}
+                className={outOfStock ? 'article-choice out-of-stock' : 'article-choice'}
+                disabled={disabled || !isPriced(article) || outOfStock}
+                onClick={() => {
+                  choose(article);
+                }}
+                type="button"
+              >
+                <ProductPhoto article={article} className="product-glyph" />
+                <span className="article-name">
+                  {article.name}
+                  {outOfStock && <small className="stock-badge">Rupture de stock</small>}
+                </span>
+                <strong>
+                  {isPriced(article) ? displayPrice(article.unitPriceCents) : 'À configurer'}
+                </strong>
+              </button>
+            </li>
+          );
+        })}
       </ul>
       {visible.length === 0 && <p className="muted">Aucun article trouvé.</p>}
     </section>
