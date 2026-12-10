@@ -10,10 +10,10 @@ import { CameraScanner } from './camera-scanner.js';
 import {
   CloseButton,
   displayError,
-  displayPrice,
   formText,
   ProductPhoto,
   tenderedCents,
+  unitPrice,
 } from './components.js';
 import { ManagementList } from './management-list.js';
 import { productCode } from './product-code.js';
@@ -35,6 +35,7 @@ function amount(value: null | number | undefined): string {
 }
 
 function ArticleFields({ article, disabled }: Readonly<{ article?: Article; disabled: boolean }>) {
+  const [byWeight, setByWeight] = useState(article?.soldByWeight ?? false);
   return (
     <>
       {textFields.map(({ label, name }) => (
@@ -43,9 +44,21 @@ function ArticleFields({ article, disabled }: Readonly<{ article?: Article; disa
           <input defaultValue={article?.[name]} disabled={disabled} name={name} required />
         </label>
       ))}
+      <label className="check-field">
+        <input
+          checked={byWeight}
+          disabled={disabled}
+          name="soldByWeight"
+          onChange={(event) => {
+            setByWeight(event.target.checked);
+          }}
+          type="checkbox"
+        />
+        Vendu au poids (prix au kilo, stock en grammes)
+      </label>
       <div className="management-field-pair">
         <label className="field">
-          Prix TTC (€)
+          {byWeight ? 'Prix TTC (€/kg)' : 'Prix TTC (€)'}
           <input
             defaultValue={amount(article?.unitPriceCents)}
             disabled={disabled}
@@ -199,6 +212,7 @@ export function ArticlesPage({
         brand: formText(form, 'brand'),
         category: formText(form, 'category'),
         name: formText(form, 'name'),
+        soldByWeight: form.get('soldByWeight') === 'on',
         unitPriceCents: tenderedCents(formText(form, 'price')),
         vatRateBps: tenderedCents(formText(form, 'vat')),
       });
@@ -207,8 +221,10 @@ export function ArticlesPage({
         throw new Error('Vérifie le nom, la marque, la catégorie, le prix et la TVA.');
 
       if (current && !selected.draft) {
-        const unchanged = (Object.keys(fields.data) as (keyof typeof fields.data)[]).every(
-          (key) => fields.data[key] === current[key],
+        const unchanged = (Object.keys(fields.data) as (keyof typeof fields.data)[]).every((key) =>
+          key === 'soldByWeight'
+            ? fields.data.soldByWeight === (current.soldByWeight ?? false)
+            : fields.data[key] === current[key],
         );
         if (unchanged) {
           setWarning('Aucune différence avec la fiche enregistrée : rien n’a été modifié.');
@@ -276,7 +292,9 @@ export function ArticlesPage({
           disabled={busy}
           items={articles}
           measure={(article) =>
-            article.unitPriceCents === null ? 'À renseigner' : displayPrice(article.unitPriceCents)
+            article.unitPriceCents === null
+              ? 'À renseigner'
+              : unitPrice({ ...article, unitPriceCents: article.unitPriceCents })
           }
           measureLabel="Prix TTC"
           photos

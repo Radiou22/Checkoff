@@ -15,6 +15,7 @@ import {
 } from './register-panels.js';
 import type { Api } from './use-register.js';
 import { useRegister } from './use-register.js';
+import { useScale, WeighPanel } from './weigh-panel.js';
 
 /** Écran de caisse : assemble les composants d'affichage autour de l'état de `useRegister`. */
 export function Register({
@@ -38,6 +39,8 @@ export function Register({
   const register = useRegister({ api, entryRef, exit, initialSale, live, onArticle });
   const { action, busy, cashMode, frozen, paid, panel, pending, sale } = register;
   const paying = panel === 'payment';
+  const { weighing } = register;
+  const scale = useScale(api, active && weighing !== null, exit);
   const customer = sale?.loyaltyCustomer;
   const customerName =
     customer?.firstName && customer.lastName
@@ -57,8 +60,19 @@ export function Register({
         />
         <div className="center">
           <ArticleCard article={register.selected} />
+          {weighing && (
+            <WeighPanel
+              article={weighing}
+              busy={busy}
+              onCancel={register.cancelWeighing}
+              onConfirm={register.weigh}
+              onError={register.weighingError}
+              scale={scale}
+            />
+          )}
           <form
             className="scan-form"
+            hidden={weighing !== null}
             onSubmit={(event) => {
               event.preventDefault();
               register.enter();
@@ -79,15 +93,17 @@ export function Register({
               />
             </label>
           </form>
-          {active && !frozen && !paying && (
+          {active && !frozen && !paying && !weighing && (
             <CameraScanner onCode={register.scanFromCamera} paused={busy} />
           )}
-          <Keypad
-            decimal={cashMode}
-            disabled={busy || frozen || (paying && !cashMode)}
-            enterBusy={action === 'scan' || action === 'pay'}
-            onKey={register.keypress}
-          />
+          {!weighing && (
+            <Keypad
+              decimal={cashMode}
+              disabled={busy || frozen || (paying && !cashMode)}
+              enterBusy={action === 'scan' || action === 'pay'}
+              onKey={register.keypress}
+            />
+          )}
         </div>
         <Basket
           action={action}

@@ -286,8 +286,8 @@ export class SalesService {
       if (totals.totalCents > 1_000_000_000)
         throw new DomainError(400, 'checkout_amount', 'Montant du panier trop élevé.');
       await tx.query(
-        `INSERT INTO sale_lines (sale_id,gencod,name,brand,category,unit_price_cents,vat_rate_bps,quantity)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+        `INSERT INTO sale_lines (sale_id,gencod,name,brand,category,unit_price_cents,vat_rate_bps,quantity,sold_by_weight)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
          ON CONFLICT (sale_id,gencod) DO UPDATE SET quantity=excluded.quantity`,
         [
           saleId,
@@ -298,6 +298,7 @@ export class SalesService {
           product.unitPriceCents,
           product.vatRateBps,
           quantity,
+          product.soldByWeight ?? false,
         ],
       );
       return saleDetails(tx, row);
