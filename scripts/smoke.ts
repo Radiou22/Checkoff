@@ -59,6 +59,15 @@ async function data(
   return value;
 }
 
+// Un client qui se connecte par IP n'envoie pas de nom de serveur TLS :
+// la passerelle doit tout de même répondre.
+const loopback = new URL(base);
+if (loopback.hostname === 'localhost') {
+  loopback.hostname = '127.0.0.1';
+  const health = await fetch(new URL('/health', loopback), { signal: AbortSignal.timeout(10_000) });
+  assert.equal(health.status, 200, 'La passerelle répond en HTTPS sur 127.0.0.1.');
+}
+
 const front = await call('/');
 assert.equal(front.status, 200);
 assert.match(await front.text(), /<title>Checkoff/u);
