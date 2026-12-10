@@ -7,7 +7,14 @@ import { articleCreate, articleFields, gencod, gencodVariants } from '@checkoff/
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
 import { CameraScanner } from './camera-scanner.js';
-import { displayError, displayPrice, formText, ProductPhoto, tenderedCents } from './components.js';
+import {
+  CloseButton,
+  displayError,
+  displayPrice,
+  formText,
+  ProductPhoto,
+  tenderedCents,
+} from './components.js';
 import { ManagementList } from './management-list.js';
 import { productCode } from './product-code.js';
 
@@ -102,15 +109,20 @@ export function ArticlesPage({
   const [lookupCode, setLookupCode] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  /** Avertissement en orange : enregistrement sans aucun changement. */
+  const [warning, setWarning] = useState('');
   const [action, setAction] = useState<'lookup' | 'remove' | 'save' | null>(null);
   const busy = action !== null;
   const locked = useRef(false);
   const selected = editor && typeof editor === 'object' ? editor : undefined;
   const current = selected?.article;
+  /** Ajout par Open Food Facts, de la recherche à l'enregistrement de la fiche préremplie. */
+  const lookingUp = editor === 'lookup' || selected?.draft === true;
 
   function open(next: Editor): void {
     setError('');
     setNotice('');
+    setWarning('');
     setEditor(next);
   }
 
@@ -124,6 +136,7 @@ export function ArticlesPage({
     setAction(nextAction);
     setError('');
     setNotice('');
+    setWarning('');
 
     try {
       await work();
@@ -148,10 +161,10 @@ export function ArticlesPage({
       const existing =
         articles.find((item) => item.gencod === code) ??
         articles.find((item) => item.gencod === alternate);
+      // On reste sur l'ajout pour scanner aussitôt un autre article.
       if (existing) {
-        setEditor({ article: existing });
-        setNotice('Ce GENCOD existe déjà. La fiche de la base articles a été ouverte.');
-        return;
+        setLookupCode('');
+        throw new Error(`L’article existe déjà dans la base : ${existing.name}.`);
       }
 
       const preview = await api.previewArticle(code);
@@ -194,6 +207,13 @@ export function ArticlesPage({
         throw new Error('Vérifie le nom, la marque, la catégorie, le prix et la TVA.');
 
       if (current && !selected.draft) {
+        const unchanged = (Object.keys(fields.data) as (keyof typeof fields.data)[]).every(
+          (key) => fields.data[key] === current[key],
+        );
+        if (unchanged) {
+          setWarning('Aucune différence avec la fiche enregistrée : rien n’a été modifié.');
+          return;
+        }
         const updated = await api.updateArticle(current.gencod, fields.data);
         onSaved(updated);
         setEditor({ article: updated, quantity: selected.quantity });
@@ -210,8 +230,10 @@ export function ArticlesPage({
 
       const created = await api.createArticle(input.data);
       onSaved(created);
-      setEditor({ article: created, quantity: selected?.quantity });
-      setNotice('Article ajouté à la base.');
+      // Retour à l'ajout : la caméra reste dans l'état où on l'a laissée pour enchaîner les articles.
+      setLookupCode('');
+      setEditor('lookup');
+      setNotice(`Article ${created.name} ajouté à la base.`);
     });
   }
 
@@ -241,6 +263,11 @@ export function ArticlesPage({
           {notice}
         </p>
       )}
+      {warning && (
+        <p className="management-warning" role="status">
+          {warning}
+        </p>
+      )}
       <div className="management-layout">
         <ManagementList
           choose={(article) => {
@@ -261,16 +288,12 @@ export function ArticlesPage({
           >
             <div className="management-editor-title">
               <h2>{current?.name ?? 'Nouvel article'}</h2>
-              <button
-                className="quiet"
+              <CloseButton
                 disabled={busy}
-                onClick={() => {
+                onClose={() => {
                   open(null);
                 }}
-                type="button"
-              >
-                Fermer
-              </button>
+              />
             </div>
             {current ? (
               <>
@@ -317,12 +340,16 @@ export function ArticlesPage({
                 </button>
               </div>
             )}
-            {editor === 'lookup' && (
-              <CameraScanner
-                includeQr
-                onCode={(value) => lookup(productCode(value))}
-                paused={busy}
-              />
+            {/* Montée pendant tout l'ajout et seulement masquée sur la fiche préremplie : la caméra
+                reste allumée jusqu'au retour à l'ajout suivant. */}
+            {lookingUp && (
+              <div hidden={editor !== 'lookup'}>
+                <CameraScanner
+                  includeQr
+                  onCode={(value) => lookup(productCode(value))}
+                  paused={busy || editor !== 'lookup'}
+                />
+              </div>
             )}
             <form
               className="management-form"

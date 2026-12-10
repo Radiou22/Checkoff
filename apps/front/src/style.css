@@ -22,6 +22,11 @@
   --danger: #a32034;
   --success: #22623c;
   --warning: #794600;
+  /* Bandeaux de message : fond plein et texte noir, identiques dans les deux thèmes. */
+  --banner-ink: #111113;
+  --banner-success: #86d9a4;
+  --banner-danger: #f6a3ad;
+  --banner-warning: #f5c76b;
   --loading: #ccccd3;
   --radius: 0.875rem;
   --panel-padding: clamp(1rem, 1.5vw, 1.5rem);
@@ -420,9 +425,6 @@ ul {
 .camera-preview[data-square='true'] .camera-guide {
   inset: 10%;
 }
-.camera-error {
-  color: var(--danger);
-}
 .keypad {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -564,19 +566,27 @@ ul {
   width: 100%;
   text-align: start;
 }
-.message {
-  border-radius: 0.65rem;
-  padding: 0.7rem 1rem;
-  background: var(--surface);
-  color: var(--success);
-  overflow-wrap: anywhere;
-}
 .error {
   color: var(--danger);
 }
 
 .warning {
   color: var(--warning);
+}
+/* Messages de réussite, d'erreur et d'avertissement de toutes les pages, en bandeau. */
+:is(.message, .management-notice, .management-warning, .management-error, .camera-error) {
+  border-radius: 0.65rem;
+  padding: 0.7rem 1rem;
+  background: var(--banner-success);
+  color: var(--banner-ink);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+:is(.message.error, .management-error, .camera-error) {
+  background: var(--banner-danger);
+}
+:is(.message.warning, .management-warning) {
+  background: var(--banner-warning);
 }
 .login {
   display: grid;
@@ -643,6 +653,35 @@ ul {
 .management-editor-title {
   justify-content: space-between;
 }
+/* Le titre d'une fiche passe à la ligne, la croix reste en haut à droite. */
+.management-editor-title {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.editor-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  /* Carré de la hauteur minimale des boutons : le survol dessine un cercle. */
+  width: 2.75rem;
+  height: 2.75rem;
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--danger);
+}
+.editor-close:hover:not(:disabled) {
+  background: var(--control-hover);
+}
+.editor-close svg {
+  width: 1.35rem;
+  height: 1.35rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
 .management-heading h1 {
   font-size: 1.75rem;
   letter-spacing: -0.035em;
@@ -708,15 +747,9 @@ ul {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.65rem;
 }
-.management-error {
-  color: var(--danger);
-}
 .management-editor .danger {
   justify-self: start;
   color: var(--danger);
-}
-.management-notice {
-  color: var(--success);
 }
 @media (max-width: 49rem) {
   .management-layout:has(.management-editor) {

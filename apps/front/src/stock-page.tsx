@@ -6,7 +6,7 @@ import { stockInput } from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
-import { displayError, formText } from './components.js';
+import { CloseButton, displayError, formText } from './components.js';
 import type { Live } from './live.js';
 import { useLiveEvent } from './live.js';
 import { ManagementList } from './management-list.js';
@@ -154,18 +154,14 @@ export function StockPage({
             <section aria-label="Modifier le stock" className="panel management-editor">
               <div className="management-editor-title">
                 <h2>{article.name}</h2>
-                <button
-                  className="quiet"
+                <CloseButton
                   disabled={saving}
-                  onClick={() => {
+                  onClose={() => {
                     setSelected(undefined);
                     setError('');
                     setNotice('');
                   }}
-                  type="button"
-                >
-                  Fermer
-                </button>
+                />
               </div>
               <p className="muted">GENCOD {article.gencod}</p>
               <form
