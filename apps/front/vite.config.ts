@@ -6,6 +6,8 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': process.env.DEV_API_URL || 'http://127.0.0.1:8080',
+      // Balance trackpad, relayée par la passerelle comme en production.
+      '/scale': process.env.DEV_API_URL || 'http://127.0.0.1:5899',
     },
   },
   test: {

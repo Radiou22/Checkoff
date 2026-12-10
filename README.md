@@ -29,6 +29,16 @@ Dans la caisse, active **Caméra**, autorise son accès et place le code-barres 
 
 Pour scanner un autre exemplaire du même article, retire le code-barres du cadre environ une seconde avant de le présenter à nouveau. Sur un autre appareil du réseau, le navigateur doit faire confiance au certificat HTTPS de la caisse pour accéder à sa caméra.
 
+### Vente au poids et balance trackpad
+
+Dans **Base articles**, cocher **Vendu au poids** : le prix saisi est au kilo et le stock est en grammes. À la caisse, choisir ou scanner l’article ouvre le panneau **Pesée** à la place du pavé numérique. Sur un Mac à trackpad Force Touch, lancer la balance avec .NET 11 :
+
+```sh
+dotnet run -c Release --project tools/trackpad-scale
+```
+
+Poser un doigt légèrement sur le trackpad et appuyer sur Entrée, puis poser l’aliment en gardant le doigt et appuyer de nouveau sur Entrée : la caisse ajoute le poids de l’aliment seul. Sans la balance, saisir le poids en grammes (`742`) ou en kilos (`0,742`). Voir [l’architecture](docs/architecture.md#balance-trackpad).
+
 ## Développer et vérifier
 
 ```sh

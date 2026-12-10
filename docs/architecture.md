@@ -106,6 +106,17 @@ Les services publient sur le canal Redis `checkoff:events` après la validation 
 
 L’API envoie un commentaire toutes les 25 secondes (`EVENTS_HEARTBEAT_MS`) pour que les proxys gardent la connexion ouverte. Quand une session prend fin (déconnexion, clôture de caisse, compte désactivé), le service users publie son identifiant sur `checkoff:sessions:revoked` et l’API ferme ses flux. Le front se reconnecte après une coupure, avec un délai qui double jusqu’à 30 secondes ; un refus `401` le ramène à l’écran de connexion. À l’arrêt d’un réplica, l’API ferme ses flux avant le serveur HTTP, et les clients se reconnectent sur un autre réplica.
 
+## Balance trackpad
+
+Un article vendu au poids ouvre le panneau **Pesée** à la caisse. Le poids vient de la balance trackpad (`tools/trackpad-scale`), un petit service C# (.NET 11, ASP.NET) lancé sur le Mac de la caisse, à côté de Docker. Il lit la pression du trackpad Force Touch par le framework privé `MultitouchSupport` de macOS, avec la disposition de données d’OpenMultitouchSupport (licence MIT), et la diffuse en grammes, comme le fait le projet TrackWeight.
+
+- **Flux.** `GET /scale/events` est un flux Server-Sent Events : poids moyen sur les 20 dernières mesures, stabilité et présence d’un doigt, cinq fois par seconde. Le service n’écoute que sur `127.0.0.1:5899`.
+- **Passerelle.** Caddy relaie `/scale/*` vers `host.docker.internal:5899` (`CHECKOFF_SCALE_UPSTREAM`) après la même vérification du jeton que pour l’API : la caisse lit la balance sur sa propre origine HTTPS, sans contenu mixte ni CORS, et une session fermée ne la lit plus.
+- **Pesée en deux temps.** Le trackpad ne mesure rien sans un doigt posé. Le premier appui sur Entrée pèse le doigt seul, le second le doigt et l’aliment : la caisse retient la différence. Il n’y a ni tare ni étalonnage à gérer.
+- **Sans balance.** Si le service n’est pas lancé, la caisse l’indique, retente toutes les 3 secondes et propose la saisie du poids à la main.
+
+La balance trackpad est une démonstration : ce n’est pas un instrument de pesage homologué, sa précision n’est pas garantie et elle exige un Mac à trackpad Force Touch. Elle ne fait pas partie de la CI, qui n’a pas de trackpad : la vente au poids y est testée avec le poids saisi.
+
 ## Démo des réplicas et observabilité
 
 Après le démarrage décrit dans le [README](../README.md), installer les dépendances et compiler les contrats pour exécuter le client de test local :

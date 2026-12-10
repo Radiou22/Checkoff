@@ -2,7 +2,7 @@ import PDFDocument from 'pdfkit';
 
 import type { Receipt } from '@checkoff/contracts';
 
-import { money, percent, ticketTimestamp } from './formatting.js';
+import { lineQuantity, money, percent, ticketTimestamp } from './formatting.js';
 
 const paperWidth = (80 * 72) / 25.4;
 const margin = 12;
@@ -169,11 +169,7 @@ export function renderTicket({ sale, seller }: Receipt): PDFKit.PDFDocument {
     stack(
       [
         text(document, line.name, { bold: true, gap: 1 }),
-        columns(
-          document,
-          `${line.quantity} × ${money(line.unitPriceCents)}`,
-          money(line.totalCents),
-        ),
+        columns(document, lineQuantity(line), money(line.totalCents)),
       ],
       3,
     ),

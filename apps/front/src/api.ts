@@ -8,6 +8,7 @@ import type {
   LoyaltyInput,
   PaymentInput,
   PricedArticle,
+  ScaleReading,
   StoreUpdate,
   UserInput,
   UserUpdate,
@@ -25,6 +26,7 @@ import {
   registerClosed,
   sale,
   saleSummary,
+  scaleReading,
   session,
   stock,
   storeProfile,
@@ -113,7 +115,7 @@ const account = (id: string) => '/users/' + encodeURIComponent(id);
 const checkout = (id: string) => '/checkouts/' + encodeURIComponent(id);
 const document = (id: string, type: DocumentType) => checkout(id) + '/documents/' + type;
 
-function decode(block: string): LiveEvent | null {
+function decode<T>(block: string, schema: z.ZodType<T>): null | T {
   const data = block
     .split('\n')
     .filter((line) => line.startsWith('data:'))
@@ -121,7 +123,7 @@ function decode(block: string): LiveEvent | null {
     .join('\n');
   if (!data) return null;
   try {
-    const parsed = liveEvent.safeParse(JSON.parse(data));
+    const parsed = schema.safeParse(JSON.parse(data));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
@@ -134,36 +136,58 @@ function decode(block: string): LiveEvent | null {
  * pour être complété par la suite du flux.
  */
 export function readEvents(buffer: string): { events: LiveEvent[]; rest: string } {
+  return readMessages(buffer, liveEvent);
+}
+
+function readMessages<T>(buffer: string, schema: z.ZodType<T>): { events: T[]; rest: string } {
   const blocks = buffer.replaceAll('\r\n', '\n').split('\n\n');
   const rest = blocks.pop() ?? '';
-  const events = blocks.map((block) => decode(block)).filter((event) => event !== null);
+  const events = blocks.map((block) => decode(block, schema)).filter((event) => event !== null);
   return { events, rest };
+}
+
+/** Lit un flux SSE jusqu'à sa fin, message par message. */
+async function stream<T>(
+  token: string,
+  path: string,
+  schema: z.ZodType<T>,
+  onMessage: (message: T) => void,
+  signal: AbortSignal,
+  unavailable: string,
+): Promise<void> {
+  const result = await fetch(path, {
+    headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + token },
+    signal,
+  });
+  if (!result.ok || !result.body) throw new ApiError(result.status, unavailable);
+  const reader = result.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const read = readMessages(buffer + value, schema);
+    buffer = read.rest;
+    for (const message of read.events) onMessage(message);
+  }
 }
 
 /**
  * Flux SSE des évènements temps réel. Lu avec fetch plutôt qu'EventSource : le jeton part dans
  * l'en-tête Authorization, jamais dans l'URL (journaux, historique). Se termine avec le flux.
  */
-async function events(
+function events(
   token: string,
   onEvent: (event: LiveEvent) => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const result = await fetch('/api/events', {
-    headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + token },
+  return stream(
+    token,
+    '/api/events',
+    liveEvent,
+    onEvent,
     signal,
-  });
-  if (!result.ok || !result.body)
-    throw new ApiError(result.status, 'Le suivi en temps réel est indisponible.');
-  const reader = result.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return;
-    const read = readEvents(buffer + value);
-    buffer = read.rest;
-    for (const event of read.events) onEvent(event);
-  }
+    'Le suivi en temps réel est indisponible.',
+  );
 }
 
 export function checkoutApi(token: string) {
@@ -215,6 +239,15 @@ export function checkoutApi(token: string) {
     recent: () => json(page(saleSummary), '/checkouts'),
     removeLine: (id: string, code: string) =>
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
+    scale: (onReading: (reading: ScaleReading) => void, signal: AbortSignal) =>
+      stream(
+        token,
+        '/scale/events',
+        scaleReading,
+        onReading,
+        signal,
+        'La balance trackpad n’est pas lancée.',
+      ),
     scanArticle: (gencod: string) => json(article, '/articles/scan', 'POST', { gencod }),
     setStock: (gencod: string, onHand: number, expectedOnHand: number) =>
       json(stock, '/stock/' + encodeURIComponent(gencod), 'PUT', { expectedOnHand, onHand }),

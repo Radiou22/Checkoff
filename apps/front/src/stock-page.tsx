@@ -1,12 +1,12 @@
 import type { SubmitEvent } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { Article, Stock } from '@checkoff/contracts';
 import { stockInput } from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
-import { CloseButton, displayError, formText } from './components.js';
+import { CloseButton, displayError, displayWeight, formText } from './components.js';
 import type { Live } from './live.js';
 import { useLiveEvent } from './live.js';
 import { ManagementList } from './management-list.js';
@@ -25,6 +25,7 @@ export function StockPage({
     null,
   );
   const [selected, setSelected] = useState<string>();
+  const quantity = useRef<HTMLInputElement>(null);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -34,6 +35,12 @@ export function StockPage({
   const stocks = new Map(snapshot?.inventory.map((row) => [row.gencod, row]));
   const article = snapshot?.articles.find((item) => item.gencod === selected);
   const stock = selected ? stocks.get(selected) : undefined;
+
+  // Quantité sélectionnée dès l'ouverture d'un article : la nouvelle valeur se tape directement.
+  useEffect(() => {
+    quantity.current?.focus();
+    quantity.current?.select();
+  }, [selected]);
 
   useEffect(() => {
     let active = true;
@@ -146,7 +153,12 @@ export function StockPage({
             }}
             disabled={loading || saving}
             items={snapshot.articles.filter((item) => stocks.has(item.gencod))}
-            measure={(item) => stocks.get(item.gencod)?.onHand.toString() ?? '—'}
+            measure={(item) => {
+              const onHand = stocks.get(item.gencod)?.onHand;
+              if (onHand === undefined) return '—';
+              // Au poids, le stock est en grammes : affiché en kilogrammes.
+              return item.soldByWeight ? displayWeight(onHand) : onHand.toString();
+            }}
             measureLabel="En stock"
             selected={selected}
           />
@@ -170,13 +182,14 @@ export function StockPage({
                 onSubmit={(event) => void save(event)}
               >
                 <label className="field">
-                  Quantité en stock
+                  {article.soldByWeight ? 'Quantité en stock (g)' : 'Quantité en stock'}
                   <input
                     defaultValue={stock.onHand}
                     disabled={loading || saving}
                     max={1_000_000_000}
                     min={0}
                     name="quantity"
+                    ref={quantity}
                     required
                     step={1}
                     type="number"
