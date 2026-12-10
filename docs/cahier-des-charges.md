@@ -54,13 +54,15 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 
 #### E4 — Justificatifs et fidélité
 
-| ID    | En tant que | Je veux                                                         | Afin de                             | Priorité |
-| ----- | ----------- | --------------------------------------------------------------- | ----------------------------------- | -------- |
-| US4.1 | caissier    | télécharger le ticket de caisse en PDF                          | le remettre au client               | M        |
-| US4.2 | caissier    | émettre une facture numérotée avec nom et adresse du client     | répondre aux clients professionnels | S        |
-| US4.3 | caissier    | créer une carte de fidélité et l’associer à la vente            | identifier le client                | S        |
-| US4.4 | client      | recevoir mon ticket ou ma facture par mail                      | ne pas garder de papier             | S        |
-| US4.5 | caissier    | suivre en direct l’état de l’envoi (en attente, envoyé, échoué) | prévenir le client en cas d’échec   | C        |
+| ID    | En tant que    | Je veux                                                                                                   | Afin de                                                | Priorité |
+| ----- | -------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | -------- |
+| US4.1 | caissier       | télécharger le ticket de caisse en PDF                                                                    | le remettre au client                                  | M        |
+| US4.2 | caissier       | émettre une facture numérotée avec nom et adresse du client                                               | répondre aux clients professionnels                    | S        |
+| US4.3 | caissier       | créer une carte de fidélité (prénom, nom, e-mail) et l’associer à la vente, ou scanner la carte du client | identifier le client                                   | S        |
+| US4.4 | client         | recevoir mon ticket ou ma facture par mail                                                                | ne pas garder de papier                                | S        |
+| US4.5 | caissier       | suivre en direct l’état de l’envoi (en attente, envoyé, échoué)                                           | prévenir le client en cas d’échec                      | C        |
+| US4.6 | administrateur | rechercher, créer, modifier et supprimer les cartes de fidélité                                           | tenir le fichier clients à jour                        | S        |
+| US4.7 | caissier       | télécharger la carte de fidélité en PDF, avec son code-barres                                             | la remettre au client pour qu’il la présente en caisse | C        |
 
 ### Hors périmètre
 
@@ -75,6 +77,9 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 - Toute erreur de l’API suit l’enveloppe `{ "error": { "code", "message" } }`, avec un code stable que les clients peuvent tester.
 - Une vente payée n’est plus modifiable. Une facture est unique par vente.
 - Un envoi par mail est demandé une seule fois par vente et par type de document, même si l’utilisateur clique plusieurs fois.
+- Une facture ne peut être envoyée qu’après avoir été émise.
+- Une adresse e-mail ne porte qu’une carte de fidélité, et une vente qu’une carte. Le code de la carte est généré par l’application.
+- Un justificatif part à l’adresse affichée à la caisse : si l’e-mail du client a changé entre-temps, l’envoi est refusé et la caisse affiche la nouvelle adresse.
 
 ## Exigences non fonctionnelles
 
