@@ -848,16 +848,16 @@ ul {
   }
 }
 
-.loyalty-management .management-row {
+:is(.loyalty-management, .accounts-management) .management-row {
   grid-template-columns: minmax(0, 1fr);
 }
-.loyalty-management .management-editor h2 {
+:is(.loyalty-management, .accounts-management) .management-editor h2 {
   font-size: 1.125rem;
 }
-.loyalty-management .management-editor p {
+:is(.loyalty-management, .accounts-management) .management-editor p {
   overflow-wrap: anywhere;
 }
-.loyalty-management .management-editor .actions p {
+:is(.loyalty-management, .accounts-management) .management-editor .actions p {
   flex-basis: 100%;
 }
 
@@ -891,6 +891,10 @@ ul {
 
 .segmented button[aria-pressed='true'] {
   background-color: var(--control-active);
+}
+
+.field .segmented {
+  justify-self: start;
 }
 
 button[aria-busy='true'] {

@@ -9,6 +9,8 @@ import type {
   PaymentInput,
   PricedArticle,
   StoreUpdate,
+  UserInput,
+  UserUpdate,
 } from '@checkoff/contracts';
 import {
   article,
@@ -26,6 +28,7 @@ import {
   session,
   stock,
   storeProfile,
+  user,
 } from '@checkoff/contracts';
 
 export function downloadPdf(file: Blob, filename: string): void {
@@ -106,6 +109,7 @@ export function login(username: string, password: string) {
 }
 
 const card = (code: string) => '/loyalty-cards/' + encodeURIComponent(code);
+const account = (id: string) => '/users/' + encodeURIComponent(id);
 const checkout = (id: string) => '/checkouts/' + encodeURIComponent(id);
 const document = (id: string, type: DocumentType) => checkout(id) + '/documents/' + type;
 
@@ -165,6 +169,7 @@ async function events(
 export function checkoutApi(token: string) {
   const { all, json, response } = http(token);
   return {
+    accounts: () => all(user, '/users'),
     articles: () => all(article, '/articles'),
     cardPdf: async (code: string) => {
       const file = await response(
@@ -176,8 +181,12 @@ export function checkoutApi(token: string) {
     cards: () => all(loyaltyCard, '/loyalty-cards'),
     closeRegister: () => json(registerClosed, '/registers/close', 'POST'),
     create: () => json(sale, '/checkouts', 'POST'),
+    createAccount: (input: UserInput) => json(user, '/users', 'POST', input),
     createArticle: (input: ArticleCreate) => json(article, '/articles', 'POST', input),
     createCard: (input: LoyaltyInput) => json(loyaltyResult, '/loyalty-cards', 'POST', input),
+    deleteAccount: async (id: string) => {
+      await response(account(id), 'DELETE');
+    },
     deleteArticle: async (gencod: string) => {
       await response('/articles/' + encodeURIComponent(gencod), 'DELETE');
     },
@@ -212,6 +221,7 @@ export function checkoutApi(token: string) {
     status: (id: string, type: DocumentType) => json(delivery, document(id, type) + '/email'),
     stock: (gencod: string) => json(stock, '/stock/' + encodeURIComponent(gencod)),
     store: () => json(storeProfile, '/store'),
+    updateAccount: (id: string, changes: UserUpdate) => json(user, account(id), 'PATCH', changes),
     updateArticle: (gencod: string, input: Partial<Omit<PricedArticle, 'gencod'>>) =>
       json(article, '/articles/' + encodeURIComponent(gencod), 'PATCH', input),
     updateCard: (code: string, input: LoyaltyInput) =>
