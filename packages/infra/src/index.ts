@@ -8,8 +8,10 @@ import type {
   Delivery,
   DocumentType,
   Invoice,
+  LoyaltyCardDocument,
   PaymentInput,
   PricedArticle,
+  PublishedEvent,
   Receipt,
   RegisterReportEmail,
   Sale,
@@ -28,6 +30,7 @@ export interface SaleRow {
   createdAt: Date;
   id: string;
   loyaltyCode: null | string;
+  loyaltyCustomer: NonNullable<Sale['loyaltyCustomer']> | null;
   loyaltyId: null | string;
   paidAt: Date | null;
   /** Copie du paiement accepté, faite par la caisse au moment de l'encaissement. */
@@ -64,6 +67,25 @@ export const closingQueueOptions: JobsOptions = {
   removeOnComplete: true,
   removeOnFail: { age: 604_800 },
 };
+
+/** Canal Redis pub/sub des évènements temps réel, relayés par chaque réplica de l'API. */
+export const eventsChannel = 'checkoff:events';
+
+/** Canal Redis des sessions révoquées : chaque réplica de l'API ferme leurs flux d'évènements. */
+export const revokedSessionsChannel = 'checkoff:sessions:revoked';
+
+/** Client Redis capable de publier (ioredis), sans imposer la dépendance aux paquets. */
+export interface Publisher {
+  publish(channel: string, message: string): Promise<number>;
+}
+
+/**
+ * Publie un évènement après la validation de la transaction qui l'a produit. Le temps réel est un
+ * confort : une panne de Redis ne fait pas échouer l'opération, le front garde ses relectures.
+ */
+export async function publishEvent(redis: Publisher, message: PublishedEvent): Promise<void> {
+  await redis.publish(eventsChannel, JSON.stringify(message)).catch(() => 0);
+}
 
 export function storeTimeZone(): string {
   return process.env.STORE_TIME_ZONE || 'Europe/Paris';
@@ -107,6 +129,9 @@ export const productColumns =
 
 export const saleColumns = `s.id, s.cashier_id AS "cashierId", s.created_at AS "createdAt", s.paid_at AS "paidAt",
   s.loyalty_id AS "loyaltyId", c.code AS "loyaltyCode", s.payment, s.seller,
+  CASE WHEN c.id IS NOT NULL THEN jsonb_build_object(
+    'email', c.email, 'firstName', c.first_name, 'lastName', c.last_name
+  ) END AS "loyaltyCustomer",
   s.checkout_started_at AS "checkoutStartedAt", s.checkout_attempt AS "checkoutAttempt"`;
 
 export const userColumns = 'id, username, role, active';
@@ -202,7 +227,10 @@ function presentSale(row: SaleRow, products: (PricedArticle & { quantity: number
 }
 
 export async function saleDetails(db: Queryable, row: SaleRow): Promise<Sale> {
-  return presentSale(row, await readSaleLines(db, row.id));
+  return {
+    ...presentSale(row, await readSaleLines(db, row.id)),
+    loyaltyCustomer: row.loyaltyCustomer,
+  };
 }
 
 export async function saleSummaries(db: Queryable, rows: SaleRow[]) {
@@ -259,8 +287,16 @@ export async function readReceipt(
 }
 
 export async function renderReceipt(payload: Receipt): Promise<Buffer> {
+  return renderPdf('/internal/receipt', payload);
+}
+
+export async function renderLoyaltyCard(payload: LoyaltyCardDocument): Promise<Buffer> {
+  return renderPdf('/internal/loyalty-card', payload);
+}
+
+async function renderPdf(path: string, payload: LoyaltyCardDocument | Receipt): Promise<Buffer> {
   try {
-    const response = await fetch(new URL('/internal/receipt', required('RECEIPT_URL')), {
+    const response = await fetch(new URL(path, required('RECEIPT_URL')), {
       body: JSON.stringify(payload),
       headers: {
         'content-type': 'application/json',

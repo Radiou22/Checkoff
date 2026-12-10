@@ -185,17 +185,25 @@ export function CameraScanner({
 
   return (
     <div className="camera-scanner">
-      <button
-        aria-busy={status === 'starting'}
-        aria-checked={enabled}
-        className="camera-switch"
-        onClick={toggle}
-        role="switch"
-        type="button"
-      >
-        <span aria-hidden="true" className="camera-switch-track" />
-        Caméra
-      </button>
+      <div className="actions">
+        <button
+          aria-busy={status === 'starting'}
+          aria-checked={enabled}
+          className="camera-switch"
+          disabled={status === 'starting'}
+          onClick={toggle}
+          role="switch"
+          type="button"
+        >
+          <span aria-hidden="true" className="camera-switch-track" />
+          Caméra
+        </button>
+        {status === 'starting' && (
+          <button onClick={toggle} type="button">
+            Annuler
+          </button>
+        )}
+      </div>
       {enabled && (
         <>
           <div className="camera-preview" data-square={includeQr}>

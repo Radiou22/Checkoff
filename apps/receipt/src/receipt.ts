@@ -21,6 +21,7 @@ import PDFDocument from 'pdfkit';
 import type { Receipt } from '@checkoff/contracts';
 import {
   closingReportEmail,
+  loyaltyCardDocument,
   receipt,
   receiptEmail,
   registerReportEmail,
@@ -29,6 +30,7 @@ import { businessDateOf, instanceId, required } from '@checkoff/infra';
 
 import { closingDay, renderClosingReport, renderRegisterReport } from './closing.js';
 import { money, percent } from './formatting.js';
+import { renderLoyaltyCard } from './loyalty-card.js';
 import { renderTicket } from './ticket.js';
 
 export function render({ invoice, sale, seller, type }: Receipt): PDFKit.PDFDocument {
@@ -231,6 +233,16 @@ class ReceiptController {
   @Get('health')
   health() {
     return { instance: instanceId(), service: 'receipt', status: 'ok' };
+  }
+
+  @HttpCode(200)
+  @Post('internal/loyalty-card')
+  loyaltyCard(@Headers('x-checkoff-internal') token: string | undefined, @Body() payload: unknown) {
+    this.authorize(token);
+    const parsed = loyaltyCardDocument.safeParse(payload);
+    if (!parsed.success) throw new BadRequestException('Carte de fidélité invalide.');
+
+    return new StreamableFile(renderLoyaltyCard(parsed.data), { type: 'application/pdf' });
   }
 
   @HttpCode(200)

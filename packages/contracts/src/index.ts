@@ -103,11 +103,39 @@ export const stock = stockInput.extend({
 
 export const quantityInput = z.strictObject({ quantity: z.int().min(1).max(10_000) });
 
-export const loyaltyInput = z.strictObject({ code, email });
+export const loyaltyBarcodePrefix = '98';
 
-export const loyaltyUpdate = z.strictObject({ email });
+export const loyaltyBarcodeLength = 20;
+
+export const loyaltyBarcode = z
+  .string()
+  .regex(
+    new RegExp(
+      `^${loyaltyBarcodePrefix}[0-9]{${loyaltyBarcodeLength - loyaltyBarcodePrefix.length}}$`,
+    ),
+  );
+
+const loyaltyEmail = z.string().trim().toLowerCase().pipe(email);
+const customerName = z.object({ firstName: name, lastName: name });
+
+export const loyaltyInput = z.strictObject({ ...customerName.shape, email: loyaltyEmail });
+
+export const loyaltyCardDocument = customerName.extend({ code: loyaltyBarcode });
+
+export const loyaltyUpdate = loyaltyInput.partial({ firstName: true, lastName: true });
+
+export const loyaltyCard = z.object({
+  code,
+  email,
+  firstName: name.nullable(),
+  lastName: name.nullable(),
+});
 
 export const loyaltyLink = z.strictObject({ code: code.nullable() });
+
+export const deliveryRequest = z
+  .strictObject({ recipientEmail: loyaltyEmail.optional() })
+  .default({});
 
 export const loyaltyResult = z.object({ code });
 
@@ -164,7 +192,13 @@ export const saleSummary = z.object({
   totals,
 });
 
-export const sale = saleSummary.extend({ lines: z.array(line) });
+export const sale = saleSummary.extend({
+  invoiceIssued: z.boolean().optional(),
+  lines: z.array(line),
+  loyaltyCustomer: z
+    .object({ email, firstName: name.nullable(), lastName: name.nullable() })
+    .nullish(),
+});
 
 export const storeLogoMaxBytes = 256 * 1024;
 
@@ -260,6 +294,21 @@ export const delivery = z.object({
   workerInstance: z.string().nullable(),
 });
 
+/**
+ * Évènements temps réel du flux `GET /api/events` (Server-Sent Events) : suivi d'un envoi de
+ * justificatif et stock d'un article. Ils sont relayés par Redis pub/sub entre les réplicas.
+ */
+export const liveEvent = z.discriminatedUnion('type', [
+  z.object({ delivery, documentType, saleId: uuid, type: z.literal('delivery') }),
+  z.object({ stock, type: z.literal('stock') }),
+]);
+
+/**
+ * Message publié sur Redis par un service : `cashierId` réserve l'évènement à ce caissier et aux
+ * administrateurs ; null le diffuse à tous les utilisateurs connectés.
+ */
+export const publishedEvent = z.object({ cashierId: uuid.nullable(), event: liveEvent });
+
 export const page = <T extends z.ZodType>(item: T) =>
   z.object({ items: z.array(item), nextAfter: z.string().nullable() });
 
@@ -317,6 +366,14 @@ export type ArticlePreview = z.infer<typeof articlePreview>;
 
 export type Actor = z.infer<typeof actor>;
 
+export type LoyaltyCard = z.infer<typeof loyaltyCard>;
+
+export type LoyaltyUpdate = z.infer<typeof loyaltyUpdate>;
+
+export type LoyaltyCardDocument = z.infer<typeof loyaltyCardDocument>;
+
+export type LoyaltyInput = z.infer<typeof loyaltyInput>;
+
 export type BillingDetails = z.infer<typeof billingDetails>;
 
 export type ClosingReport = z.infer<typeof closingReport>;
@@ -331,7 +388,11 @@ export type Invoice = z.infer<typeof invoice>;
 
 export type ImportedArticle = z.infer<typeof importedArticle>;
 
+export type LiveEvent = z.infer<typeof liveEvent>;
+
 export type PaymentInput = z.infer<typeof paymentInput>;
+
+export type PublishedEvent = z.infer<typeof publishedEvent>;
 
 export type PricedArticle = z.infer<typeof pricedArticle>;
 

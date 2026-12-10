@@ -1,10 +1,12 @@
 import 'reflect-metadata';
+import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import type { Stock } from '@checkoff/contracts';
+import type { PublishedEvent, Stock } from '@checkoff/contracts';
+import { eventsChannel, redisConnection } from '@checkoff/infra';
 import type { TestService } from '@checkoff/service/testing';
 import { errorCode, startTestService } from '@checkoff/service/testing';
-import { resetDatabase, testEnvironment } from '@checkoff/testing';
+import { resetDatabase, resetRedis, testEnvironment } from '@checkoff/testing';
 
 import { StockModule } from './stock.js';
 
@@ -12,6 +14,9 @@ const apples = '3760123456789';
 const bread = '3760123456796';
 const otherSale = '9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f';
 let stock: TestService;
+let subscriber: Redis;
+/** Stocks annoncés en temps réel par le service pendant les tests. */
+const announced: PublishedEvent[] = [];
 
 async function onHand(gencod: string): Promise<number> {
   const response = await stock.request(`/internal/stock/${gencod}`);
@@ -32,10 +37,17 @@ function exit(saleId: string, lines: { gencod: string; quantity: number }[]) {
 beforeAll(async () => {
   Object.assign(process.env, testEnvironment);
   await resetDatabase('stock');
+  await resetRedis(12);
+  subscriber = new Redis(redisConnection());
+  subscriber.on('message', (_channel: string, message: string) => {
+    announced.push(JSON.parse(message) as PublishedEvent);
+  });
+  await subscriber.subscribe(eventsChannel);
   stock = await startTestService(StockModule);
 });
 
 afterAll(async () => {
+  subscriber.disconnect();
   await stock.close();
 });
 
@@ -106,10 +118,20 @@ describe('service stock', () => {
       { gencod: bread, quantity: 1 },
     ];
     const breadBefore = await onHand(bread);
+    announced.length = 0;
     expect((await exit(saleId, lines)).status).toBe(204);
     expect((await exit(saleId, lines)).status).toBe(204);
     expect(await onHand(apples)).toBe(18);
     expect(await onHand(bread)).toBe(breadBefore - 1);
+    // Une annonce par article sorti, à tous les postes ; la vente rejouée n'en refait pas.
+    await expect.poll(() => announced.length).toBe(2);
+    expect(announced).toContainEqual({
+      cashierId: null,
+      event: { stock: { available: 18, gencod: apples, onHand: 18, reserved: 0 }, type: 'stock' },
+    });
+    expect(
+      new Set(announced.map(({ event }) => (event.type === 'stock' ? event.stock.gencod : null))),
+    ).toEqual(new Set([apples, bread]));
 
     // Encaissement rejoué après une réponse perdue : la vente garde les articles déjà sortis,
     // quel que soit l'ordre des lignes, mais seulement ceux-là.

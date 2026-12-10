@@ -25,7 +25,7 @@ const article: Article = {
   vatRateBps: null,
 };
 
-it('préremplit une fiche scannée et attend l’enregistrement avant de créer l’article', async () => {
+it('préremplit une fiche scannée, la crée puis revient à l’ajout avec la caméra allumée', async () => {
   const preview: ArticlePreview = { article, quantity: '400 g' };
   const configured: Article = { ...article, unitPriceCents: 345, vatRateBps: 550 };
   const api = {
@@ -67,12 +67,15 @@ it('préremplit une fiche scannée et attend l’enregistrement avant de créer 
   expect(screen.getByLabelText<HTMLInputElement>('Prix TTC (€)').value).toBe('');
   expect(api.createArticle).not.toHaveBeenCalled();
   expect(onSaved).not.toHaveBeenCalled();
-  expect(stop).toHaveBeenCalledOnce();
+  // La caméra reste allumée, en pause, pendant la saisie de la fiche préremplie.
+  expect(stop).not.toHaveBeenCalled();
 
   fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '3,45' } });
   fireEvent.change(screen.getByLabelText('TVA (%)'), { target: { value: '5,5' } });
   fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
-  expect((await screen.findByRole('status')).textContent).toContain('Article ajouté à la base');
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Article Produit importé ajouté à la base.',
+  );
   expect(api.createArticle).toHaveBeenCalledWith({
     brand: article.brand,
     category: article.category,
@@ -84,9 +87,15 @@ it('préremplit une fiche scannée et attend l’enregistrement avant de créer 
   });
   expect(api.updateArticle).not.toHaveBeenCalled();
   expect(onSaved).toHaveBeenLastCalledWith(configured);
+
+  // Retour à l'ajout suivant, caméra toujours allumée.
+  expect(screen.getByRole('button', { name: 'Rechercher le produit' })).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>('GENCOD').value).toBe('');
+  expect(screen.getByRole('switch', { name: 'Caméra' }).getAttribute('aria-checked')).toBe('true');
+  expect(stop).not.toHaveBeenCalled();
 });
 
-it('ouvre l’article existant pour un GENCOD équivalent sans relancer l’aperçu', async () => {
+it('refuse un article déjà en base, même par un GENCOD équivalent, et reste sur l’ajout', async () => {
   const api = {
     createArticle: vi.fn(),
     deleteArticle: vi.fn(),
@@ -107,7 +116,11 @@ it('ouvre l’article existant pour un GENCOD équivalent sans relancer l’aper
   fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod.slice(1) } });
   fireEvent.click(screen.getByRole('button', { name: 'Rechercher le produit' }));
 
-  expect((await screen.findByRole('status')).textContent).toContain('Ce GENCOD existe déjà');
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'L’article existe déjà dans la base : Produit importé.',
+  );
+  expect(screen.getByLabelText<HTMLInputElement>('GENCOD').value).toBe('');
+  expect(screen.getByRole('button', { name: 'Rechercher le produit' })).toBeTruthy();
   expect(api.previewArticle).not.toHaveBeenCalled();
   expect(api.createArticle).not.toHaveBeenCalled();
 });
@@ -149,7 +162,11 @@ it('crée une fiche à partir d’une saisie manuelle dans la base articles', as
   fireEvent.change(screen.getByLabelText('TVA (%)'), { target: { value: '20' } });
   fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
 
-  expect(await screen.findByRole('heading', { name: created.name })).toBeTruthy();
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Article Sac papier ajouté à la base.',
+  );
+  expect(screen.getByRole('button', { name: 'Rechercher le produit' })).toBeTruthy();
+  expect(screen.getByRole('switch', { name: 'Caméra' }).getAttribute('aria-checked')).toBe('false');
   expect(api.createArticle).toHaveBeenCalledWith({
     brand: created.brand,
     category: created.category,
@@ -162,7 +179,7 @@ it('crée une fiche à partir d’une saisie manuelle dans la base articles', as
   expect(onSaved).toHaveBeenCalledWith(created);
 });
 
-it('affiche la photo Open Food Facts trouvée avec le GENCOD saisi et la garde après l’ajout', async () => {
+it('affiche la photo Open Food Facts trouvée avec le GENCOD saisi sans l’envoyer à la création', async () => {
   const photo =
     'https://images.openfoodfacts.org/images/products/001/234/567/8901/front_fr.4.200.jpg';
   const withPhoto: Article = { ...article, imageUrl: photo };
@@ -194,11 +211,10 @@ it('affiche la photo Open Food Facts trouvée avec le GENCOD saisi et la garde a
   fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '1,99' } });
   fireEvent.change(screen.getByLabelText('TVA (%)'), { target: { value: '5,5' } });
   fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
-  await screen.findByText(/Article ajouté à la base/u);
+  await screen.findByText(/Article Produit importé ajouté à la base/u);
   expect(api.createArticle).toHaveBeenCalledWith(
     expect.not.objectContaining({ imageUrl: expect.anything() as unknown }),
   );
-  expect(container.querySelector('.article-photo img')?.getAttribute('src')).toBe(photo);
 });
 
 it('n’affiche pas de cadre photo pour une fiche sans photo', async () => {
@@ -254,4 +270,112 @@ it('demande une confirmation puis supprime l’article de la base', async () => 
   );
   expect(api.deleteArticle).toHaveBeenCalledWith(stocked.gencod);
   expect(onDeleted).toHaveBeenCalledWith(stocked.gencod);
+});
+
+it('garde un seul formulaire après plusieurs enregistrements de la fiche', async () => {
+  const configured: Article = { ...article, unitPriceCents: 400, vatRateBps: 550 };
+  const api = {
+    createArticle: vi.fn(),
+    deleteArticle: vi.fn(),
+    previewArticle: vi.fn(),
+    updateArticle: vi.fn(async (_gencod: string, fields: Partial<Article>) => ({
+      ...configured,
+      ...fields,
+    })),
+  };
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[configured]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Produit importé/u }));
+
+  for (const price of ['4,50', '5']) {
+    fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: price } });
+    fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
+    expect((await screen.findByRole('status')).textContent).toBe('Fiche article enregistrée.');
+  }
+
+  expect(screen.getAllByRole('button', { name: 'Enregistrer la fiche' })).toHaveLength(1);
+  expect(screen.getAllByLabelText('Prix TTC (€)')).toHaveLength(1);
+  expect(api.updateArticle).toHaveBeenCalledTimes(2);
+});
+
+it('signale à la caméra un article déjà en base puis accepte le code suivant', async () => {
+  const other: Article = { ...article, gencod: '3017620422003', name: 'Pâte à tartiner' };
+  const api = {
+    createArticle: vi.fn(),
+    deleteArticle: vi.fn(),
+    previewArticle: vi.fn().mockResolvedValue({ article: other, quantity: null }),
+    updateArticle: vi.fn(),
+  };
+  const stop = vi.fn();
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop }], getVideoTracks: () => [] })),
+    },
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const codes = [article.gencod, other.gencod];
+  createBarcodeReader.mockReturnValue(() => codes.shift() ?? null);
+
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[article]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
+  vi.useFakeTimers({ toFake: ['clearInterval', 'performance', 'setInterval'] });
+  fireEvent.click(screen.getByRole('switch', { name: 'Caméra' }));
+  await screen.findByText(/Place le QR code/u);
+
+  await act(() => vi.advanceTimersByTimeAsync(180));
+  expect(screen.getByRole('alert').textContent).toBe(
+    'L’article existe déjà dans la base : Produit importé.',
+  );
+  expect(api.previewArticle).not.toHaveBeenCalled();
+
+  await act(() => vi.advanceTimersByTimeAsync(180));
+  expect(api.previewArticle).toHaveBeenCalledWith(other.gencod);
+  expect(screen.getByLabelText<HTMLInputElement>('Nom', { exact: true }).value).toBe(other.name);
+  expect(stop).not.toHaveBeenCalled();
+});
+
+it('n’enregistre pas une fiche sans changement et le signale en orange', async () => {
+  const configured: Article = { ...article, unitPriceCents: 400, vatRateBps: 550 };
+  const api = {
+    createArticle: vi.fn(),
+    deleteArticle: vi.fn(),
+    previewArticle: vi.fn(),
+    updateArticle: vi.fn(),
+  };
+  const onSaved = vi.fn();
+  const { container } = render(
+    <ArticlesPage
+      api={api}
+      articles={[configured]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={onSaved}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Produit importé/u }));
+  // Même valeur écrite autrement : ce n'est pas un changement.
+  fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '4,00' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
+
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Aucune différence avec la fiche enregistrée : rien n’a été modifié.',
+  );
+  expect(container.querySelector('.management-warning')).not.toBeNull();
+  expect(api.updateArticle).not.toHaveBeenCalled();
+  expect(onSaved).not.toHaveBeenCalled();
 });

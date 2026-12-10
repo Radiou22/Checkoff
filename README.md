@@ -60,6 +60,8 @@ Quand la fiche Open Food Facts a une photo de face, l’aperçu l’affiche, que
 
 Les nouveaux articles démarrent avec un stock à zéro. La page **Stock** (`/stock`) affiche les quantités et permet de les corriger. `PUT /api/stock/:gencod` exige `expectedOnHand`, la quantité lue avant la correction. Si une vente ou une autre correction a changé cette quantité pendant la saisie, la correction est refusée et la quantité réelle est rechargée. Les opérations sont aussi disponibles dans Swagger.
 
+La page **Cartes de fidélité** (`/fidelite`) permet à un administrateur de rechercher une carte par nom, e-mail ou code, de la créer, de la modifier, de la supprimer et de télécharger son PDF. À la caisse, scanner une carte l’associe à la vente. `POST /api/loyalty-cards` attend `{ email, firstName, lastName }` et renvoie le code généré.
+
 Le référentiel PostgreSQL `open_food_facts` contient les fiches alimentaires de l’export de masse. Le catalogue de caisse contient les articles sélectionnés pour le magasin. La route d’import direct `POST /api/articles/import`, accessible aux administrateurs dans Swagger, enrichit le référentiel avec les champs disponibles et peut le consulter en cas d’indisponibilité d’Open Food Facts. Les données produit proviennent d’[Open Food Facts](https://world.openfoodfacts.org/data) sous [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). Les prix et les stocks restent des données du magasin.
 
 Pour recharger le référentiel, utiliser DuckDB 2 et Docker Compose. La projection lit les colonnes nécessaires de l’export officiel et conserve les fiches alimentaires actives avec un nom et un GENCOD de 8 à 14 chiffres.

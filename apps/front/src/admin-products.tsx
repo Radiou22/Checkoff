@@ -7,7 +7,14 @@ import { articleCreate, articleFields, gencod, gencodVariants } from '@checkoff/
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
 import { CameraScanner } from './camera-scanner.js';
-import { displayError, displayPrice, formText, ProductPhoto, tenderedCents } from './components.js';
+import {
+  CloseButton,
+  displayError,
+  displayPrice,
+  formText,
+  ProductPhoto,
+  tenderedCents,
+} from './components.js';
 import { ManagementList } from './management-list.js';
 import { productCode } from './product-code.js';
 
@@ -66,10 +73,12 @@ function ArticleFields({ article, disabled }: Readonly<{ article?: Article; disa
 function DeleteButton({
   disabled,
   onConfirm,
-}: Readonly<{ disabled: boolean; onConfirm: () => void }>) {
+  removing,
+}: Readonly<{ disabled: boolean; onConfirm: () => void; removing: boolean }>) {
   const [confirming, setConfirming] = useState(false);
   return (
     <button
+      aria-busy={removing}
       className="danger"
       disabled={disabled}
       onClick={() => {
@@ -100,27 +109,37 @@ export function ArticlesPage({
   const [lookupCode, setLookupCode] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  /** Avertissement en orange : enregistrement sans aucun changement. */
+  const [warning, setWarning] = useState('');
+  const [action, setAction] = useState<'lookup' | 'remove' | 'save' | null>(null);
+  const busy = action !== null;
   const locked = useRef(false);
   const selected = editor && typeof editor === 'object' ? editor : undefined;
   const current = selected?.article;
+  /** Ajout par Open Food Facts, de la recherche à l'enregistrement de la fiche préremplie. */
+  const lookingUp = editor === 'lookup' || selected?.draft === true;
 
   function open(next: Editor): void {
     setError('');
     setNotice('');
+    setWarning('');
     setEditor(next);
   }
 
-  async function run(action: () => Promise<void>): Promise<boolean> {
+  async function run(
+    nextAction: NonNullable<typeof action>,
+    work: () => Promise<void>,
+  ): Promise<boolean> {
     if (locked.current) return false;
 
     locked.current = true;
-    setBusy(true);
+    setAction(nextAction);
     setError('');
     setNotice('');
+    setWarning('');
 
     try {
-      await action();
+      await work();
       return true;
     } catch (error_) {
       if (error_ instanceof ApiError && error_.status === 401) onExpired();
@@ -129,12 +148,12 @@ export function ArticlesPage({
       return false;
     } finally {
       locked.current = false;
-      setBusy(false);
+      setAction(null);
     }
   }
 
   function lookup(code: null | string): Promise<boolean> {
-    return run(async () => {
+    return run('lookup', async () => {
       if (!code) throw new Error('Ce code ne contient pas de GENCOD de 8 à 14 chiffres.');
 
       setLookupCode(code);
@@ -142,10 +161,10 @@ export function ArticlesPage({
       const existing =
         articles.find((item) => item.gencod === code) ??
         articles.find((item) => item.gencod === alternate);
+      // On reste sur l'ajout pour scanner aussitôt un autre article.
       if (existing) {
-        setEditor({ article: existing });
-        setNotice('Ce GENCOD existe déjà. La fiche de la base articles a été ouverte.');
-        return;
+        setLookupCode('');
+        throw new Error(`L’article existe déjà dans la base : ${existing.name}.`);
       }
 
       const preview = await api.previewArticle(code);
@@ -163,7 +182,7 @@ export function ArticlesPage({
   }
 
   function remove(article: Article): void {
-    void run(async () => {
+    void run('remove', async () => {
       await api.deleteArticle(article.gencod);
       onDeleted(article.gencod);
       open(null);
@@ -175,7 +194,7 @@ export function ArticlesPage({
     event.preventDefault();
     const form = new FormData(event.currentTarget);
 
-    void run(async () => {
+    void run('save', async () => {
       const fields = articleFields.safeParse({
         brand: formText(form, 'brand'),
         category: formText(form, 'category'),
@@ -188,6 +207,13 @@ export function ArticlesPage({
         throw new Error('Vérifie le nom, la marque, la catégorie, le prix et la TVA.');
 
       if (current && !selected.draft) {
+        const unchanged = (Object.keys(fields.data) as (keyof typeof fields.data)[]).every(
+          (key) => fields.data[key] === current[key],
+        );
+        if (unchanged) {
+          setWarning('Aucune différence avec la fiche enregistrée : rien n’a été modifié.');
+          return;
+        }
         const updated = await api.updateArticle(current.gencod, fields.data);
         onSaved(updated);
         setEditor({ article: updated, quantity: selected.quantity });
@@ -204,8 +230,10 @@ export function ArticlesPage({
 
       const created = await api.createArticle(input.data);
       onSaved(created);
-      setEditor({ article: created, quantity: selected?.quantity });
-      setNotice('Article ajouté à la base.');
+      // Retour à l'ajout : la caméra reste dans l'état où on l'a laissée pour enchaîner les articles.
+      setLookupCode('');
+      setEditor('lookup');
+      setNotice(`Article ${created.name} ajouté à la base.`);
     });
   }
 
@@ -235,6 +263,11 @@ export function ArticlesPage({
           {notice}
         </p>
       )}
+      {warning && (
+        <p className="management-warning" role="status">
+          {warning}
+        </p>
+      )}
       <div className="management-layout">
         <ManagementList
           choose={(article) => {
@@ -255,16 +288,12 @@ export function ArticlesPage({
           >
             <div className="management-editor-title">
               <h2>{current?.name ?? 'Nouvel article'}</h2>
-              <button
-                className="quiet"
+              <CloseButton
                 disabled={busy}
-                onClick={() => {
+                onClose={() => {
                   open(null);
                 }}
-                type="button"
-              >
-                Fermer
-              </button>
+              />
             </div>
             {current ? (
               <>
@@ -288,7 +317,7 @@ export function ArticlesPage({
                 )}
               </>
             ) : (
-              <div aria-label="Mode d’ajout" className="management-modes" role="group">
+              <div aria-label="Mode d’ajout" className="segmented" role="group">
                 <button
                   aria-pressed={editor === 'lookup'}
                   disabled={busy}
@@ -311,12 +340,16 @@ export function ArticlesPage({
                 </button>
               </div>
             )}
-            {editor === 'lookup' && (
-              <CameraScanner
-                includeQr
-                onCode={(value) => lookup(productCode(value))}
-                paused={busy}
-              />
+            {/* Montée pendant tout l'ajout et seulement masquée sur la fiche préremplie : la caméra
+                reste allumée jusqu'au retour à l'ajout suivant. */}
+            {lookingUp && (
+              <div hidden={editor !== 'lookup'}>
+                <CameraScanner
+                  includeQr
+                  onCode={(value) => lookup(productCode(value))}
+                  paused={busy || editor !== 'lookup'}
+                />
+              </div>
             )}
             <form
               className="management-form"
@@ -346,17 +379,24 @@ export function ArticlesPage({
                 </label>
               )}
               {editor !== 'lookup' && <ArticleFields article={current} disabled={busy} />}
-              <button aria-busy={busy} className="primary" disabled={busy}>
+              <button
+                aria-busy={action === 'save' || action === 'lookup'}
+                className="primary"
+                disabled={busy}
+              >
                 {editor === 'lookup' ? 'Rechercher le produit' : 'Enregistrer la fiche'}
               </button>
             </form>
             {current && !selected.draft && (
               <DeleteButton
                 disabled={busy}
-                key={current.gencod}
+                // Préfixe distinct de la clé du formulaire : deux frères de même clé font dupliquer
+                // le formulaire par React à chaque enregistrement.
+                key={`delete:${current.gencod}`}
                 onConfirm={() => {
                   remove(current);
                 }}
+                removing={action === 'remove'}
               />
             )}
           </section>

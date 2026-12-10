@@ -4,6 +4,8 @@ import type {
   ArticleCreate,
   BillingDetails,
   DocumentType,
+  LiveEvent,
+  LoyaltyInput,
   PaymentInput,
   PricedArticle,
   StoreUpdate,
@@ -14,6 +16,8 @@ import {
   delivery,
   errorEnvelope,
   invoice,
+  liveEvent,
+  loyaltyCard,
   loyaltyResult,
   page,
   registerClosed,
@@ -24,10 +28,23 @@ import {
   storeProfile,
 } from '@checkoff/contracts';
 
+export function downloadPdf(file: Blob, filename: string): void {
+  const url = URL.createObjectURL(file);
+  const link = globalThis.document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 30_000);
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -49,6 +66,7 @@ function http(token?: string) {
       throw new ApiError(
         result.status,
         parsed.success ? parsed.data.error.message : 'La requête n’a pas abouti.',
+        parsed.success ? parsed.data.error.code : undefined,
       );
     }
     return result;
@@ -87,21 +105,87 @@ export function login(username: string, password: string) {
   return http().json(session, '/auth/login', 'POST', { password, username });
 }
 
+const card = (code: string) => '/loyalty-cards/' + encodeURIComponent(code);
 const checkout = (id: string) => '/checkouts/' + encodeURIComponent(id);
 const document = (id: string, type: DocumentType) => checkout(id) + '/documents/' + type;
+
+function decode(block: string): LiveEvent | null {
+  const data = block
+    .split('\n')
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trimStart())
+    .join('\n');
+  if (!data) return null;
+  try {
+    const parsed = liveEvent.safeParse(JSON.parse(data));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Découpe le texte reçu en messages SSE (séparés par une ligne vide). Les commentaires de
+ * maintien de connexion et les évènements inconnus sont ignorés ; le reste incomplet est rendu
+ * pour être complété par la suite du flux.
+ */
+export function readEvents(buffer: string): { events: LiveEvent[]; rest: string } {
+  const blocks = buffer.replaceAll('\r\n', '\n').split('\n\n');
+  const rest = blocks.pop() ?? '';
+  const events = blocks.map((block) => decode(block)).filter((event) => event !== null);
+  return { events, rest };
+}
+
+/**
+ * Flux SSE des évènements temps réel. Lu avec fetch plutôt qu'EventSource : le jeton part dans
+ * l'en-tête Authorization, jamais dans l'URL (journaux, historique). Se termine avec le flux.
+ */
+async function events(
+  token: string,
+  onEvent: (event: LiveEvent) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const result = await fetch('/api/events', {
+    headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + token },
+    signal,
+  });
+  if (!result.ok || !result.body)
+    throw new ApiError(result.status, 'Le suivi en temps réel est indisponible.');
+  const reader = result.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const read = readEvents(buffer + value);
+    buffer = read.rest;
+    for (const event of read.events) onEvent(event);
+  }
+}
 
 export function checkoutApi(token: string) {
   const { all, json, response } = http(token);
   return {
     articles: () => all(article, '/articles'),
+    cardPdf: async (code: string) => {
+      const file = await response(
+        '/loyalty-cards/' + encodeURIComponent(code) + '/document',
+        'GET',
+      );
+      return file.blob();
+    },
+    cards: () => all(loyaltyCard, '/loyalty-cards'),
     closeRegister: () => json(registerClosed, '/registers/close', 'POST'),
     create: () => json(sale, '/checkouts', 'POST'),
     createArticle: (input: ArticleCreate) => json(article, '/articles', 'POST', input),
-    createCard: (code: string, email: string) =>
-      json(loyaltyResult, '/loyalty-cards', 'POST', { code, email }),
+    createCard: (input: LoyaltyInput) => json(loyaltyResult, '/loyalty-cards', 'POST', input),
     deleteArticle: async (gencod: string) => {
       await response('/articles/' + encodeURIComponent(gencod), 'DELETE');
     },
+    deleteCard: async (code: string) => {
+      await response(card(code), 'DELETE');
+    },
+    events: (onEvent: (event: LiveEvent) => void, signal: AbortSignal) =>
+      events(token, onEvent, signal),
     find: (id: string) => json(sale, checkout(id)),
     inventory: () => all(stock, '/stock'),
     issue: (id: string, body: BillingDetails) =>
@@ -117,8 +201,8 @@ export function checkoutApi(token: string) {
     },
     previewArticle: (gencod: string) =>
       json(articlePreview, `/articles/${encodeURIComponent(gencod)}/preview`),
-    queue: (id: string, type: DocumentType) =>
-      json(delivery, document(id, type) + '/email', 'POST'),
+    queue: (id: string, type: DocumentType, recipientEmail?: string) =>
+      json(delivery, document(id, type) + '/email', 'POST', { recipientEmail }),
     recent: () => json(page(saleSummary), '/checkouts'),
     removeLine: (id: string, code: string) =>
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
@@ -130,6 +214,8 @@ export function checkoutApi(token: string) {
     store: () => json(storeProfile, '/store'),
     updateArticle: (gencod: string, input: Partial<Omit<PricedArticle, 'gencod'>>) =>
       json(article, '/articles/' + encodeURIComponent(gencod), 'PATCH', input),
+    updateCard: (code: string, input: LoyaltyInput) =>
+      json(loyaltyCard, card(code), 'PATCH', input),
     updateStore: (input: StoreUpdate) => json(storeProfile, '/store', 'PUT', input),
   };
 }

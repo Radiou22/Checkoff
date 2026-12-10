@@ -12,6 +12,7 @@ vi.mock('./barcode-reader.js', () => ({ createBarcodeReader: () => readBarcode }
 const userId = 'de305d54-75b4-431b-adb2-eb6b9e546014';
 const saleId = '6e17c002-fd9d-4271-8204-a19aad5813bc';
 const deliveryId = '4f211367-807d-4f47-8b1d-40c174af441e';
+const invoiceDeliveryId = '9b2b1c55-3d8e-4f4c-9a51-0c6a0f3e2d11';
 const date = '2026-11-20T10:00:00.000Z';
 const item: PricedArticle = {
   brand: 'Verger',
@@ -44,6 +45,11 @@ function emptySale(): Sale {
   };
 }
 
+/** Message SSE tel que l'API l'écrit sur le flux. */
+function sse(event: unknown): Uint8Array {
+  return new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`);
+}
+
 function signIn() {
   fireEvent.change(screen.getByLabelText('Identifiant'), { target: { value: 'admin' } });
   fireEvent.change(screen.getByLabelText('Mot de passe'), { target: { value: 'test-password' } });
@@ -70,6 +76,15 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   };
   const checkout = '/api/checkouts/' + saleId;
   const calls: string[] = [];
+  // Flux temps réel : le test y écrit ce que le job runner annoncerait.
+  const live = new TransformStream<Uint8Array>();
+  const writer = live.writable.getWriter();
+  // Réponse de la demande d'envoi de la facture, retenue jusqu'à l'annonce du job runner.
+  let answerInvoice: (() => void) | undefined;
+  const invoiceAnswered = new Promise<void>((resolve) => {
+    answerInvoice = resolve;
+  });
+  void writer.write(new TextEncoder().encode('retry: 3000\n\n: ping\n\n'));
   const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
     const method = init?.method || 'GET';
     calls.push(method + ' ' + path);
@@ -78,13 +93,15 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
     const input =
       typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     if (path === '/api/articles') return Response.json({ items: [item], nextAfter: null });
+    if (path === '/api/events')
+      return new Response(live.readable, { headers: { 'content-type': 'text/event-stream' } });
     if (path === '/api/articles/scan') {
       expect(method).toBe('POST');
       expect(input).toEqual({ gencod: item.gencod });
       return Response.json(item);
     }
     if (path === '/api/checkouts' && method === 'GET')
-      return Response.json({ items: [], nextAfter: null });
+      return Response.json({ items: current.status === 'paid' ? [current] : [], nextAfter: null });
     if (path === '/api/checkouts' && method === 'POST')
       return Response.json(current, { status: 201 });
     if (path === checkout + '/lines/' + item.gencod) {
@@ -93,12 +110,34 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       return Response.json(current);
     }
     if (path === '/api/loyalty-cards') {
-      expect(input).toEqual({ code: 'DEMO-24', email: 'client@example.test' });
-      return Response.json({ code: 'DEMO-24' }, { status: 201 });
+      expect(input).toEqual({
+        email: 'client@example.test',
+        firstName: 'Camille',
+        lastName: 'Martin',
+      });
+      return Response.json({ code: '98012345678901234567' }, { status: 201 });
     }
     if (path === checkout + '/loyalty-card') {
-      expect(input).toEqual({ code: 'DEMO-24' });
-      current = { ...current, loyaltyCode: 'DEMO-24' };
+      if (input.code === null) {
+        current = { ...current, loyaltyCode: null, loyaltyCustomer: null };
+        return Response.json(current);
+      }
+
+      expect(input).toEqual({ code: '98012345678901234567' });
+      if (current.loyaltyCode) {
+        return Response.json(
+          {
+            error: { code: 'loyalty_card_already_linked', message: 'Une carte est déjà associée.' },
+          },
+          { status: 409 },
+        );
+      }
+
+      current = {
+        ...current,
+        loyaltyCode: '98012345678901234567',
+        loyaltyCustomer: { email: 'client@example.test', firstName: 'Camille', lastName: 'Martin' },
+      };
       return Response.json(current);
     }
     if (path === checkout && method === 'GET') return Response.json(current);
@@ -125,6 +164,11 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       };
       return Response.json(current);
     }
+    if (path === checkout + '/documents/invoice/email' && method === 'POST') {
+      expect(input).toEqual({ recipientEmail: 'client@example.test' });
+      await invoiceAnswered;
+      return Response.json({ ...pending, id: invoiceDeliveryId }, { status: 202 });
+    }
     if (path === checkout + '/documents/ticket/email') {
       if (method === 'POST') return Response.json(pending, { status: 202 });
       return Response.json({
@@ -137,6 +181,7 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
     }
     if (path === checkout + '/invoice') {
       expect(input).toEqual({ address: 'Paris', name: 'Client Test' });
+      current = { ...current, invoiceIssued: true };
       return Response.json({
         address: 'Paris',
         issuedAt: date,
@@ -161,12 +206,29 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   });
 
   fireEvent.click(screen.getByRole('button', { name: 'Fidélité' }));
-  fireEvent.change(screen.getByLabelText('Code de carte'), { target: { value: 'DEMO-24' } });
-  fireEvent.change(screen.getByLabelText('E-mail (nouvelle carte)'), {
-    target: { value: 'client@example.test' },
+  fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: 'Camille' } });
+  fireEvent.change(screen.getByLabelText('Nom'), { target: { value: 'Martin' } });
+  fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'client@example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
+  expect(await screen.findByRole('button', { name: 'Télécharger la carte' })).toBeTruthy();
+
+  function scanCard() {
+    fireEvent.change(scanner, { target: { value: '98012345678901234567' } });
+    const form = scanner.closest('form');
+    if (!form) throw new Error('Formulaire de scan introuvable.');
+    fireEvent.submit(form);
+  }
+
+  scanCard();
+  expect(await screen.findByText('Camille Martin')).toBeTruthy();
+  scanCard();
+  expect((await screen.findByRole('alert')).textContent).toBe('Une carte est déjà associée.');
+  fireEvent.click(screen.getByRole('button', { name: 'Dissocier le client de la vente' }));
+  await waitFor(() => {
+    expect(screen.queryByText('Camille Martin')).toBeNull();
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Associer la carte' }));
-  expect((await screen.findByRole('status')).textContent).toMatch(/associée/u);
+  scanCard();
+  expect(await screen.findByText('Camille Martin')).toBeTruthy();
 
   fireEvent.click(screen.getByRole('button', { name: /Encaisser 2,40/u }));
   const amount = screen.getByLabelText('Montant reçu en espèces (€)');
@@ -184,12 +246,59 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   fireEvent.click(await screen.findByRole('button', { name: 'Vérifier l’envoi du ticket' }));
   expect((await screen.findByRole('status')).textContent).toBe('Justificatif envoyé.');
 
-  fireEvent.click(screen.getByRole('button', { name: 'Facture' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Préparer la facture' }));
+  expect(screen.queryByRole('button', { name: 'Envoyer la facture' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Télécharger la facture' })).toBeNull();
   fireEvent.change(screen.getByLabelText('Nom du client'), { target: { value: 'Client Test' } });
   fireEvent.change(screen.getByLabelText('Adresse de facturation'), { target: { value: 'Paris' } });
   fireEvent.click(screen.getByRole('button', { name: 'Émettre la facture' }));
   expect((await screen.findByRole('status')).textContent).toBe('Facture émise.');
   expect(calls).toContain('PUT ' + checkout + '/invoice');
+  expect(screen.getByText(/client@example.test/u)).toBeTruthy();
+  expect(calls).not.toContain('POST ' + checkout + '/documents/invoice/email');
+
+  // L'envoi de la facture est confirmé par le flux temps réel, sans nouvelle vérification.
+  // Le job runner annonce l'envoi avant que la caisse ait reçu la réponse de sa demande : l'annonce
+  // ne doit pas être perdue ni remplacée par « en attente ».
+  fireEvent.click(screen.getByRole('button', { name: 'Envoyer la facture' }));
+  await waitFor(() => {
+    expect(calls).toContain('POST ' + checkout + '/documents/invoice/email');
+  });
+  void writer.write(
+    sse({
+      delivery: {
+        ...pending,
+        attempts: 1,
+        id: invoiceDeliveryId,
+        sentAt: date,
+        status: 'sent',
+        workerInstance: 'worker-2',
+      },
+      documentType: 'invoice',
+      saleId,
+      type: 'delivery',
+    }),
+  );
+  await waitFor(() => {
+    expect(screen.getByRole('status').textContent).toBe('Justificatif envoyé.');
+  });
+  answerInvoice?.();
+  await waitFor(() => {
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Envoyer la facture' }).disabled,
+    ).toBe(true);
+  });
+  expect(screen.queryByRole('button', { name: 'Vérifier l’envoi de la facture' })).toBeNull();
+  expect(screen.getByRole('status').textContent).toBe('Justificatif envoyé.');
+  expect(calls).not.toContain('GET ' + checkout + '/documents/invoice/email');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Ventes récentes' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Encaissée/u }));
+  await waitFor(() => {
+    expect(screen.queryByRole('region', { name: 'Ventes récentes' })).toBeNull();
+  });
+  expect(screen.getByRole('button', { name: 'Télécharger la facture' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Préparer la facture' })).toBeNull();
 });
 
 it('fige la vente après une coupure pendant l’encaissement et la reprend à l’identique', async () => {
@@ -382,4 +491,170 @@ it('refuse un GENCOD absent sans créer de fiche ni de panier', async () => {
   );
   expect(screen.getByRole<HTMLButtonElement>('button', { name: /Encaisser/u }).disabled).toBe(true);
   expect(request.mock.calls.filter(([path]) => path === '/api/checkouts')).toHaveLength(1);
+});
+
+it('permet à un administrateur de gérer les cartes depuis la liste', async () => {
+  const card = {
+    code: '98012345678901234567',
+    email: 'client@example.test',
+    firstName: 'Camille',
+    lastName: 'Martin',
+  };
+  const newCard = {
+    code: '98012345678901234568',
+    email: 'alex@example.test',
+    firstName: 'Alex',
+    lastName: 'Dubois',
+  };
+  const path = '/api/loyalty-cards';
+  const fetchRequest = vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
+    if (url === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (url === '/api/articles' || url === '/api/checkouts')
+      return Response.json({ items: [], nextAfter: null });
+    if (url === path && init?.method === 'POST') {
+      if (typeof init.body !== 'string') throw new Error('Données de carte absentes.');
+      const { code, ...identity } = newCard;
+      expect(JSON.parse(init.body)).toEqual(identity);
+      return Response.json({ code }, { status: 201 });
+    }
+    if (url === path) return Response.json({ items: [card], nextAfter: null });
+    if (url === path + '/' + card.code && init?.method === 'PATCH') {
+      if (typeof init.body !== 'string') throw new Error('Données de carte absentes.');
+      expect(JSON.parse(init.body)).toEqual({
+        email: card.email,
+        firstName: 'Lou',
+        lastName: card.lastName,
+      });
+      return Response.json({ ...card, firstName: 'Lou' });
+    }
+    if (url === path + '/' + card.code + '/document')
+      return new Response('%PDF-test', { headers: { 'content-type': 'application/pdf' } });
+    if (url === path + '/' + card.code && init?.method === 'DELETE')
+      return new Response(null, { status: 204 });
+    throw new Error('Unexpected request: ' + url);
+  });
+  vi.stubGlobal('fetch', fetchRequest);
+  render(<App />);
+  signIn();
+
+  fireEvent.click(await screen.findByRole('link', { name: 'Cartes de fidélité' }));
+  const search = screen.getByRole('searchbox', { name: 'Rechercher une carte' });
+  fireEvent.change(search, { target: { value: 'absent' } });
+  expect(await screen.findByText('Aucune carte trouvée.')).toBeTruthy();
+  fireEvent.change(search, { target: { value: card.email } });
+  fireEvent.click(screen.getByRole('button', { name: /Camille Martin/u }));
+
+  fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: 'Lou' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
+  expect(await screen.findByRole('button', { name: /Lou Martin/u })).toBeTruthy();
+
+  const clickDownload = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    expect(this.download).toBe(`carte-fidelite-${card.code}.pdf`);
+  });
+  vi.stubGlobal(
+    'URL',
+    Object.assign(class extends URL {}, {
+      createObjectURL: vi.fn(() => 'blob:carte'),
+      revokeObjectURL: vi.fn(),
+    }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Télécharger la carte' }));
+  await waitFor(() => {
+    expect(clickDownload).toHaveBeenCalledOnce();
+  });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Supprimer la carte' }));
+  expect(screen.getByRole('button', { name: /Lou Martin/u })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmer la suppression' }));
+  expect(await screen.findByText('Aucune carte trouvée.')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter une carte' }));
+  fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: newCard.firstName } });
+  fireEvent.change(screen.getByLabelText('Nom'), { target: { value: newCard.lastName } });
+  fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ALEX@example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
+  expect(await screen.findByRole('button', { name: /Alex Dubois/u })).toBeTruthy();
+  expect(screen.getByText('Code ' + newCard.code)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Télécharger la carte' })).toBeTruthy();
+});
+
+it('redirige un caissier qui ouvre la page de gestion des cartes', async () => {
+  globalThis.history.replaceState(null, '', '/fidelite');
+  const adminSession = session();
+  const fetchRequest = vi.fn(async (url: string): Promise<Response> => {
+    if (url === '/api/auth/login') {
+      return Response.json({
+        ...adminSession,
+        user: { ...adminSession.user, role: 'cashier' },
+      });
+    }
+    if (url === '/api/articles' || url === '/api/checkouts')
+      return Response.json({ items: [], nextAfter: null });
+    throw new Error('Unexpected request: ' + url);
+  });
+  vi.stubGlobal('fetch', fetchRequest);
+  render(<App />);
+  signIn();
+
+  expect(await screen.findByRole('button', { name: 'Fidélité' })).toBeTruthy();
+  expect(screen.queryByRole('link', { name: 'Cartes de fidélité' })).toBeNull();
+  expect(globalThis.location.pathname).toBe('/');
+  expect(fetchRequest.mock.calls.map(([url]) => url)).not.toContain('/api/loyalty-cards');
+});
+
+it('marque les articles en rupture dans le catalogue et suit le stock en direct', async () => {
+  const other: PricedArticle = { ...item, gencod: '3017620422003', name: 'Pâte à tartiner' };
+  const stockOf = (article: PricedArticle, available: number) => ({
+    available,
+    gencod: article.gencod,
+    onHand: available,
+    reserved: 0,
+  });
+  const live = new TransformStream<Uint8Array>();
+  const writer = live.writable.getWriter();
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles') return Response.json({ items: [item, other], nextAfter: null });
+    if (path === '/api/checkouts' && init?.method === 'GET')
+      return Response.json({ items: [], nextAfter: null });
+    if (path === '/api/stock')
+      return Response.json({ items: [stockOf(item, 1), stockOf(other, 0)], nextAfter: null });
+    if (path === '/api/events')
+      return new Response(live.readable, { headers: { 'content-type': 'text/event-stream' } });
+    if (path === '/api/articles/scan') return Response.json(other);
+    throw new Error('Unexpected request: ' + path);
+  });
+  vi.stubGlobal('fetch', request);
+  render(<App />);
+  signIn();
+
+  const choice = (name: RegExp) => screen.getByRole<HTMLButtonElement>('button', { name });
+  await waitFor(() => {
+    expect(choice(/Pâte à tartiner/u).textContent).toContain('Rupture de stock');
+  });
+  expect(choice(/Pâte à tartiner/u).disabled).toBe(true);
+  expect(choice(/Pommes Pink Lady/u).textContent).not.toContain('Rupture de stock');
+
+  // Scanné, l'article en rupture est refusé avant même d'ouvrir une vente.
+  fireEvent.change(screen.getByLabelText('Saisie du code-barres'), {
+    target: { value: other.gencod },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Entrée' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Cet article est en rupture de stock.',
+  );
+  expect(
+    request.mock.calls.some(([path, init]) => path === '/api/checkouts' && init?.method === 'POST'),
+  ).toBe(false);
+
+  // Une correction rend l'article disponible, une vente épuise l'autre : le catalogue suit en direct.
+  void writer.write(sse({ stock: stockOf(other, 4), type: 'stock' }));
+  void writer.write(sse({ stock: stockOf(item, 0), type: 'stock' }));
+  await waitFor(() => {
+    expect(choice(/Pommes Pink Lady/u).textContent).toContain('Rupture de stock');
+  });
+  expect(choice(/Pâte à tartiner/u).textContent).not.toContain('Rupture de stock');
+  expect(choice(/Pâte à tartiner/u).disabled).toBe(false);
 });

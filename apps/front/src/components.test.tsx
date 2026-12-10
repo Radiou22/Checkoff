@@ -117,7 +117,7 @@ describe('photo des articles', () => {
 
     if (image) fireEvent.error(image);
     expect(container.querySelector('.product-glyph img')).toBeNull();
-    expect(container.querySelector('.product-glyph')?.textContent).toBe('🍎');
+    expect(container.querySelector('.product-glyph')?.textContent).toBe('▦');
   });
 
   it('montre la photo de l’article sélectionné, ou le pictogramme sans photo', () => {
@@ -126,7 +126,7 @@ describe('photo des articles', () => {
 
     rerender(<ArticleCard article={{ ...apple, imageUrl: null }} />);
     expect(container.querySelector('.article-visual img')).toBeNull();
-    expect(container.querySelector('.article-visual')?.textContent).toBe('🍎');
+    expect(container.querySelector('.article-visual')?.textContent).toBe('▦');
 
     rerender(<ArticleCard article={null} />);
     expect(container.querySelector('.article-visual')?.textContent).toBe('▦');

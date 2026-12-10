@@ -18,5 +18,8 @@ export default defineConfig({
       thresholds: { branches: 80, functions: 70, lines: 90, statements: 90 },
     },
     environment: 'jsdom',
+    // Les parcours complets de la caisse durent environ 1 s en local, mais jusqu'à 5 fois plus
+    // sur les runners de la CI instrumentés pour la couverture : le délai par défaut (5 s) ne suffit pas.
+    testTimeout: 15_000,
   },
 });

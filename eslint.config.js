@@ -9,8 +9,12 @@ export default defineConfig(
     extends: [nest],
     files: [
       'apps/api/**',
+      'apps/articles/**',
       'apps/job-runner/**',
+      'apps/payment/**',
       'apps/receipt/**',
+      'apps/stock/**',
+      'apps/users/**',
       'packages/**',
       'scripts/**',
       '*.js',
