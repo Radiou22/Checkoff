@@ -58,7 +58,7 @@ function invalidSession(): DomainError {
 }
 
 function builtInAccount(reason: string): DomainError {
-  return new DomainError(409, 'built_in_account', `Le compte administrateur principal ${reason}.`);
+  return new DomainError(409, 'built_in_account', `Le compte du patron principal ${reason}.`);
 }
 
 function userExists(): DomainError {
@@ -74,7 +74,7 @@ function isUniqueViolation(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === '23505';
 }
 
-/** Un compte qui perd ses droits d'administrateur ne doit pas laisser le magasin sans admin actif. */
+/** Un patron qui perd ses droits ne doit pas laisser le magasin sans patron actif. */
 async function ensureAnotherAdmin(tx: Queryable, id: string): Promise<void> {
   const other = await tx.query(
     `SELECT 1 FROM accounts
@@ -82,7 +82,7 @@ async function ensureAnotherAdmin(tx: Queryable, id: string): Promise<void> {
     [id],
   );
   if (!other.rowCount)
-    throw new DomainError(409, 'last_admin', 'Au moins un administrateur doit rester actif.');
+    throw new DomainError(409, 'last_admin', 'Au moins un patron doit rester actif.');
 }
 
 async function lockAccount(tx: Queryable, id: string): Promise<User> {
@@ -169,6 +169,17 @@ export class UsersService implements OnApplicationBootstrap {
   async end(sessionId: string): Promise<void> {
     await this.db.pool.query('DELETE FROM sessions WHERE id=$1', [sessionId]);
     await this.revoke([sessionId]);
+  }
+
+  async find(id: string): Promise<User> {
+    const {
+      rows: [account],
+    } = await this.db.pool.query<User>(
+      `SELECT ${userColumns} FROM accounts WHERE id=$1 AND deleted_at IS NULL`,
+      [id],
+    );
+    if (!account) throw new DomainError(404, 'user_not_found', 'Compte inconnu.');
+    return account;
   }
 
   async list(after = '') {
@@ -292,9 +303,10 @@ export class UsersService implements OnApplicationBootstrap {
       await tx.query('SELECT pg_advisory_xact_lock(520421)');
       const account = await lockAccount(tx, id);
       const deactivated = changes.active === false && account.active === true;
-      const demoted = changes.role === 'cashier' && account.role === 'admin';
+      const demoted =
+        changes.role !== undefined && changes.role !== 'admin' && account.role === 'admin';
       if (account.builtIn && deactivated) throw builtInAccount('ne peut pas être désactivé');
-      if (account.builtIn && demoted) throw builtInAccount('reste administrateur');
+      if (account.builtIn && demoted) throw builtInAccount('reste patron');
       if (account.role === 'admin' && account.active && (deactivated || demoted))
         await ensureAnotherAdmin(tx, id);
 
@@ -397,6 +409,11 @@ class UsersController {
   @HttpCode(204)
   end(@Param() { id }: SessionParam) {
     return this.users.end(id);
+  }
+
+  @Get('users/:id')
+  find(@Param() { id }: UserParam) {
+    return this.users.find(id);
   }
 
   /**
