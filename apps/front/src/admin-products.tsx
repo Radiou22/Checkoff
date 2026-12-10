@@ -109,6 +109,8 @@ export function ArticlesPage({
   const [lookupCode, setLookupCode] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  /** Avertissement en orange : enregistrement sans aucun changement. */
+  const [warning, setWarning] = useState('');
   const [action, setAction] = useState<'lookup' | 'remove' | 'save' | null>(null);
   const busy = action !== null;
   const locked = useRef(false);
@@ -120,6 +122,7 @@ export function ArticlesPage({
   function open(next: Editor): void {
     setError('');
     setNotice('');
+    setWarning('');
     setEditor(next);
   }
 
@@ -133,6 +136,7 @@ export function ArticlesPage({
     setAction(nextAction);
     setError('');
     setNotice('');
+    setWarning('');
 
     try {
       await work();
@@ -203,6 +207,13 @@ export function ArticlesPage({
         throw new Error('Vérifie le nom, la marque, la catégorie, le prix et la TVA.');
 
       if (current && !selected.draft) {
+        const unchanged = (Object.keys(fields.data) as (keyof typeof fields.data)[]).every(
+          (key) => fields.data[key] === current[key],
+        );
+        if (unchanged) {
+          setWarning('Aucune différence avec la fiche enregistrée : rien n’a été modifié.');
+          return;
+        }
         const updated = await api.updateArticle(current.gencod, fields.data);
         onSaved(updated);
         setEditor({ article: updated, quantity: selected.quantity });
@@ -250,6 +261,11 @@ export function ArticlesPage({
       {notice && (
         <p className="management-notice" role="status">
           {notice}
+        </p>
+      )}
+      {warning && (
+        <p className="management-warning" role="status">
+          {warning}
         </p>
       )}
       <div className="management-layout">

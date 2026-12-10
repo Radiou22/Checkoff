@@ -574,7 +574,7 @@ ul {
   color: var(--warning);
 }
 /* Messages de réussite, d'erreur et d'avertissement de toutes les pages, en bandeau. */
-:is(.message, .management-notice, .management-error, .camera-error) {
+:is(.message, .management-notice, .management-warning, .management-error, .camera-error) {
   border-radius: 0.65rem;
   padding: 0.7rem 1rem;
   background: var(--banner-success);
@@ -585,7 +585,7 @@ ul {
 :is(.message.error, .management-error, .camera-error) {
   background: var(--banner-danger);
 }
-.message.warning {
+:is(.message.warning, .management-warning) {
   background: var(--banner-warning);
 }
 .login {

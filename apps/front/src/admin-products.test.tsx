@@ -294,7 +294,7 @@ it('garde un seul formulaire après plusieurs enregistrements de la fiche', asyn
   );
   fireEvent.click(screen.getByRole('button', { name: /Produit importé/u }));
 
-  for (const price of ['4', '4,50']) {
+  for (const price of ['4,50', '5']) {
     fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: price } });
     fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
     expect((await screen.findByRole('status')).textContent).toBe('Fiche article enregistrée.');
@@ -347,4 +347,35 @@ it('signale à la caméra un article déjà en base puis accepte le code suivant
   expect(api.previewArticle).toHaveBeenCalledWith(other.gencod);
   expect(screen.getByLabelText<HTMLInputElement>('Nom', { exact: true }).value).toBe(other.name);
   expect(stop).not.toHaveBeenCalled();
+});
+
+it('n’enregistre pas une fiche sans changement et le signale en orange', async () => {
+  const configured: Article = { ...article, unitPriceCents: 400, vatRateBps: 550 };
+  const api = {
+    createArticle: vi.fn(),
+    deleteArticle: vi.fn(),
+    previewArticle: vi.fn(),
+    updateArticle: vi.fn(),
+  };
+  const onSaved = vi.fn();
+  const { container } = render(
+    <ArticlesPage
+      api={api}
+      articles={[configured]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={onSaved}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Produit importé/u }));
+  // Même valeur écrite autrement : ce n'est pas un changement.
+  fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '4,00' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
+
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Aucune différence avec la fiche enregistrée : rien n’a été modifié.',
+  );
+  expect(container.querySelector('.management-warning')).not.toBeNull();
+  expect(api.updateArticle).not.toHaveBeenCalled();
+  expect(onSaved).not.toHaveBeenCalled();
 });
