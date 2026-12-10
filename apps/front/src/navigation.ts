@@ -6,6 +6,7 @@ export const pages = [
   { label: 'Base articles', path: '/articles' },
   { label: 'Stock', path: '/stock' },
   { label: 'Cartes de fidélité', path: '/fidelite' },
+  { label: 'Comptes', path: '/comptes' },
   { label: 'Paramètres', path: '/parametres' },
 ] as const;
 

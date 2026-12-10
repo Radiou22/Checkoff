@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import type { Article, Sale, User } from '@checkoff/contracts';
 
+import { AccountsPage } from './accounts.js';
 import { ArticlesPage } from './admin-products.js';
 import { checkoutApi, login } from './api.js';
 import { LoginForm } from './components.js';
@@ -129,6 +130,13 @@ export function App() {
           )}
           {visiblePage === '/fidelite' && (
             <LoyaltyCardsPage api={connection.api} onExpired={exit} />
+          )}
+          {visiblePage === '/comptes' && (
+            <AccountsPage
+              api={connection.api}
+              currentUserId={connection.user.id}
+              onExpired={exit}
+            />
           )}
           {visiblePage === '/parametres' && <StoreSettings api={connection.api} onExpired={exit} />}
         </>

@@ -42,7 +42,7 @@ import {
   user,
   userInput,
   username,
-  userState,
+  userUpdate,
   uuid,
 } from '@checkoff/contracts';
 
@@ -54,7 +54,7 @@ export class UserDto extends createZodDto(user) {}
 
 export class UserInputDto extends createZodDto(userInput) {}
 
-export class UserStateDto extends createZodDto(userState) {}
+export class UserUpdateDto extends createZodDto(userUpdate) {}
 
 export class UsersDto extends createZodDto(page(user)) {}
 

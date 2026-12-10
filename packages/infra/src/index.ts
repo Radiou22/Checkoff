@@ -134,7 +134,7 @@ export const saleColumns = `s.id, s.cashier_id AS "cashierId", s.created_at AS "
   ) END AS "loyaltyCustomer",
   s.checkout_started_at AS "checkoutStartedAt", s.checkout_attempt AS "checkoutAttempt"`;
 
-export const userColumns = 'id, username, role, active';
+export const userColumns = 'id, username, role, active, built_in AS "builtIn"';
 
 export function required(key: string, minimumLength = 1): string {
   const value = process.env[key];

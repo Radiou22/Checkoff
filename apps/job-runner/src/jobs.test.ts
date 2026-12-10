@@ -136,6 +136,7 @@ beforeAll(async () => {
     '012-register-closings',
     '013-loyalty-cards',
     '014-weighed-articles',
+    '015-account-management',
   ]) {
     await db.query(
       await readFile(new URL(`../../../infra/db/${migration}.sql`, import.meta.url), 'utf8'),

@@ -32,14 +32,32 @@ const email = z.email().max(254);
 
 export const login = z.strictObject({ password: z.string().min(1).max(128), username });
 
+const password = z.string().min(12).max(128);
+
 export const userInput = login.extend({
-  password: z.string().min(12).max(128),
+  password,
   role: role.default('cashier'),
 });
 
-export const userState = z.strictObject({ active: z.boolean() });
+/** Modification d'un compte : seuls les champs fournis changent, au moins un est requis. */
+export const userUpdate = z
+  .strictObject({
+    active: z.boolean().optional(),
+    password: password.optional(),
+    role: role.optional(),
+    username: username.optional(),
+  })
+  .refine((changes) => Object.keys(changes).length > 0, {
+    message: 'Aucune modification fournie.',
+  });
 
-export const user = z.object({ active: z.boolean().optional(), id: uuid, role, username });
+export const user = z.object({
+  active: z.boolean().optional(),
+  builtIn: z.boolean().optional(),
+  id: uuid,
+  role,
+  username,
+});
 
 export const session = z.object({ expiresAt: date, token: z.string(), user });
 
@@ -430,6 +448,10 @@ export type StoreProfile = z.infer<typeof storeProfile>;
 export type StoreUpdate = z.infer<typeof storeUpdate>;
 
 export type User = z.infer<typeof user>;
+
+export type UserInput = z.input<typeof userInput>;
+
+export type UserUpdate = z.infer<typeof userUpdate>;
 
 export function calculate(
   lines: readonly (PricedArticle & { quantity: number })[],

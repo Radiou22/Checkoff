@@ -1,6 +1,6 @@
 # Base de données
 
-PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `013`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
+PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `015`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
 
 Chaque table appartient à un seul service, qui est le seul à la lire et à l’écrire (voir [Architecture](architecture.md)). La migration `005-service-boundaries.sql` a fixé ces frontières :
 
@@ -19,6 +19,11 @@ La migration `013-loyalty-cards.sql` rattache chaque carte de fidélité à un c
 - `deliveries.recipient_email` enregistre l’adresse à laquelle un justificatif a été demandé.
 
 La migration `014-weighed-articles.sql` ajoute `catalog.sold_by_weight` et `sale_lines.sold_by_weight` (faux par défaut). Pour un article vendu au poids, `unit_price_cents` est le prix au kilo, et la quantité d’une ligne comme le stock (`inventory.on_hand`) sont en grammes. Le total d’une ligne est le prix au kilo multiplié par le poids, arrondi au centime. La ligne garde le mode de vente de l’article au moment de la vente, comme son prix : modifier l’article ne change pas les ventes passées.
+
+La migration `015-account-management.sql` prépare la gestion des comptes par l’administrateur :
+
+- `accounts.built_in` marque le compte administrateur créé au premier démarrage. Il ne peut être ni supprimé, ni désactivé, ni privé de ses droits. L’index partiel `accounts_single_built_in` garantit qu’un seul compte porte ce marqueur. Sur une base plus ancienne, le service users le pose au démarrage sur l’administrateur nommé `ADMIN_USERNAME`.
+- `accounts.deleted_at` marque un compte supprimé : les ventes gardent la référence de leur caissier. La contrainte d’unicité de `username` devient l’index partiel `accounts_username_live`, limité aux comptes non supprimés : le nom d’un compte supprimé peut servir à un nouveau compte.
 
 La migration `006-payment-references.sql` ajoute `payment_attempts.reference` (unique, de la forme `PAY-` suivi de 12 caractères hexadécimaux). Les tentatives existantes reçoivent une référence dérivée de leur identifiant, et les ventes déjà payées la reçoivent dans `sales.payment`.
 
