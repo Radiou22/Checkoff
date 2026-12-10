@@ -107,6 +107,8 @@ export function ArticlesPage({
   const locked = useRef(false);
   const selected = editor && typeof editor === 'object' ? editor : undefined;
   const current = selected?.article;
+  /** Ajout par Open Food Facts, de la recherche à l'enregistrement de la fiche préremplie. */
+  const lookingUp = editor === 'lookup' || selected?.draft === true;
 
   function open(next: Editor): void {
     setError('');
@@ -148,10 +150,10 @@ export function ArticlesPage({
       const existing =
         articles.find((item) => item.gencod === code) ??
         articles.find((item) => item.gencod === alternate);
+      // On reste sur l'ajout pour scanner aussitôt un autre article.
       if (existing) {
-        setEditor({ article: existing });
-        setNotice('Ce GENCOD existe déjà. La fiche de la base articles a été ouverte.');
-        return;
+        setLookupCode('');
+        throw new Error(`L’article existe déjà dans la base : ${existing.name}.`);
       }
 
       const preview = await api.previewArticle(code);
@@ -210,8 +212,10 @@ export function ArticlesPage({
 
       const created = await api.createArticle(input.data);
       onSaved(created);
-      setEditor({ article: created, quantity: selected?.quantity });
-      setNotice('Article ajouté à la base.');
+      // Retour à l'ajout : la caméra reste dans l'état où on l'a laissée pour enchaîner les articles.
+      setLookupCode('');
+      setEditor('lookup');
+      setNotice(`Article ${created.name} ajouté à la base.`);
     });
   }
 
@@ -317,12 +321,16 @@ export function ArticlesPage({
                 </button>
               </div>
             )}
-            {editor === 'lookup' && (
-              <CameraScanner
-                includeQr
-                onCode={(value) => lookup(productCode(value))}
-                paused={busy}
-              />
+            {/* Montée pendant tout l'ajout et seulement masquée sur la fiche préremplie : la caméra
+                reste allumée jusqu'au retour à l'ajout suivant. */}
+            {lookingUp && (
+              <div hidden={editor !== 'lookup'}>
+                <CameraScanner
+                  includeQr
+                  onCode={(value) => lookup(productCode(value))}
+                  paused={busy || editor !== 'lookup'}
+                />
+              </div>
             )}
             <form
               className="management-form"
