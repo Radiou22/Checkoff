@@ -379,3 +379,28 @@ it('n’enregistre pas une fiche sans changement et le signale en orange', async
   expect(api.updateArticle).not.toHaveBeenCalled();
   expect(onSaved).not.toHaveBeenCalled();
 });
+
+it('affiche la photo de chaque article dans la liste de la base', () => {
+  const photo =
+    'https://images.openfoodfacts.org/images/products/001/234/567/8901/front_fr.4.200.jpg';
+  const other: Article = { ...article, gencod: '3017620422003', name: 'Sans photo' };
+  const { container } = render(
+    <ArticlesPage
+      api={{
+        createArticle: vi.fn(),
+        deleteArticle: vi.fn(),
+        previewArticle: vi.fn(),
+        updateArticle: vi.fn(),
+      }}
+      articles={[{ ...article, imageUrl: photo }, other]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+
+  const rows = container.querySelectorAll('.management-row');
+  expect(rows[0]?.querySelector('.row-photo img')?.getAttribute('src')).toBe(photo);
+  expect(rows[1]?.querySelector('.row-photo img')).toBeNull();
+  expect(rows[1]?.querySelector('.row-photo')?.textContent).toBe('▦');
+});

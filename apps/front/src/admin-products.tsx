@@ -279,6 +279,7 @@ export function ArticlesPage({
             article.unitPriceCents === null ? 'À renseigner' : displayPrice(article.unitPriceCents)
           }
           measureLabel="Prix TTC"
+          photos
           selected={selected?.draft ? undefined : current?.gencod}
         />
         {editor && (
