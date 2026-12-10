@@ -46,6 +46,10 @@ services:
       CHECKOFF_DOMAIN: '${CHECKOFF_DOMAIN:-localhost}'
       # Secret posé par la passerelle vers l'API et users après l'authentification.
       INTERNAL_TOKEN: '${INTERNAL_TOKEN:?Renseigner INTERNAL_TOKEN}'
+      # Balance trackpad lancée sur l'hôte (tools/trackpad-scale), relayée sous /scale/.
+      CHECKOFF_SCALE_UPSTREAM: '${CHECKOFF_SCALE_UPSTREAM:-host.docker.internal:5899}'
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     ports:
       - '${CHECKOFF_BIND_ADDRESS:-127.0.0.1}:${CHECKOFF_HTTPS_PORT:-8443}:443'
     volumes:
