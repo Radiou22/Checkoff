@@ -173,6 +173,49 @@ describe('service users', () => {
     expect(await errorCode(unknown)).toBe('user_not_found');
   });
 
+  it('garde un administrateur actif quand aucun compte n’est marqué principal', async () => {
+    // Cas d'un ADMIN_USERNAME qui ne désigne aucun administrateur actif au démarrage :
+    // markBuiltIn ne marque rien et seule la garde last_admin protège le dernier administrateur.
+    const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await db.connect();
+    try {
+      await db.query('UPDATE accounts SET built_in = false');
+      const second = await users.request('/internal/users', {
+        body: { password: 'second-admin-password', role: 'admin', username: 'admin.second' },
+        method: 'POST',
+      });
+      const { id } = (await second.json()) as User;
+
+      const page = (await (await users.request('/internal/users')).json()) as { items: User[] };
+      const others = page.items.filter(
+        (account) => account.role === 'admin' && account.active && account.id !== id,
+      );
+      for (const other of others) {
+        const disabled = await users.request(`/internal/users/${other.id}`, {
+          body: { active: false },
+          method: 'PATCH',
+        });
+        expect(disabled.status).toBe(200);
+      }
+
+      for (const body of [{ active: false }, { role: 'cashier' }]) {
+        const refused = await users.request(`/internal/users/${id}`, { body, method: 'PATCH' });
+        expect(refused.status).toBe(409);
+        expect(await errorCode(refused)).toBe('last_admin');
+      }
+      const removed = await users.request(`/internal/users/${id}`, { method: 'DELETE' });
+      expect(removed.status).toBe(409);
+      expect(await errorCode(removed)).toBe('last_admin');
+
+      await db.query('UPDATE accounts SET active = true WHERE id = ANY($1)', [
+        others.map((other) => other.id),
+      ]);
+    } finally {
+      await db.query('UPDATE accounts SET built_in = (username = $1)', [admin.username]);
+      await db.end();
+    }
+  });
+
   it('modifie un compte et ferme ses sessions quand son identité ou ses droits changent', async () => {
     const credentials = { password: 'gerant-password', username: 'gerant.un' };
     const created = await users.request('/internal/users', {
