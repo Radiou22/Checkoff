@@ -18,6 +18,7 @@ export const migrations = [
   '011-closing-reports',
   '012-register-closings',
   '013-loyalty-cards',
+  '014-account-management',
 ];
 
 /**
