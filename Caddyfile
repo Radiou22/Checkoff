@@ -1,8 +1,10 @@
 {
 	auto_https disable_redirects
+	# Les clients qui se connectent par IP peuvent omettre le nom de serveur TLS.
+	default_sni 127.0.0.1
 }
 
-https://{$CHECKOFF_DOMAIN:localhost} {
+https://{$CHECKOFF_DOMAIN:localhost}, https://127.0.0.1 {
 	tls internal
 	@api path /api /api/* /health /docs /docs/*
 	handle @api {

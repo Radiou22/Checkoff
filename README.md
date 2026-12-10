@@ -17,7 +17,7 @@ curl --cacert /tmp/checkoff-ca.crt https://localhost:8443/health
 
 Le script crée un fichier `.env` avec des secrets aléatoires. Le premier démarrage initialise le catalogue et le stock de démonstration automatiquement. Le service users initialise aussi le compte `ADMIN_USERNAME`, avec le mot de passe `ADMIN_PASSWORD` indiqué dans le même fichier. Ces valeurs ne réinitialisent pas un compte existant.
 
-- **Caisse React** à `https://localhost:8443`. Installer l’autorité Caddy copiée ci-dessus dans le magasin de confiance des postes de démonstration.
+- **Caisse React** à `https://localhost:8443` ou `https://127.0.0.1:8443`. Installer l’autorité Caddy copiée ci-dessus dans le magasin de confiance des postes de démonstration.
 - **Swagger** à `https://localhost:8443/docs/` et spécification JSON à `/docs/openapi.json`. Se connecter via `POST /api/auth/login`, puis saisir le JWT dans **Authorize**.
 - **Mailpit** à `http://127.0.0.1:8025` pour lire les messages de démonstration et leurs pièces jointes.
 
