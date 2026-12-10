@@ -27,10 +27,11 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 
-import { DomainError } from '@checkoff/contracts';
+import type { Role } from '@checkoff/contracts';
+import { assignableRoles, DomainError } from '@checkoff/contracts';
 
 import type { Actor } from './auth.js';
-import { Admin, CurrentActor, Public } from './auth.js';
+import { CurrentActor, Public, Requires } from './auth.js';
 import { ArticlesClient, StockClient, UsersClient } from './clients.js';
 import {
   ArticleCreateDto,
@@ -113,11 +114,17 @@ export class AuthController {
   }
 }
 
-@Admin()
+/** Refuse d'agir sur un rôle que le compte ne gère pas (voir assignableRoles). */
+function ensureAssignable(actor: Actor, role: Role): void {
+  if (!assignableRoles(actor.role).includes(role))
+    throw new DomainError(403, 'role_not_assignable', 'Ton rôle ne permet pas de gérer ce compte.');
+}
+
 @ApiBearerAuth()
 @ApiForbiddenResponse({ type: ErrorDto })
 @ApiTags('Utilisateurs')
 @Controller('api/users')
+@Requires('accounts:manage')
 export class UsersController {
   constructor(private readonly users: UsersClient) {}
 
@@ -127,50 +134,66 @@ export class UsersController {
     return this.users.list(after);
   }
 
+  /** Un compte ne crée que des rôles qu'il peut attribuer : un gérant ne crée pas de patron. */
   @ApiCreatedResponse({ type: UserDto })
   @Post()
-  create(@Body() input: UserInputDto) {
+  create(@CurrentActor() actor: Actor, @Body() input: UserInputDto) {
+    ensureAssignable(actor, input.role);
     return this.users.create(input);
   }
 
-  /** Un administrateur ne peut pas se supprimer lui-même. */
+  /** Personne ne supprime son propre compte, ni un compte d'un rôle qu'il ne gère pas. */
   @ApiConflictResponse({ type: ErrorDto })
   @ApiNotFoundResponse({ type: ErrorDto })
   @ApiResponse({ status: 204 })
   @Delete(':id')
   @HttpCode(204)
-  remove(@CurrentActor() actor: Actor, @Param() { id }: IdParam) {
+  async remove(@CurrentActor() actor: Actor, @Param() { id }: IdParam) {
     if (id === actor.id)
       throw new DomainError(409, 'self_account', 'Tu ne peux pas supprimer ton propre compte.');
 
+    const target = await this.users.find(id);
+    ensureAssignable(actor, target.role);
     return this.users.remove(id);
   }
 
-  /** Un administrateur ne peut ni se désactiver, ni se retirer ses propres droits. */
+  /**
+   * Personne ne désactive son propre compte ni ne change son rôle. Un compte ne modifie que les
+   * comptes des rôles qu'il gère, et ne leur donne qu'un rôle qu'il peut attribuer.
+   */
   @ApiConflictResponse({ type: ErrorDto })
   @ApiNotFoundResponse({ type: ErrorDto })
   @ApiOkResponse({ type: UserDto })
   @Patch(':id')
-  update(@CurrentActor() actor: Actor, @Param() { id }: IdParam, @Body() changes: UserUpdateDto) {
-    const losesAccess = changes.active === false || changes.role === 'cashier';
-    if (id === actor.id && losesAccess)
+  async update(
+    @CurrentActor() actor: Actor,
+    @Param() { id }: IdParam,
+    @Body() changes: UserUpdateDto,
+  ) {
+    const changesRole = changes.role !== undefined && changes.role !== actor.role;
+    if (id === actor.id && (changes.active === false || changesRole))
       throw new DomainError(
         409,
         'self_account',
-        'Tu ne peux pas désactiver ton propre compte ni retirer tes droits d’administrateur.',
+        'Tu ne peux ni désactiver ton propre compte, ni changer ton rôle.',
       );
 
+    if (id !== actor.id) {
+      const target = await this.users.find(id);
+      ensureAssignable(actor, target.role);
+      if (changes.role !== undefined) ensureAssignable(actor, changes.role);
+    }
     return this.users.update(id, changes);
   }
 }
 
-@Admin()
 @ApiBadRequestResponse({ type: ErrorDto })
 @ApiBearerAuth()
 @ApiForbiddenResponse({ type: ErrorDto })
 @ApiTags('Rapports')
 @ApiUnauthorizedResponse({ type: ErrorDto })
 @Controller('api/reports/closing')
+@Requires('reports:read')
 export class ReportsController {
   constructor(private readonly reports: ReportsService) {}
 
@@ -207,6 +230,7 @@ export class RegistersController {
   @ApiResponse({ status: 503, type: ErrorDto })
   @HttpCode(202)
   @Post('close')
+  @Requires('sales:sell')
   close(@CurrentActor() actor: Actor) {
     return this.reports.closeRegister(actor);
   }
@@ -224,9 +248,9 @@ export class CatalogController {
     private readonly stocks: StockClient,
   ) {}
 
-  @Admin()
   @ApiCreatedResponse({ type: ArticleDto })
   @Post('articles')
+  @Requires('articles:write')
   create(@Body() product: ArticleCreateDto) {
     return this.articles.create(product);
   }
@@ -237,13 +261,13 @@ export class CatalogController {
     return this.articles.find(gencod);
   }
 
-  @Admin()
   @ApiOkResponse({ type: ImportedArticleDto })
   @ApiOperation({ summary: 'Importer un article Open Food Facts par GENCOD' })
   @ApiResponse({ status: 429, type: ErrorDto })
   @ApiResponse({ status: 503, type: ErrorDto })
   @HttpCode(200)
   @Post('articles/import')
+  @Requires('articles:write')
   importArticle(@Body() { gencod }: ArticleImportDto) {
     return this.articles.import(gencod);
   }
@@ -260,17 +284,16 @@ export class CatalogController {
     return this.articles.list(after);
   }
 
-  @Admin()
   @ApiOkResponse({ type: ArticlePreviewDto })
   @ApiOperation({ summary: 'Consulter une fiche Open Food Facts avant l’ajout au catalogue' })
   @ApiResponse({ status: 429, type: ErrorDto })
   @ApiResponse({ status: 503, type: ErrorDto })
   @Get('articles/:gencod/preview')
+  @Requires('articles:write')
   previewArticle(@Param() { gencod }: GencodParam) {
     return this.articles.preview(gencod);
   }
 
-  @Admin()
   @ApiOperation({
     description:
       'Retire l’article et son stock. Les ventes passées gardent leurs lignes ; un panier ouvert qui le contient ne pourra plus être encaissé.',
@@ -279,6 +302,7 @@ export class CatalogController {
   @ApiResponse({ status: 204 })
   @Delete('articles/:gencod')
   @HttpCode(204)
+  @Requires('articles:write')
   remove(@Param() { gencod }: GencodParam) {
     return this.articles.remove(gencod);
   }
@@ -291,7 +315,6 @@ export class CatalogController {
     return this.articles.scan(gencod);
   }
 
-  @Admin()
   @ApiConflictResponse({ type: ErrorDto })
   @ApiOkResponse({ type: StockDto })
   @ApiOperation({
@@ -300,6 +323,7 @@ export class CatalogController {
     summary: 'Corriger le stock d’un article',
   })
   @Put('stock/:gencod')
+  @Requires('stock:write')
   setStock(@Param() { gencod }: GencodParam, @Body() { expectedOnHand, onHand }: StockInputDto) {
     return this.stocks.set(gencod, onHand, expectedOnHand);
   }
@@ -310,9 +334,9 @@ export class CatalogController {
     return this.stocks.find(gencod);
   }
 
-  @Admin()
   @ApiOkResponse({ type: ArticleDto })
   @Patch('articles/:gencod')
+  @Requires('articles:write')
   update(@Param() { gencod }: GencodParam, @Body() patch: ArticlePatchDto) {
     return this.articles.update(gencod, patch);
   }
@@ -326,6 +350,7 @@ export class LoyaltyController {
 
   @ApiCreatedResponse({ type: LoyaltyDto })
   @Post()
+  @Requires('loyalty:create')
   create(@Body() input: LoyaltyInputDto) {
     return this.loyalty.create(input);
   }
@@ -333,6 +358,7 @@ export class LoyaltyController {
   @ApiOkResponse({ schema: { format: 'binary', type: 'string' } })
   @ApiProduces('application/pdf')
   @Get(':code/document')
+  @Requires('loyalty:create')
   async document(@Param() { code }: CodeParam) {
     return new StreamableFile(await this.loyalty.pdf(code), {
       disposition: `attachment; filename="carte-fidelite-${code}.pdf"`,
@@ -340,24 +366,24 @@ export class LoyaltyController {
     });
   }
 
-  @Admin()
   @ApiOkResponse({ type: LoyaltyCardsDto })
   @Get()
+  @Requires('loyalty:manage')
   list(@Query() { after }: LoyaltyCursor) {
     return this.loyalty.list(after);
   }
 
-  @Admin()
   @ApiResponse({ status: 204 })
   @Delete(':code')
   @HttpCode(204)
+  @Requires('loyalty:manage')
   remove(@Param() { code }: CodeParam) {
     return this.loyalty.remove(code);
   }
 
-  @Admin()
   @ApiOkResponse({ type: LoyaltyCardDto })
   @Patch(':code')
+  @Requires('loyalty:manage')
   update(@Param() { code }: CodeParam, @Body() input: LoyaltyUpdateDto) {
     return this.loyalty.update(code, input);
   }
@@ -370,11 +396,13 @@ export class LoyaltyController {
 @ApiTags('Caisse')
 @ApiUnauthorizedResponse({ type: ErrorDto })
 @Controller('api/checkouts')
+@Requires('sales:sell', 'sales:read_all')
 export class SalesController {
   constructor(private readonly sales: SalesService) {}
 
   @ApiCreatedResponse({ type: SaleDto })
   @Post()
+  @Requires('sales:sell')
   create(@CurrentActor() actor: Actor) {
     return this.sales.create(actor);
   }
@@ -418,6 +446,7 @@ export class SalesController {
   @ApiResponse({ status: 422, type: ErrorDto })
   @HttpCode(200)
   @Post(':id/finalize')
+  @Requires('sales:sell')
   finalize(@Param() { id }: IdParam, @Body() body: PaymentDto, @CurrentActor() actor: Actor) {
     return this.sales.finalize(id, body, actor);
   }
@@ -430,12 +459,14 @@ export class SalesController {
 
   @ApiOkResponse({ type: InvoiceDto })
   @Put(':id/invoice')
+  @Requires('sales:sell')
   issueInvoice(@Param() { id }: IdParam, @Body() input: BillingDto, @CurrentActor() actor: Actor) {
     return this.sales.issueInvoice(id, input, actor);
   }
 
   @ApiOkResponse({ type: SaleDto })
   @Put(':id/loyalty-card')
+  @Requires('sales:sell')
   link(@Param() { id }: IdParam, @Body() { code }: LoyaltyLinkDto, @CurrentActor() actor: Actor) {
     return this.sales.linkCard(id, code, actor);
   }
@@ -448,12 +479,14 @@ export class SalesController {
 
   @ApiOkResponse({ type: SaleDto })
   @Delete(':id/lines/:gencod')
+  @Requires('sales:sell')
   removeLine(@Param() { gencod, id }: LineParam, @CurrentActor() actor: Actor) {
     return this.sales.removeLine(id, gencod, actor);
   }
 
   @ApiOkResponse({ type: SaleDto })
   @Put(':id/lines/:gencod')
+  @Requires('sales:sell')
   setLine(
     @Param() { gencod, id }: LineParam,
     @Body() { quantity }: QuantityDto,

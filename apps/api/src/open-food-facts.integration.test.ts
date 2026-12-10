@@ -266,7 +266,7 @@ describe('import Open Food Facts', () => {
 
     const options = { body: { gencod: barcode }, method: 'POST', token };
     expect(await errorCode(await api.request('/api/articles/import', options))).toBe(
-      'admin_required',
+      'permission_required',
     );
     const missing = await api.request('/api/articles/scan', options);
     expect(await errorCode(missing)).toBe('article_not_found');
