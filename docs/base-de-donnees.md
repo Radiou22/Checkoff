@@ -1,6 +1,6 @@
 # Base de données
 
-PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `011`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
+PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `013`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
 
 Chaque table appartient à un seul service, qui est le seul à la lire et à l’écrire (voir [Architecture](architecture.md)). La migration `005-service-boundaries.sql` a fixé ces frontières :
 
@@ -11,6 +11,13 @@ Chaque table appartient à un seul service, qui est le seul à la lire et à l�
 
 La migration `007-article-deletion.sql` retire la clé étrangère de `sale_lines` vers `catalog` : un article peut être supprimé par l’administrateur, les ventes passées gardent leurs lignes figées. La migration `008-card-payments.sql` retire la référence des ventes réglées en espèces, désormais réglées par la caisse et non par le service payment. La migration `009-checkout-resumption.sql` ajoute `sales.checkout_started_at`, qui fige le panier pendant un encaissement en cours ou à reprendre, et `stock_movements.lines`, qui garde les lignes sorties pour chaque vente. La migration `010-checkout-attempt.sql` ajoute `sales.checkout_attempt`, la demande de paiement de l’encaissement en cours. La migration `011-closing-reports.sql` crée `closing_reports`, un rapport de clôture par journée du magasin, et l’index partiel `sales_paid` sur la date de paiement des ventes payées, lu par le calcul du rapport. La migration `012-register-closings.sql` crée `register_closings`, une ligne par clôture de caisse (caissier, période, cumuls, envoi), et l’index partiel `sales_cashier_paid` sur les ventes payées d’un caissier.
 
+La migration `013-loyalty-cards.sql` rattache chaque carte de fidélité à un client et à une seule adresse :
+
+- `loyalty_cards.first_name` et `loyalty_cards.last_name` portent le nom du client. Elles restent vides pour les cartes créées avant la migration.
+- Les cartes qui partageaient une adresse (sans tenir compte de la casse ni des espaces) sont fusionnées dans celle qui a le plus petit code. Les autres codes deviennent des alias dans `loyalty_card_aliases` : une carte déjà distribuée reste lisible à la caisse. Leurs ventes sont rattachées à la carte conservée.
+- Les adresses sont normalisées (minuscules, sans espaces autour), puis l’index unique `loyalty_cards_email_unique` interdit deux cartes pour la même adresse.
+- `deliveries.recipient_email` enregistre l’adresse à laquelle un justificatif a été demandé.
+
 La migration `006-payment-references.sql` ajoute `payment_attempts.reference` (unique, de la forme `PAY-` suivi de 12 caractères hexadécimaux). Les tentatives existantes reçoivent une référence dérivée de leur identifiant, et les ventes déjà payées la reçoivent dans `sales.payment`.
 
 ## Schéma
@@ -20,6 +27,7 @@ erDiagram
   accounts ||--o{ sessions : "ouvre"
   accounts ||--o{ sales : "encaisse"
   loyalty_cards |o--o{ sales : "identifie"
+  loyalty_cards ||--o{ loyalty_card_aliases : "ancien code de"
   catalog ||..|| inventory : "même GENCOD, sans clé étrangère"
   catalog ||..o{ sale_lines : "vendu dans, sans clé étrangère"
   sales ||--o{ sale_lines : "contient"
@@ -69,8 +77,14 @@ erDiagram
   }
   loyalty_cards {
     uuid id PK
-    text code UK
-    text email
+    text code UK "98 suivi de 18 chiffres, généré par l’API"
+    text email UK "normalisé"
+    text first_name
+    text last_name
+  }
+  loyalty_card_aliases {
+    text code PK "ancien code d’une carte fusionnée"
+    uuid card_id FK
   }
   sales {
     uuid id PK
@@ -122,6 +136,7 @@ erDiagram
     integer generation
     integer attempts
     timestamptz dispatch_after
+    text recipient_email "adresse affichée à la caisse lors de la demande"
   }
   closing_reports {
     date business_date PK "journée du magasin"
@@ -154,6 +169,8 @@ erDiagram
 | `sales_recent (created_at DESC, id DESC)`                                        | Historique de toutes les ventes (administrateur), pagination par curseur.                      |
 | `sales_cashier_recent (cashier_id, created_at DESC, id DESC)`                    | Historique d’un caissier, même pagination.                                                     |
 | `sales_loyalty`                                                                  | `ON DELETE SET NULL` quand une carte de fidélité est supprimée.                                |
+| `loyalty_cards_email_unique (lower(btrim(email)))`                               | Une seule carte de fidélité par adresse e-mail, même si deux caisses la créent ensemble.       |
+| `loyalty_card_aliases.code` clé primaire, `ON DELETE CASCADE`                    | Un ancien code désigne une seule carte et disparaît avec elle.                                 |
 | `sales_paid (paid_at)` (partiel `WHERE paid_at IS NOT NULL`)                     | Ventes payées d’une journée, lues par le rapport de clôture.                                   |
 | `sales_cashier_paid (cashier_id, paid_at)` (partiel `WHERE paid_at IS NOT NULL`) | Ventes payées d’un caissier sur la période de sa caisse, lues par le rapport de caisse.        |
 | `register_closings_cashier (cashier_id, closed_at DESC)`                         | Clôture précédente d’un caissier, début de la période suivante.                                |
@@ -166,16 +183,18 @@ erDiagram
 | `catalog.image_url`                                                              | Seules les images HTTPS de `images.openfoodfacts.org` sont acceptées (500 caractères maximum). |
 | `CHECK` sur les montants, quantités et GENCOD                                    | La base refuse les valeurs hors domaine même si l’API était contournée.                        |
 
-Les pages de liste utilisent une clé unique comme curseur : le GENCOD pour `catalog` et `inventory`, le nom d’utilisateur pour `accounts` (`WHERE gencod > $1 ORDER BY gencod LIMIT 101`) : la 101ᵉ ligne indique seulement qu’une page suivante existe.
+Les pages de liste utilisent une clé unique comme curseur : le GENCOD pour `catalog` et `inventory`, le nom d’utilisateur pour `accounts`, le code pour `loyalty_cards` (`WHERE gencod > $1 ORDER BY gencod LIMIT 101`) : la 101ᵉ ligne indique seulement qu’une page suivante existe.
 
 ## Concurrence
 
-| Situation                                         | Mécanisme                                                                                                                                                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Deux caisses vendent le dernier article           | L’encaissement verrouille les lignes de stock dans l’ordre des GENCOD (`FOR UPDATE`), vérifie la quantité puis décrémente dans la même transaction. L’ordre fixe évite les interblocages.        |
-| Paiement rejoué après une coupure                 | La vente est verrouillée ; un paiement identique renvoie la vente déjà payée ou reprend l’encaissement en cours, un paiement d’un autre mode ou montant est refusé (`payment_attempt_conflict`). |
-| Panier modifié avant la reprise d’un encaissement | Le panier est figé dès le début de l’encaissement (`409 checkout_in_progress`) ; le service stock refuse une sortie rejouée avec d’autres lignes (`409 stock_exit_mismatch`).                    |
-| Un admin enregistre un stock pendant une vente    | `configure` verrouille la ligne de stock et compare `expectedOnHand` au stock réel : `409 stock_changed` au lieu d’écraser la vente.                                                             |
-| Plusieurs job runners publient les envois         | `FOR UPDATE SKIP LOCKED` répartit les envois entre instances ; l’identifiant BullMQ `<id>-<génération>` déduplique les publications.                                                             |
-| Modification du catalogue et cache Redis          | La révision `catalog_revision` est incrémentée dans la même transaction que l’article ; la clé de cache contient la révision.                                                                    |
-| Erreurs de sérialisation PostgreSQL               | L’API répond `503 retry_transaction` : le client peut rejouer la requête.                                                                                                                        |
+| Situation                                         | Mécanisme                                                                                                                                                                                         |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deux caisses vendent le dernier article           | L’encaissement verrouille les lignes de stock dans l’ordre des GENCOD (`FOR UPDATE`), vérifie la quantité puis décrémente dans la même transaction. L’ordre fixe évite les interblocages.         |
+| Paiement rejoué après une coupure                 | La vente est verrouillée ; un paiement identique renvoie la vente déjà payée ou reprend l’encaissement en cours, un paiement d’un autre mode ou montant est refusé (`payment_attempt_conflict`).  |
+| Panier modifié avant la reprise d’un encaissement | Le panier est figé dès le début de l’encaissement (`409 checkout_in_progress`) ; le service stock refuse une sortie rejouée avec d’autres lignes (`409 stock_exit_mismatch`).                     |
+| Un admin enregistre un stock pendant une vente    | `configure` verrouille la ligne de stock et compare `expectedOnHand` au stock réel : `409 stock_changed` au lieu d’écraser la vente.                                                              |
+| Plusieurs job runners publient les envois         | `FOR UPDATE SKIP LOCKED` répartit les envois entre instances ; l’identifiant BullMQ `<id>-<génération>` déduplique les publications.                                                              |
+| Modification du catalogue et cache Redis          | La révision `catalog_revision` est incrémentée dans la même transaction que l’article ; la clé de cache contient la révision.                                                                     |
+| Deux cartes créées pour la même adresse           | L’index `loyalty_cards_email_unique` refuse la seconde : `409 loyalty_card_exists`. Un code généré déjà pris est retiré au hasard, trois essais au plus (`503 loyalty_code_unavailable` ensuite). |
+| Carte supprimée pendant son association           | L’association lit la carte avec `FOR KEY SHARE` : la suppression attend la fin de la transaction, la vente ne peut pas référencer une carte disparue.                                             |
+| Erreurs de sérialisation PostgreSQL               | L’API répond `503 retry_transaction` : le client peut rejouer la requête.                                                                                                                         |
