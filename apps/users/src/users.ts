@@ -96,8 +96,14 @@ async function lockAccount(tx: Queryable, id: string): Promise<User> {
   return account;
 }
 
-async function writeAccount(tx: Queryable, id: string, changes: UserUpdate): Promise<User> {
-  const secret = changes.password ? await hashPassword(changes.password) : null;
+type Secret = Awaited<ReturnType<typeof hashPassword>>;
+
+async function writeAccount(
+  tx: Queryable,
+  id: string,
+  changes: UserUpdate,
+  secret: null | Secret,
+): Promise<User> {
   const values = [
     id,
     changes.username ?? null,
@@ -279,6 +285,8 @@ export class UsersService implements OnApplicationBootstrap {
    * désactivation, ferme les sessions du compte : l'acteur gardé en cache serait périmé.
    */
   async update(id: string, changes: UserUpdate): Promise<User> {
+    // scrypt avant le verrou : les autres écritures de comptes n'attendent pas la fin du calcul.
+    const secret = changes.password ? await hashPassword(changes.password) : null;
     let ended: string[] = [];
     const result = await this.db.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(520421)');
@@ -290,7 +298,7 @@ export class UsersService implements OnApplicationBootstrap {
       if (account.role === 'admin' && account.active && (deactivated || demoted))
         await ensureAnotherAdmin(tx, id);
 
-      const updated = await writeAccount(tx, id, changes);
+      const updated = await writeAccount(tx, id, changes, secret);
 
       const renamed = changes.username !== undefined && changes.username !== account.username;
       const roleChanged = changes.role !== undefined && changes.role !== account.role;
