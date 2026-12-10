@@ -363,7 +363,9 @@ export function ArticlesPage({
             {current && !selected.draft && (
               <DeleteButton
                 disabled={busy}
-                key={current.gencod}
+                // Préfixe distinct de la clé du formulaire : deux frères de même clé font dupliquer
+                // le formulaire par React à chaque enregistrement.
+                key={`delete:${current.gencod}`}
                 onConfirm={() => {
                   remove(current);
                 }}
