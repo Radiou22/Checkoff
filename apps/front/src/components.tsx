@@ -141,6 +141,27 @@ export function Catalog({
   );
 }
 
+/** Croix de fermeture d'une fiche, en haut à droite de son titre. */
+export function CloseButton({
+  disabled,
+  onClose,
+}: Readonly<{ disabled: boolean; onClose: () => void }>) {
+  return (
+    <button
+      aria-label="Fermer"
+      className="editor-close"
+      disabled={disabled}
+      onClick={onClose}
+      title="Fermer"
+      type="button"
+    >
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <path d="M6 6l12 12M18 6L6 18" />
+      </svg>
+    </button>
+  );
+}
+
 export function ArticleCard({ article }: Readonly<{ article: Article | null }>) {
   return (
     <section aria-label="Article sélectionné" className="panel article-card">

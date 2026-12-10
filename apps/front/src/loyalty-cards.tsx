@@ -6,7 +6,7 @@ import { loyaltyBarcode, loyaltyInput } from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
 import { ApiError, downloadPdf } from './api.js';
-import { displayError, LoyaltyFields, readLoyaltyFields } from './components.js';
+import { CloseButton, displayError, LoyaltyFields, readLoyaltyFields } from './components.js';
 import { Messages } from './register-panels.js';
 
 type CardsApi = Pick<
@@ -200,15 +200,12 @@ export function LoyaltyCardsPage({
           <section aria-labelledby="loyalty-editor-title" className="panel management-editor">
             <div className="management-editor-title">
               <h2 id="loyalty-editor-title">{editorTitle}</h2>
-              <button
+              <CloseButton
                 disabled={action !== null}
-                onClick={() => {
+                onClose={() => {
                   openEditor(null);
                 }}
-                type="button"
-              >
-                Fermer
-              </button>
+              />
             </div>
             {selected && <p className="muted">Code {selected.code}</p>}
             <form

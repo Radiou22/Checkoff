@@ -653,6 +653,33 @@ ul {
 .management-editor-title {
   justify-content: space-between;
 }
+/* Le titre d'une fiche passe à la ligne, la croix reste en haut à droite. */
+.management-editor-title {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.editor-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--danger);
+}
+.editor-close:hover:not(:disabled) {
+  background: var(--control-hover);
+}
+.editor-close svg {
+  width: 1.35rem;
+  height: 1.35rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
 .management-heading h1 {
   font-size: 1.75rem;
   letter-spacing: -0.035em;

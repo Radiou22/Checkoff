@@ -7,7 +7,14 @@ import { articleCreate, articleFields, gencod, gencodVariants } from '@checkoff/
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
 import { CameraScanner } from './camera-scanner.js';
-import { displayError, displayPrice, formText, ProductPhoto, tenderedCents } from './components.js';
+import {
+  CloseButton,
+  displayError,
+  displayPrice,
+  formText,
+  ProductPhoto,
+  tenderedCents,
+} from './components.js';
 import { ManagementList } from './management-list.js';
 import { productCode } from './product-code.js';
 
@@ -265,16 +272,12 @@ export function ArticlesPage({
           >
             <div className="management-editor-title">
               <h2>{current?.name ?? 'Nouvel article'}</h2>
-              <button
-                className="quiet"
+              <CloseButton
                 disabled={busy}
-                onClick={() => {
+                onClose={() => {
                   open(null);
                 }}
-                type="button"
-              >
-                Fermer
-              </button>
+              />
             </div>
             {current ? (
               <>
