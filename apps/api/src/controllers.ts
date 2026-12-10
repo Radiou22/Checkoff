@@ -27,6 +27,8 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 
+import { DomainError } from '@checkoff/contracts';
+
 import type { Actor } from './auth.js';
 import { Admin, CurrentActor, Public } from './auth.js';
 import { ArticlesClient, StockClient, UsersClient } from './clients.js';
@@ -75,7 +77,7 @@ import {
   UserDto,
   UserInputDto,
   UsersDto,
-  UserStateDto,
+  UserUpdateDto,
 } from './dtos.js';
 import { LoyaltyService } from './loyalty.js';
 import { ReportsService } from './reports.js';
@@ -131,10 +133,34 @@ export class UsersController {
     return this.users.create(input);
   }
 
+  /** Un administrateur ne peut pas se supprimer lui-même. */
+  @ApiConflictResponse({ type: ErrorDto })
+  @ApiNotFoundResponse({ type: ErrorDto })
+  @ApiResponse({ status: 204 })
+  @Delete(':id')
+  @HttpCode(204)
+  remove(@CurrentActor() actor: Actor, @Param() { id }: IdParam) {
+    if (id === actor.id)
+      throw new DomainError(409, 'self_account', 'Tu ne peux pas supprimer ton propre compte.');
+
+    return this.users.remove(id);
+  }
+
+  /** Un administrateur ne peut ni se désactiver, ni se retirer ses propres droits. */
+  @ApiConflictResponse({ type: ErrorDto })
+  @ApiNotFoundResponse({ type: ErrorDto })
   @ApiOkResponse({ type: UserDto })
   @Patch(':id')
-  setActive(@Param() { id }: IdParam, @Body() { active }: UserStateDto) {
-    return this.users.setActive(id, active);
+  update(@CurrentActor() actor: Actor, @Param() { id }: IdParam, @Body() changes: UserUpdateDto) {
+    const losesAccess = changes.active === false || changes.role === 'cashier';
+    if (id === actor.id && losesAccess)
+      throw new DomainError(
+        409,
+        'self_account',
+        'Tu ne peux pas désactiver ton propre compte ni retirer tes droits d’administrateur.',
+      );
+
+    return this.users.update(id, changes);
   }
 }
 
