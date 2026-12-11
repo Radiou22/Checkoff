@@ -5,7 +5,7 @@ import type { Article, ScaleReading } from '@checkoff/contracts';
 
 import { ApiError } from './api.js';
 import type { ScaleApi } from './weigh-panel.js';
-import { typedGrams, useScale, WeighPanel } from './weigh-panel.js';
+import { isMac, typedGrams, useScale, WeighPanel } from './weigh-panel.js';
 
 const apples: Article & { unitPriceCents: number } = {
   brand: 'Vrac',
@@ -22,10 +22,10 @@ const live = (grams: number, touching = true) => ({
   status: 'live' as const,
 });
 
-function panel(scale: Parameters<typeof WeighPanel>[0]['scale']) {
+function panel(scale: Parameters<typeof WeighPanel>[0]['scale'], trackpad = true) {
   const onConfirm = vi.fn();
   const onError = vi.fn();
-  const props = { article: apples, busy: false, onCancel: vi.fn(), onConfirm, onError };
+  const props = { article: apples, busy: false, onCancel: vi.fn(), onConfirm, onError, trackpad };
   const view = render(<WeighPanel {...props} scale={scale} />);
   return {
     ...props,
@@ -121,9 +121,8 @@ it('suit la balance, signale son absence et la retente', async () => {
         });
       });
     });
-  const onExpired = vi.fn();
   const { rerender, result } = renderHook(
-    ({ active }: { active: boolean }) => useScale({ scale }, active, onExpired),
+    ({ active }: { active: boolean }) => useScale({ scale }, active),
     { initialProps: { active: true } },
   );
 
@@ -138,16 +137,33 @@ it('suit la balance, signale son absence et la retente', async () => {
 
   rerender({ active: false });
   expect(result.current.status).toBe('connecting');
-  expect(onExpired).not.toHaveBeenCalled();
 });
 
-it('ferme la session quand la passerelle refuse le jeton', async () => {
-  const scale = vi.fn<ScaleApi['scale']>().mockRejectedValue(new ApiError(401, 'Session expirée.'));
-  const onExpired = vi.fn();
-  renderHook(() => useScale({ scale }, true, onExpired));
+it('reconnaît un poste Mac, mais pas un iPad ni un PC', () => {
+  const cases = [
+    ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', 0, true],
+    ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', 5, false],
+    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', 0, false],
+  ] as const;
+  for (const [userAgent, maxTouchPoints, expected] of cases) {
+    vi.stubGlobal('navigator', { maxTouchPoints, userAgent });
+    expect(isMac()).toBe(expected);
+  }
+  vi.unstubAllGlobals();
+});
 
-  await vi.waitFor(() => {
-    expect(onExpired).toHaveBeenCalledOnce();
-  });
-  expect(scale).toHaveBeenCalledOnce();
+it('ne propose que le poids en grammes hors d’un Mac', () => {
+  const { onConfirm, onError } = panel({ status: 'connecting' }, false);
+
+  expect(screen.getByText('Ce poste n’est pas un Mac : saisis le poids en grammes.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Peser/u })).toBeNull();
+  const weight = screen.getByLabelText('Poids en grammes');
+  fireEvent.change(weight, { target: { value: '0,742' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter ce poids' }));
+  expect(onError).toHaveBeenCalledWith(
+    'Saisis un poids en grammes entre 1 et 10000, par exemple 742.',
+  );
+  fireEvent.change(weight, { target: { value: '742' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter ce poids' }));
+  expect(onConfirm).toHaveBeenCalledWith(742);
 });

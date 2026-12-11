@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 
 import type { Article, Sale } from '@checkoff/contracts';
 
@@ -15,7 +15,7 @@ import {
 } from './register-panels.js';
 import type { Api } from './use-register.js';
 import { useRegister } from './use-register.js';
-import { useScale, WeighPanel } from './weigh-panel.js';
+import { isMac, useScale, WeighPanel } from './weigh-panel.js';
 
 /** Écran de caisse : assemble les composants d'affichage autour de l'état de `useRegister`. */
 export function Register({
@@ -40,7 +40,9 @@ export function Register({
   const { action, busy, cashMode, frozen, paid, panel, pending, sale } = register;
   const paying = panel === 'payment';
   const { weighing } = register;
-  const scale = useScale(api, active && weighing !== null, exit);
+  // Le trackpad ne sert de balance que sur un Mac : relevé une fois, à l'ouverture de la caisse.
+  const [trackpad] = useState(isMac);
+  const scale = useScale(api, active && weighing !== null && trackpad);
   const customer = sale?.loyaltyCustomer;
   const customerName =
     customer?.firstName && customer.lastName
@@ -68,6 +70,7 @@ export function Register({
               onConfirm={register.weigh}
               onError={register.weighingError}
               scale={scale}
+              trackpad={trackpad}
             />
           )}
           <form
