@@ -44,6 +44,10 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           PATTERNS: .github/forbidden-references.txt
         run: |
+          # Le shell par défaut des étapes (bash -e) ignore l'échec de git diff dans le tube : sans
+          # pipefail, une plage invalide laisserait passer l'étape sans rien contrôler.
+          set -o pipefail
+
           added=$(
             git diff --unified=0 --no-color "$BASE...$HEAD" -- . \
               ":(exclude)$PATTERNS" ':(exclude)docs/organisation.md' ':(exclude)docs/rapports' \
