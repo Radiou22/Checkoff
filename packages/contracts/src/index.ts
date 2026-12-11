@@ -181,8 +181,20 @@ export const articlePatch = articleFields
 
 export const importArticle = z.strictObject({ gencod });
 
+/**
+ * Prix et TVA proposés à l'ajout d'un article scanné : prix médian des relevés Open Prices, TVA
+ * déduite des catégories Open Food Facts. `null` quand rien ne permet de les proposer.
+ */
+export const priceSuggestion = z.object({
+  priceSamples: z.int().min(0),
+  unitPriceCents: articleFields.shape.unitPriceCents.nullable(),
+  vatRateBps: articleFields.shape.vatRateBps.nullable(),
+  vatReason: z.string().nullable(),
+});
+
 export const articlePreview = z.object({
   article,
+  pricing: priceSuggestion,
   quantity: z.string().nullable(),
 });
 
@@ -493,6 +505,8 @@ export type Article = z.infer<typeof article>;
 export type ArticleCreate = z.infer<typeof articleCreate>;
 
 export type ArticlePreview = z.infer<typeof articlePreview>;
+
+export type PriceSuggestion = z.infer<typeof priceSuggestion>;
 
 export type Actor = z.infer<typeof actor>;
 
