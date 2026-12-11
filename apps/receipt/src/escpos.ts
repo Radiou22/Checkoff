@@ -131,7 +131,7 @@ class Ticket {
   }
 }
 
-function header(ticket: Ticket, { sale, seller }: Receipt): void {
+function header(ticket: Ticket, { sale, seller }: Receipt, duplicate: boolean): void {
   // En double largeur, la ligne ne compte plus que la moitié des caractères.
   ticket
     .command(commands.center(true), commands.bold(true), commands.large(true))
@@ -140,6 +140,12 @@ function header(ticket: Ticket, { sale, seller }: Receipt): void {
   if (seller.address) ticket.lines(wrap(seller.address));
   if (seller.taxId) ticket.line(`Identifiant fiscal : ${seller.taxId}`);
   ticket.rule().command(commands.bold(true)).line('Ticket de caisse').command(commands.bold(false));
+  // Réimpression : un double reste possible après une panne, il doit se voir.
+  if (duplicate)
+    ticket
+      .command(commands.bold(true), commands.large(true))
+      .line('DUPLICATA')
+      .command(commands.large(false), commands.bold(false));
   if (sale.paidAt) ticket.line(ticketTimestamp(sale.paidAt));
   ticket.line(sale.id).command(commands.center(false)).rule();
 }
@@ -157,10 +163,10 @@ function payment(sale: Receipt['sale']): [string, string][] {
   return rows;
 }
 
-export function renderTicketEscPos(document: Receipt): Buffer {
+export function renderTicketEscPos(document: Receipt, duplicate = false): Buffer {
   const { sale } = document;
   const ticket = new Ticket();
-  header(ticket, document);
+  header(ticket, document, duplicate);
 
   for (const item of sale.lines) {
     ticket

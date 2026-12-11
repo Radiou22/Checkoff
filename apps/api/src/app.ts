@@ -22,6 +22,12 @@ import {
 } from './controllers.js';
 import { EventsController, LiveEvents } from './events.js';
 import { LoyaltyService } from './loyalty.js';
+import {
+  PrintAgentController,
+  PrintersController,
+  PrintRequestsController,
+  PrintService,
+} from './printing.js';
 import { ReportsService } from './reports.js';
 import { SalesService } from './sales.js';
 import { StoreController, StoreService } from './store.js';
@@ -80,6 +86,9 @@ class OperationalController {
     CatalogController,
     EventsController,
     LoyaltyController,
+    PrintAgentController,
+    PrintersController,
+    PrintRequestsController,
     RegistersController,
     ReportsController,
     SalesController,
@@ -95,6 +104,7 @@ class OperationalController {
     UsersClient,
     LiveEvents,
     LoyaltyService,
+    PrintService,
     ReportsService,
     SalesService,
     StoreService,

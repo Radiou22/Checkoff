@@ -258,9 +258,12 @@ function escpos(body: unknown, token = internalToken) {
   });
 }
 
+/** Enveloppe du ticket ESC/POS : un ticket original. */
+const body = (receipt: unknown) => ({ duplicate: false, receipt });
+
 describe('ticket pour l’imprimante thermique', () => {
   it('rend le ticket ESC/POS d’une vente payée', async () => {
-    const response = await escpos(ticket());
+    const response = await escpos({ duplicate: false, receipt: ticket() });
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('application/octet-stream');
     const bytes = [...new Uint8Array(await response.arrayBuffer())];
@@ -268,11 +271,14 @@ describe('ticket pour l’imprimante thermique', () => {
     expect(bytes.slice(-4)).toEqual([0x1d, 0x56, 66, 4]);
   });
 
-  it('refuse une facture, une vente non payée ou un appel sans jeton', async () => {
+  it('refuse une facture, une vente non payée, un corps sans enveloppe ou un appel sans jeton', async () => {
     const paid = ticket();
-    expect((await escpos({ ...paid, type: 'invoice' })).status).toBe(400);
-    expect((await escpos({ ...paid, sale: { ...paid.sale, paidAt: null } })).status).toBe(400);
-    expect((await escpos(paid, 'x'.repeat(40))).status).toBe(401);
+    expect((await escpos(body({ ...paid, type: 'invoice' }))).status).toBe(400);
+    expect((await escpos(body({ ...paid, sale: { ...paid.sale, paidAt: null } }))).status).toBe(
+      400,
+    );
+    expect((await escpos(paid)).status).toBe(400);
+    expect((await escpos(body(paid), 'x'.repeat(40))).status).toBe(401);
   });
 });
 

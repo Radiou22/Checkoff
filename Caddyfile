@@ -13,6 +13,7 @@
 			# Seule la passerelle pose l'acteur et le secret interne : un client ne peut pas les forger.
 			request_header -X-Checkoff-Actor
 			request_header -X-Checkoff-Internal
+			request_header -X-Checkoff-Printer
 
 			# Authentification à la passerelle : le service users vérifie le jeton Bearer et renvoie
 			# l'acteur, recopié vers l'API. Un refus (401) est renvoyé tel quel au client.
@@ -27,7 +28,8 @@
 				}
 				uri /internal/forward-auth
 				header_up X-Checkoff-Internal {$INTERNAL_TOKEN}
-				copy_headers X-Checkoff-Actor
+				# Un jeton de poste d'impression donne une imprimante, jamais un acteur.
+				copy_headers X-Checkoff-Actor X-Checkoff-Printer
 			}
 
 			reverse_proxy {
@@ -61,24 +63,6 @@
 				# Le poids est diffusé en continu : chaque message part sans attendre.
 				flush_interval -1
 			}
-		}
-	}
-	# Imprimante de tickets du poste qui fait tourner la stack, même relais que la balance pour une
-	# caisse ouverte en local dans Safari.
-	handle /printer/* {
-		route {
-			request_header -X-Checkoff-Actor
-			request_header -X-Checkoff-Internal
-			forward_auth {
-				dynamic a users 8080 {
-					refresh 5s
-					versions ipv4
-				}
-				uri /internal/forward-auth
-				header_up X-Checkoff-Internal {$INTERNAL_TOKEN}
-			}
-			request_header -Authorization
-			reverse_proxy {$CHECKOFF_PRINTER_UPSTREAM:host.docker.internal:5898}
 		}
 	}
 	handle {

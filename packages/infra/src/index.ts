@@ -7,6 +7,7 @@ import type {
   ClosingReportEmail,
   Delivery,
   DocumentType,
+  EscposTicket,
   Invoice,
   LoyaltyCardDocument,
   PaymentInput,
@@ -293,8 +294,8 @@ export async function renderReceipt(payload: Receipt): Promise<Buffer> {
   return renderPdf('/internal/receipt', payload);
 }
 
-/** Ticket au format ESC/POS, rendu par le service receipt pour l'imprimante de la caisse. */
-export async function renderTicketEscPos(payload: Receipt): Promise<Buffer> {
+/** Ticket au format ESC/POS, rendu par le service receipt pour l'imprimante d'un poste. */
+export async function renderTicketEscPos(payload: EscposTicket): Promise<Buffer> {
   return renderPdf('/internal/receipt/escpos', payload, 'application/octet-stream');
 }
 
@@ -304,7 +305,7 @@ export async function renderLoyaltyCard(payload: LoyaltyCardDocument): Promise<B
 
 async function renderPdf(
   path: string,
-  payload: LoyaltyCardDocument | Receipt,
+  payload: EscposTicket | LoyaltyCardDocument | Receipt,
   type = 'application/pdf',
 ): Promise<Buffer> {
   try {

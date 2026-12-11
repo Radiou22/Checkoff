@@ -148,5 +148,11 @@ describe('ticket ESC/POS', () => {
     expect(lines).toContain('Référence');
     expect(lines.some((line) => line.startsWith('Identifiant fiscal'))).toBe(false);
     expect(lines.every((line) => line.length <= columns)).toBe(true);
+    expect(lines).not.toContain('DUPLICATA');
+  });
+
+  it('marque une réimpression DUPLICATA sous le titre', () => {
+    const lines = text(renderTicketEscPos(receipt('card'), true));
+    expect(lines.indexOf('DUPLICATA')).toBe(lines.indexOf('Ticket de caisse') + 1);
   });
 });

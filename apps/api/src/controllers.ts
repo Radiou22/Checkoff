@@ -443,19 +443,6 @@ export class SalesController {
     return this.sales.enqueue(id, type, actor, recipientEmail);
   }
 
-  @ApiOkResponse({ schema: { format: 'binary', type: 'string' } })
-  @ApiOperation({
-    summary: 'Ticket ESC/POS (80 mm) à transmettre à l’imprimante thermique du poste de caisse.',
-  })
-  @ApiProduces('application/octet-stream')
-  @Get(':id/documents/ticket/escpos')
-  async escpos(@Param() { id }: IdParam, @CurrentActor() actor: Actor) {
-    return new StreamableFile(await this.sales.escpos(id, actor), {
-      disposition: `attachment; filename="ticket-${id}.bin"`,
-      type: 'application/octet-stream',
-    });
-  }
-
   @ApiOkResponse({ type: SaleDto })
   @ApiOperation({
     summary:

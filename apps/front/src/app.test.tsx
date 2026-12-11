@@ -349,22 +349,8 @@ it('fige la vente après une coupure pendant l’encaissement et la reprend à l
       };
       return Response.json(current);
     }
-    if (path === checkout + '/documents/ticket/escpos') {
-      return new Response(new Uint8Array([0x1b, 0x40]), {
-        headers: { 'content-type': 'application/octet-stream' },
-      });
-    }
-    if (path === checkout + '/documents/ticket') {
-      return new Response('%PDF-1.7', { headers: { 'content-type': 'application/pdf' } });
-    }
-    if (path === 'http://127.0.0.1:5898/printer/print') {
-      printed.push(init?.body);
-      if (printed.length > 1) throw new TypeError('Failed to fetch');
-      return new Response(null, { status: 204 });
-    }
     throw new Error('Unexpected request: ' + method + ' ' + path);
   });
-  const printed: unknown[] = [];
   vi.stubGlobal('fetch', request);
   render(<App />);
   signIn();
@@ -383,28 +369,12 @@ it('fige la vente après une coupure pendant l’encaissement et la reprend à l
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Fidélité' }).disabled).toBe(true);
 
   fireEvent.click(resume);
-  // Le ticket part aussitôt à l'imprimante du poste.
-  await waitFor(() => {
-    expect(screen.getByRole('status').textContent).toBe('Vente encaissée. Ticket imprimé.');
-  });
-  expect(printed).toHaveLength(1);
+  expect((await screen.findByRole('status')).textContent).toBe('Vente encaissée.');
   expect(payments).toEqual([
     { method: 'card', tenderedCents: 480 },
     { method: 'card', tenderedCents: 480 },
   ]);
   expect(screen.queryByRole('button', { name: 'Reprendre l’encaissement' })).toBeNull();
-
-  // Réimpression sans imprimante : le ticket PDF est téléchargé en dernier recours.
-  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(vi.fn());
-  const createObjectURL = vi.fn(() => 'blob:ticket');
-  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }));
-  fireEvent.click(screen.getByRole('button', { name: 'Imprimer le ticket' }));
-  await waitFor(() => {
-    expect(screen.getByRole('status').textContent).toBe(
-      'Imprimante de tickets injoignable sur ce poste. Ticket PDF téléchargé.',
-    );
-  });
-  expect(createObjectURL).toHaveBeenCalledOnce();
 });
 
 it('reprend un panier ouvert et clôture la session', async () => {
