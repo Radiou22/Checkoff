@@ -1,10 +1,11 @@
 import 'reflect-metadata';
 import { Redis } from 'ioredis';
+import { createHash } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { Actor, User } from '@checkoff/contracts';
-import { actorHeader } from '@checkoff/contracts';
+import { actorHeader, displayHeader, printerHeader } from '@checkoff/contracts';
 import type { TestService } from '@checkoff/service/testing';
 import { errorCode, startTestService } from '@checkoff/service/testing';
 import { resetDatabase, resetRedis, testEnvironment } from '@checkoff/testing';
@@ -27,11 +28,22 @@ async function token(credentials = admin): Promise<string> {
   return ((await response.json()) as { token: string }).token;
 }
 
-/** Vérification demandée par la passerelle (forward_auth), avec l'en-tête Authorization reçu. */
-function verify(value: string, scheme = 'Bearer') {
+/**
+ * Vérification demandée par la passerelle (forward_auth), avec l'en-tête Authorization reçu et
+ * l'adresse demandée par le client.
+ */
+function verify(value: string, scheme = 'Bearer', uri = '/api/checkouts') {
   return users.request('/internal/forward-auth', {
-    headers: { authorization: `${scheme} ${value}` },
+    headers: { authorization: `${scheme} ${value}`, 'x-forwarded-uri': uri },
   });
+}
+
+function decoded(response: Response, header: string): unknown {
+  return JSON.parse(Buffer.from(response.headers.get(header) ?? '', 'base64url').toString('utf8'));
+}
+
+function tokenHash(value: string): Buffer {
+  return createHash('sha256').update(value).digest();
 }
 
 beforeAll(async () => {
@@ -278,6 +290,54 @@ describe('service users', () => {
 
     const recreated = await users.request('/internal/users', { body: input, method: 'POST' });
     expect(recreated.status).toBe(201);
+  });
+
+  it('limite les jetons d’imprimante et d’afficheur à leurs routes, sans jamais donner d’acteur', async () => {
+    const cashier = (await (await verify(await token())).json()) as Actor;
+    const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await db.connect();
+    try {
+      const printerToken = `ckp_${'p'.repeat(43)}`;
+      const {
+        rows: [printer],
+      } = await db.query<{ id: string }>(
+        'INSERT INTO printers (name, token_hash) VALUES ($1, $2) RETURNING id',
+        ['Caisse 1', tokenHash(printerToken)],
+      );
+      const printed = await verify(printerToken, 'Bearer', '/api/print/events');
+      expect(printed.status).toBe(200);
+      expect(decoded(printed, printerHeader)).toEqual({ id: printer?.id, name: 'Caisse 1' });
+      expect(printed.headers.get(actorHeader)).toBeNull();
+      expect(await errorCode(await verify(printerToken))).toBe('auth_required');
+      expect(
+        await errorCode(await verify(`ckp_${'x'.repeat(43)}`, 'Bearer', '/api/print/events')),
+      ).toBe('invalid_printer_token');
+
+      const displayToken = `ckd_${'d'.repeat(43)}`;
+      const {
+        rows: [display],
+      } = await db.query<{ id: string }>(
+        `INSERT INTO customer_displays (cashier_id, token_hash, expires_at)
+         VALUES ($1, $2, now() + interval '1 hour') RETURNING id`,
+        [cashier.id, tokenHash(displayToken)],
+      );
+      for (const uri of ['/api/display', '/api/display/events', '/api/display?x=1']) {
+        const shown = await verify(displayToken, 'Bearer', uri);
+        expect(shown.status).toBe(200);
+        expect(decoded(shown, displayHeader)).toEqual({ cashierId: cashier.id, id: display?.id });
+        expect(shown.headers.get(actorHeader)).toBeNull();
+      }
+      for (const uri of ['/api/checkouts', '/api/displays', '/api/displayed', '/scale']) {
+        expect(await errorCode(await verify(displayToken, 'Bearer', uri))).toBe('auth_required');
+      }
+
+      await db.query('UPDATE customer_displays SET expires_at = now() WHERE id=$1', [display?.id]);
+      expect(await errorCode(await verify(displayToken, 'Bearer', '/api/display'))).toBe(
+        'invalid_display_token',
+      );
+    } finally {
+      await db.end();
+    }
   });
 
   it('limite les tentatives de connexion par adresse IP', async () => {
