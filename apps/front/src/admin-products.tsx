@@ -1,7 +1,7 @@
 import type { SubmitEvent } from 'react';
 import { useRef, useState } from 'react';
 
-import type { Article } from '@checkoff/contracts';
+import type { Article, PriceSuggestion } from '@checkoff/contracts';
 import { articleCreate, articleFields, gencod, gencodVariants } from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
@@ -81,6 +81,25 @@ function ArticleFields({ article, disabled }: Readonly<{ article?: Article; disa
       </div>
     </>
   );
+}
+
+/** Explique d'où viennent le prix et la TVA préremplis, et ce qui reste à saisir. */
+export function pricingNotice({
+  priceSamples,
+  unitPriceCents,
+  vatRateBps,
+  vatReason,
+}: PriceSuggestion): string {
+  const samples = priceSamples > 1 ? `${priceSamples} relevés` : `${priceSamples} relevé`;
+  const parts = [
+    unitPriceCents === null
+      ? 'aucun prix relevé : saisis le prix'
+      : `prix médian de ${samples} Open Prices`,
+    vatRateBps === null
+      ? 'catégorie inconnue : saisis la TVA'
+      : `TVA ${amount(vatRateBps)} % (${vatReason ?? 'catégorie'})`,
+  ];
+  return `Fiche préremplie : ${parts.join(', ')}. Vérifie avant d’enregistrer.`;
 }
 
 /** Premier clic : demande de confirmation ; second clic : suppression de l'article et de son stock. */
@@ -183,9 +202,7 @@ export function ArticlesPage({
 
       const preview = await api.previewArticle(code);
       setEditor({ article: preview.article, draft: true, quantity: preview.quantity ?? undefined });
-      setNotice(
-        'Fiche préremplie. Vérifie les informations et complète le prix et la TVA avant d’enregistrer.',
-      );
+      setNotice(pricingNotice(preview.pricing));
     });
   }
 
