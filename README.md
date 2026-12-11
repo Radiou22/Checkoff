@@ -43,6 +43,12 @@ dotnet run -c Release --project tools/trackpad-scale
 
 Poser un doigt légèrement sur le trackpad et appuyer sur Entrée, puis poser l’aliment en gardant le doigt et appuyer de nouveau sur Entrée : la caisse ajoute le poids de l’aliment seul. Sans la balance, saisir le poids en grammes (`742`) ou en kilos (`0,742`). Sur un poste qui n’est pas un Mac, la caisse ne propose que le poids en grammes. Voir [l’architecture](docs/architecture.md#balance-trackpad).
 
+### Afficheur client sur téléphone
+
+Le bouton **Afficheur client** de la caisse ouvre une pop-up avec un QR code. Le client le scanne avec l’appareil photo de son téléphone : la page `/afficheur` s’ouvre, sans connexion, et montre en direct les articles qui passent, le total, puis le remerciement et la monnaie rendue, comme l’afficheur client d’un supermarché. La pop-up indique quand le téléphone est relié ; **Dissocier les téléphones** coupe l’afficheur.
+
+Le téléphone doit joindre l’adresse de la caisse : une caisse ouverte sur `localhost` ne marche pas, il faut l’ouvrir avec l’adresse du poste sur le réseau ou en ligne. Voir [l’architecture](docs/architecture.md#afficheur-client).
+
 ## Mise en ligne
 
 Checkoff se met en ligne sur une VM gratuite (Oracle Cloud Always Free ou crédit DigitalOcean du GitHub Student Pack), avec le même `docker-compose.yml`. La pesée sur trackpad marche aussi en ligne : la caisse lit la balance sur le Mac de la personne connectée, lancée avec `SCALE_ORIGINS=https://<site de la caisse>`. Toutes les étapes sont dans [la mise en ligne](docs/mise-en-ligne.md).

@@ -122,10 +122,20 @@ Chaque caisse a aussi son propre rapport. Le bouton « Clôturer la caisse » ap
 | ---------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `delivery` | Le job runner, après l’enregistrement de l’envoi, de l’échec ou d’une nouvelle tentative | Le caissier de la vente et les rôles qui voient toutes les ventes | Le ticket ou la facture passe à « envoyé » (ou affiche l’erreur) sans cliquer sur « Vérifier l’envoi ». |
 | `stock`    | Le service stock, après une correction ou la sortie des articles d’une vente             | Toutes les sessions                                               | La page Stock affiche la nouvelle quantité ; le formulaire ouvert repart de cette valeur.               |
+| `display`  | L’API, quand un téléphone appairé ouvre ou ferme son flux                                | Le caissier de la caisse appairée                                 | La pop-up d’appairage affiche « Téléphone relié à la caisse ».                                          |
 
 Les services publient sur le canal Redis `checkoff:events` après la validation de leur transaction, pour qu’aucun client ne voie un état annulé. Chaque réplica de l’API garde une connexion Redis abonnée et relaie chaque message, validé par le contrat Zod `publishedEvent`, aux flux ouverts chez lui : un client reçoit tous les évènements quel que soit le réplica qui l’a servi. Une publication qui échoue (Redis indisponible) n’annule ni l’envoi ni le mouvement de stock : l’état reste lisible par `GET`, et la caisse garde le bouton « Vérifier l’envoi ».
 
 L’API envoie un commentaire toutes les 25 secondes (`EVENTS_HEARTBEAT_MS`) pour que les proxys gardent la connexion ouverte. Quand une session prend fin (déconnexion, clôture de caisse, compte désactivé), le service users publie son identifiant sur `checkoff:sessions:revoked` et l’API ferme ses flux. Le front se reconnecte après une coupure, avec un délai qui double jusqu’à 30 secondes ; un refus `401` le ramène à l’écran de connexion. À l’arrêt d’un réplica, l’API ferme ses flux avant le serveur HTTP, et les clients se reconnectent sur un autre réplica.
+
+## Afficheur client
+
+Le téléphone d’un client sert d’afficheur client pour une caisse.
+
+- **Appairage.** `POST /api/displays` (permission `sales:sell`) crée un jeton `ckd_…` lié au caissier, valable 12 heures ; seule son empreinte SHA-256 est gardée (`customer_displays`). La caisse le met dans un QR code vers `/afficheur#ckd_…` : le jeton est dans le fragment, que le navigateur n’envoie jamais au serveur. Le téléphone le garde dans son stockage local et le retire de la barre d’adresse. `DELETE /api/displays` dissocie tous les téléphones de la caisse et ferme leurs flux.
+- **Jeton limité.** Le service users reconnaît le jeton `ckd_…` à la passerelle et pose l’en-tête `X-Checkoff-Display`, jamais un acteur. Il ne l’accepte que pour `/api/display` (adresse transmise par Caddy dans `X-Forwarded-Uri`) : ni la caisse, ni le temps réel du caissier, ni le relais de la balance. Un compte désactivé coupe aussi ses afficheurs.
+- **Flux.** `GET /api/display/events` (SSE) envoie la vue tout de suite, puis à chaque changement de la caisse : vente ouverte, ligne modifiée ou retirée, carte de fidélité, paiement. Les ventes publient le caissier sur le canal Redis `checkoff:display` ; le réplica qui tient le flux relit la vente et l’envoie. La vue ne contient que les articles, quantités, prix et total, et la monnaie rendue : ni client, ni référence de paiement.
+- **Écran.** Après le paiement, le téléphone affiche le remerciement deux minutes, puis l’accueil du magasin jusqu’au premier article de la vente suivante. Il se reconnecte seul après une coupure ; un refus `401` (jeton expiré ou dissocié) l’invite à scanner un nouveau QR code.
 
 ## Balance trackpad
 
