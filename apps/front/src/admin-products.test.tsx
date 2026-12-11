@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { Article, ArticlePreview } from '@checkoff/contracts';
+import type { Article, ArticlePatch, ArticlePreview } from '@checkoff/contracts';
 
 import { ArticlesPage } from './admin-products.js';
 
@@ -280,10 +280,12 @@ it('garde un seul formulaire après plusieurs enregistrements de la fiche', asyn
     createArticle: vi.fn(),
     deleteArticle: vi.fn(),
     previewArticle: vi.fn(),
-    updateArticle: vi.fn(async (_gencod: string, fields: Partial<Article>) => ({
-      ...configured,
-      ...fields,
-    })),
+    updateArticle: vi.fn(
+      async (_gencod: string, { expected: _shown, ...fields }: ArticlePatch) => ({
+        ...configured,
+        ...fields,
+      }),
+    ),
   };
   render(
     <ArticlesPage
@@ -305,6 +307,11 @@ it('garde un seul formulaire après plusieurs enregistrements de la fiche', asyn
   expect(screen.getAllByRole('button', { name: 'Enregistrer la fiche' })).toHaveLength(1);
   expect(screen.getAllByLabelText('Prix TTC (€)')).toHaveLength(1);
   expect(api.updateArticle).toHaveBeenCalledTimes(2);
+  // Chaque enregistrement envoie la fiche affichée, à jour du précédent : l'API refuse ainsi une
+  // modification faite entre-temps par quelqu'un d'autre.
+  expect(api.updateArticle.mock.calls.map(([, patch]) => patch.expected?.unitPriceCents)).toEqual([
+    400, 450,
+  ]);
 });
 
 it('signale à la caméra un article déjà en base puis accepte le code suivant', async () => {

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
-import type { Article, ArticleCreate, PricedArticle } from '@checkoff/contracts';
+import type { Article, ArticleCreate, ArticlePatch } from '@checkoff/contracts';
 import {
   article as articleSchema,
   DomainError,
@@ -180,14 +180,22 @@ export class CatalogService {
     });
   }
 
-  async update(gencod: string, patch: Partial<Omit<PricedArticle, 'gencod'>>): Promise<Article> {
+  /**
+   * Modification d'une fiche. Avec `expected`, l'UPDATE ne touche la ligne que si elle est encore
+   * celle que l'écran a affichée : deux gérants qui modifient la même fiche en même temps ne
+   * s'écrasent pas, le second reçoit 409 article_changed et rien n'est enregistré.
+   */
+  async update(gencod: string, { expected, ...patch }: ArticlePatch): Promise<Article> {
     return this.db.transaction(async (tx) => {
       const {
         rows: [updated],
       } = await tx.query<Article>(
         `UPDATE catalog SET name=coalesce($2,name), brand=coalesce($3,brand), category=coalesce($4,category),
           unit_price_cents=coalesce($5,unit_price_cents), vat_rate_bps=coalesce($6,vat_rate_bps),
-          sold_by_weight=coalesce($7,sold_by_weight) WHERE gencod=$1
+          sold_by_weight=coalesce($7,sold_by_weight)
+          WHERE gencod=$1 AND ($8::boolean IS NOT TRUE OR (
+            name=$9 AND brand=$10 AND category=$11 AND unit_price_cents IS NOT DISTINCT FROM $12
+            AND vat_rate_bps IS NOT DISTINCT FROM $13 AND sold_by_weight=$14))
           RETURNING ${catalogColumns}`,
         [
           gencod,
@@ -197,9 +205,28 @@ export class CatalogService {
           patch.unitPriceCents,
           patch.vatRateBps,
           patch.soldByWeight,
+          expected !== undefined,
+          expected?.name,
+          expected?.brand,
+          expected?.category,
+          expected?.unitPriceCents,
+          expected?.vatRateBps,
+          expected?.soldByWeight,
         ],
       );
-      if (!updated) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
+      if (!updated) {
+        const {
+          rows: [exists],
+        } = await tx.query<{ found: number }>('SELECT 1 AS found FROM catalog WHERE gencod=$1', [
+          gencod,
+        ]);
+        if (!exists) throw new DomainError(404, 'article_not_found', 'Article inconnu.');
+        throw new DomainError(
+          409,
+          'article_changed',
+          'La fiche a été modifiée par quelqu’un d’autre pendant la saisie. Recharge-la, vérifie puis enregistre à nouveau.',
+        );
+      }
       await tx.query('UPDATE catalog_revision SET revision=revision+1');
       return updated;
     });

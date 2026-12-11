@@ -230,7 +230,19 @@ export function ArticlesPage({
           setWarning('Aucune différence avec la fiche enregistrée : rien n’a été modifié.');
           return;
         }
-        const updated = await api.updateArticle(current.gencod, fields.data);
+        // La fiche affichée part avec la modification : si quelqu'un l'a changée entre-temps,
+        // l'API refuse (409 article_changed) au lieu d'écraser son travail.
+        const updated = await api.updateArticle(current.gencod, {
+          ...fields.data,
+          expected: {
+            brand: current.brand,
+            category: current.category,
+            name: current.name,
+            soldByWeight: current.soldByWeight ?? false,
+            unitPriceCents: current.unitPriceCents,
+            vatRateBps: current.vatRateBps,
+          },
+        });
         onSaved(updated);
         setEditor({ article: updated, quantity: selected.quantity });
         setNotice('Fiche article enregistrée.');
