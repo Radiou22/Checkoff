@@ -90,9 +90,8 @@ export class LiveEvents implements BeforeApplicationShutdown, OnApplicationShutd
   }
 
   open(actor: Actor, response: ServerResponse): void {
-    // no-transform : un relais (Cloudflare) ne compresse pas le flux, ce qui retiendrait les messages.
     response.writeHead(200, {
-      'Cache-Control': 'no-cache, no-transform',
+      'Cache-Control': 'no-cache',
       'Content-Type': 'text/event-stream; charset=utf-8',
       'X-Accel-Buffering': 'no',
     });

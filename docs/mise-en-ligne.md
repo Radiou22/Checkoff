@@ -4,13 +4,12 @@ Checkoff tourne en ligne avec le même `docker-compose.yml` qu’en local : pass
 
 ## Hébergement retenu
 
-Grégory David n’a pas mis son VPS à disposition du projet. L’équipe passe donc par une offre gratuite ou par un tunnel, au choix :
+Grégory David n’a pas mis son VPS à disposition du projet. L’équipe passe donc par une offre gratuite, au choix :
 
-| Solution                                                              | Coût                                             | En ligne                           | Quand l’utiliser                     |
-| --------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------- | ------------------------------------ |
-| VM **Oracle Cloud Always Free** (Ampere A1, jusqu’à 4 cœurs et 24 Go) | gratuit, carte bancaire demandée à l’inscription | en permanence                      | adresse stable pour le correcteur    |
-| VPS payé avec le crédit **DigitalOcean** du GitHub Student Pack       | gratuit tant que le crédit dure                  | en permanence                      | si l’inscription Oracle échoue       |
-| **Cloudflare Tunnel** depuis le Mac d’un membre                       | gratuit, sans compte pour un tunnel rapide       | tant que le Mac et Docker tournent | démonstration ponctuelle, soutenance |
+| Solution                                                              | Coût                                             | En ligne      | Quand l’utiliser                  |
+| --------------------------------------------------------------------- | ------------------------------------------------ | ------------- | --------------------------------- |
+| VM **Oracle Cloud Always Free** (Ampere A1, jusqu’à 4 cœurs et 24 Go) | gratuit, carte bancaire demandée à l’inscription | en permanence | adresse stable pour le correcteur |
+| VPS payé avec le crédit **DigitalOcean** du GitHub Student Pack       | gratuit tant que le crédit dure                  | en permanence | si l’inscription Oracle échoue    |
 
 La stack lance une vingtaine de conteneurs (deux réplicas par service Node) : prévoir au moins 4 Go de mémoire et 2 cœurs. Les images sont construites sur la machine ; le déploiement sur processeur ARM (Oracle Ampere) n’a pas encore été essayé.
 
@@ -30,17 +29,7 @@ La stack lance une vingtaine de conteneurs (deux réplicas par service Node) : p
 
 4. Lancer `docker compose up -d --build --wait`. La caisse est servie sur `https://caisse.exemple.fr`.
 
-Mailpit reste lié à `127.0.0.1` sur la VM : les e-mails de démonstration se lisent par un tunnel SSH (`ssh -L 8025:127.0.0.1:8025 vm`).
-
-## Par Cloudflare Tunnel
-
-Sur le Mac qui fait tourner la stack (`docker compose up -d --build --wait`) :
-
-```bash
-cloudflared tunnel --url https://localhost:8443 --no-tls-verify --http-host-header localhost --origin-server-name localhost
-```
-
-`cloudflared` affiche une adresse publique `https://….trycloudflare.com`, en HTTPS, qui change à chaque lancement. Caddy garde son certificat local : seul le tunnel le voit.
+Mailpit reste lié à `127.0.0.1` sur la VM : il n’est pas exposé sur Internet.
 
 ## Balance trackpad en ligne
 
