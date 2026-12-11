@@ -561,10 +561,12 @@ it('préremplit le prix et la TVA proposés et explique leur origine', async () 
   fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod } });
   fireEvent.click(screen.getByRole('button', { name: 'Rechercher le produit' }));
 
-  await screen.findByText(
-    'Fiche préremplie : prix médian de 7 relevés Open Prices, TVA 20,00 % (chocolat). Vérifie avant d’enregistrer.',
-  );
+  const explanation =
+    'Fiche préremplie : prix médian de 7 relevés Open Prices, TVA 20,00 % (chocolat). Vérifie avant d’enregistrer.';
+  await screen.findByText(explanation);
   fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
+  // L'explication reste à l'étape du prix, là où elle sert.
+  expect(screen.getByText(explanation)).toBeTruthy();
   expect(screen.getByLabelText<HTMLInputElement>('Prix TTC (€)').value).toBe('2,49');
   expect(screen.getByLabelText<HTMLInputElement>('TVA (%)').value).toBe('20,00');
 });

@@ -17,7 +17,11 @@ type ProductApi = Pick<
   ReturnType<typeof checkoutApi>,
   'createArticle' | 'deleteArticle' | 'previewArticle' | 'updateArticle'
 >;
-type Editor = 'lookup' | 'manual' | null | { article: Article; draft?: boolean; quantity?: string };
+type Editor =
+  | 'lookup'
+  | 'manual'
+  | null
+  | { article: Article; draft?: boolean; pricing?: PriceSuggestion; quantity?: string };
 
 const textFields = [
   { label: 'Nom', name: 'name' },
@@ -245,7 +249,12 @@ export function ArticlesPage({
     }
 
     const preview = await api.previewArticle(code);
-    setEditor({ article: preview.article, draft: true, quantity: preview.quantity ?? undefined });
+    setEditor({
+      article: preview.article,
+      draft: true,
+      pricing: preview.pricing,
+      quantity: preview.quantity ?? undefined,
+    });
     setValues(valuesOf(preview.article));
     setStep(1);
     setNotice(pricingNotice(preview.pricing));
@@ -392,6 +401,7 @@ export function ArticlesPage({
     });
   }
 
+  const pricing = step === descriptionStep + 1 ? selected?.pricing : undefined;
   const messages = (
     <>
       {error && (
@@ -402,6 +412,12 @@ export function ArticlesPage({
       {notice && (
         <p className="management-notice" role="status">
           {notice}
+        </p>
+      )}
+      {/* Origine du prix et de la TVA préremplis : rappelée tant que l'étape du prix est affichée. */}
+      {pricing && !notice && (
+        <p className="management-notice" role="note">
+          {pricingNotice(pricing)}
         </p>
       )}
       {warning && (
