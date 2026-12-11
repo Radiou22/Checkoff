@@ -11,6 +11,7 @@ import {
   readSale,
   readSaleLines,
   renderReceipt,
+  renderTicketEscPos,
   saleColumns,
   saleDetails,
   saleSummaries,
@@ -122,6 +123,12 @@ export class SalesService {
       );
       return deliveryFor(tx, id, type);
     });
+  }
+
+  /** Ticket d'une vente réglée, au format ESC/POS de l'imprimante thermique du poste. */
+  async escpos(id: string, actor: User): Promise<Buffer> {
+    const sale = await readSale(this.db.pool, id, actor);
+    return renderTicketEscPos(await readReceipt(this.db.pool, sale, 'ticket'));
   }
 
   /**

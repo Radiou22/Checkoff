@@ -293,11 +293,20 @@ export async function renderReceipt(payload: Receipt): Promise<Buffer> {
   return renderPdf('/internal/receipt', payload);
 }
 
+/** Ticket au format ESC/POS, rendu par le service receipt pour l'imprimante de la caisse. */
+export async function renderTicketEscPos(payload: Receipt): Promise<Buffer> {
+  return renderPdf('/internal/receipt/escpos', payload, 'application/octet-stream');
+}
+
 export async function renderLoyaltyCard(payload: LoyaltyCardDocument): Promise<Buffer> {
   return renderPdf('/internal/loyalty-card', payload);
 }
 
-async function renderPdf(path: string, payload: LoyaltyCardDocument | Receipt): Promise<Buffer> {
+async function renderPdf(
+  path: string,
+  payload: LoyaltyCardDocument | Receipt,
+  type = 'application/pdf',
+): Promise<Buffer> {
   try {
     const response = await fetch(new URL(path, required('RECEIPT_URL')), {
       body: JSON.stringify(payload),
@@ -309,7 +318,7 @@ async function renderPdf(path: string, payload: LoyaltyCardDocument | Receipt): 
       redirect: 'error',
       signal: AbortSignal.timeout(5000),
     });
-    if (response.ok && response.headers.get('content-type')?.startsWith('application/pdf')) {
+    if (response.ok && response.headers.get('content-type')?.startsWith(type)) {
       return Buffer.from(await response.arrayBuffer());
     }
   } catch {

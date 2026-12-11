@@ -118,4 +118,13 @@ it('gère la fiche magasin et conserve le logo et l’adresse du paiement sur le
   });
   expect(document.status).toBe(200);
   expect(api.pdf.payloads.at(-1)).toMatchObject({ seller: profile, type: 'ticket' });
+
+  // Même ticket au format ESC/POS, pour l'imprimante thermique du poste de caisse.
+  const printed = await api.request(`/api/checkouts/${sale.id}/documents/ticket/escpos`, {
+    token: cashier,
+  });
+  expect(printed.status).toBe(200);
+  expect(printed.headers.get('content-type')).toBe('application/octet-stream');
+  expect([...new Uint8Array(await printed.arrayBuffer())].slice(0, 2)).toEqual([0x1b, 0x40]);
+  expect(api.pdf.payloads.at(-1)).toMatchObject({ sale: { id: sale.id }, type: 'ticket' });
 });
