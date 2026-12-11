@@ -56,6 +56,11 @@ function signIn() {
   fireEvent.click(screen.getByRole('button', { name: 'Se connecter' }));
 }
 
+/** Caractères tapés un à un par la douchette. */
+function characters(text: string): string[] {
+  return [...new Intl.Segmenter().segment(text)].map(({ segment }) => segment);
+}
+
 afterEach(() => {
   cleanup();
   globalThis.history.replaceState(null, '', '/');
@@ -501,6 +506,48 @@ it('refuse un GENCOD absent sans créer de fiche ni de panier', async () => {
   );
   expect(screen.getByRole<HTMLButtonElement>('button', { name: /Encaisser/u }).disabled).toBe(true);
   expect(request.mock.calls.filter(([path]) => path === '/api/checkouts')).toHaveLength(1);
+});
+
+it('ajoute un article lu à la douchette même quand le champ de saisie n’a pas le focus', async () => {
+  const scanned: unknown[] = [];
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles' || (path === '/api/checkouts' && init?.method === 'GET')) {
+      return Response.json({ items: [], nextAfter: null });
+    }
+    if (path === '/api/articles/scan') {
+      scanned.push(JSON.parse(init?.body as string));
+      return Response.json(
+        {
+          error: {
+            code: 'article_not_found',
+            message: 'Ce GENCOD est absent de la base articles.',
+          },
+        },
+        { status: 404 },
+      );
+    }
+    throw new Error('Unexpected request: ' + path);
+  });
+  vi.stubGlobal('fetch', request);
+  render(<App />);
+  signIn();
+  await screen.findByLabelText('Saisie du code-barres');
+
+  // Lien GS1 lu sur un QR code par une douchette 2D, tapé très vite puis validé par Entrée.
+  for (const [index, key] of [
+    ...characters('https://id.gs1.org/01/03760123456789'),
+    'Enter',
+  ].entries()) {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
+    Object.defineProperty(event, 'timeStamp', { value: 1000 + index * 5 });
+    document.body.dispatchEvent(event);
+  }
+
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Ce GENCOD est absent de la base articles.',
+  );
+  expect(scanned).toEqual([{ gencod: item.gencod }]);
 });
 
 it('permet à un administrateur de gérer les cartes depuis la liste', async () => {

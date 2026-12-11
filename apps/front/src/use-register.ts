@@ -31,6 +31,7 @@ import {
 } from './components.js';
 import type { Live } from './live.js';
 import { useLiveEvent } from './live.js';
+import { productCode } from './product-code.js';
 import { useAvailability } from './use-availability.js';
 
 export type Api = ReturnType<typeof checkoutApi>;
@@ -429,6 +430,10 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
 
     scanFromCamera: (code: string): Promise<boolean> => {
       return run('camera', () => addByCode(code, true));
+    },
+    /** Douchette, hors du champ de saisie : même ajout qu'un code tapé puis validé. */
+    scanFromScanner: (code: string): void => {
+      void run('scan', () => addByCode(productCode(code) ?? code));
     },
 
     selected,
