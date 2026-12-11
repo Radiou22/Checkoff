@@ -146,19 +146,18 @@ function readMessages<T>(buffer: string, schema: z.ZodType<T>): { events: T[]; r
   return { events, rest };
 }
 
-/** Lit un flux SSE jusqu'à sa fin, message par message. */
+/** Lit un flux SSE jusqu'à sa fin, message par message. Sans jeton, aucun en-tête Authorization. */
 async function stream<T>(
-  token: string,
+  token: null | string,
   path: string,
   schema: z.ZodType<T>,
   onMessage: (message: T) => void,
   signal: AbortSignal,
   unavailable: string,
 ): Promise<void> {
-  const result = await fetch(path, {
-    headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + token },
-    signal,
-  });
+  const headers: Record<string, string> = { Accept: 'text/event-stream' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const result = await fetch(path, { headers, signal });
   if (!result.ok || !result.body) throw new ApiError(result.status, unavailable);
   const reader = result.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '';
@@ -169,6 +168,27 @@ async function stream<T>(
     buffer = read.rest;
     for (const message of read.events) onMessage(message);
   }
+}
+
+/**
+ * Balance trackpad du Mac de la caisse, lue en direct sur ce poste (127.0.0.1) et non par le
+ * serveur : la pesée marche aussi quand Checkoff est servi en ligne. Le service local n'accepte
+ * que les sites de caisse autorisés (SCALE_ORIGINS) et ne reçoit jamais le jeton de session.
+ */
+export const scaleUrl = 'http://127.0.0.1:5899/scale/events';
+
+export function readScale(
+  onReading: (reading: ScaleReading) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  return stream(
+    null,
+    scaleUrl,
+    scaleReading,
+    onReading,
+    signal,
+    'La balance trackpad n’est pas lancée sur ce Mac.',
+  );
 }
 
 /**
@@ -239,15 +259,7 @@ export function checkoutApi(token: string) {
     recent: () => json(page(saleSummary), '/checkouts'),
     removeLine: (id: string, code: string) =>
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
-    scale: (onReading: (reading: ScaleReading) => void, signal: AbortSignal) =>
-      stream(
-        token,
-        '/scale/events',
-        scaleReading,
-        onReading,
-        signal,
-        'La balance trackpad n’est pas lancée.',
-      ),
+    scale: readScale,
     scanArticle: (gencod: string) => json(article, '/articles/scan', 'POST', { gencod }),
     setStock: (gencod: string, onHand: number, expectedOnHand: number) =>
       json(stock, '/stock/' + encodeURIComponent(gencod), 'PUT', { expectedOnHand, onHand }),
