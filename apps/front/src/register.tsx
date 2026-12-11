@@ -46,10 +46,12 @@ export function Register({
   const { weighing } = register;
   // Le trackpad ne sert de balance que sur un Mac : relevé une fois, à l'ouverture de la caisse.
   const [trackpad] = useState(isMac);
+  /** Pop-up d'appairage d'un téléphone en afficheur client. */
+  const [pairing, setPairing] = useState(false);
   // Douchette hors du champ de saisie : mêmes conditions que la caméra, et aucune fenêtre ouverte.
   useBarcodeScanner(
     register.scanFromScanner,
-    active && !frozen && !paying && !weighing && dialog === null,
+    active && !frozen && !paying && !weighing && dialog === null && !pairing,
   );
   const scale = useScale(api, active && weighing !== null && trackpad);
   const customer = sale?.loyaltyCustomer;
@@ -62,9 +64,6 @@ export function Register({
     address: customer?.billingAddress ?? '',
     name: [customer?.firstName, customer?.lastName].filter(Boolean).join(' '),
   };
-
-  /** Pop-up d'appairage d'un téléphone en afficheur client. */
-  const [pairing, setPairing] = useState(false);
 
   return (
     <main className="register" hidden={!active}>

@@ -61,6 +61,18 @@ function characters(text: string): string[] {
   return [...new Intl.Segmenter().segment(text)].map(({ segment }) => segment);
 }
 
+/** Lien GS1 lu sur un QR code par une douchette 2D, tapé très vite puis validé par Entrée. */
+function scanGs1Link(start: number): void {
+  for (const [index, key] of [
+    ...characters('https://id.gs1.org/01/03760123456789'),
+    'Enter',
+  ].entries()) {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
+    Object.defineProperty(event, 'timeStamp', { value: start + index * 5 });
+    document.body.dispatchEvent(event);
+  }
+}
+
 afterEach(() => {
   cleanup();
   globalThis.history.replaceState(null, '', '/');
@@ -611,6 +623,11 @@ it('ajoute un article lu à la douchette même quand le champ de saisie n’a pa
     if (path === '/api/articles' || (path === '/api/checkouts' && init?.method === 'GET')) {
       return Response.json({ items: [], nextAfter: null });
     }
+    // L'appairage reste en cours : seule compte la fenêtre ouverte par-dessus la caisse.
+    if (path === '/api/displays')
+      return new Promise<Response>(() => {
+        // Jamais résolue : la fenêtre attend son QR code.
+      });
     if (path === '/api/articles/scan') {
       scanned.push(JSON.parse(init?.body as string));
       return Response.json(
@@ -630,20 +647,19 @@ it('ajoute un article lu à la douchette même quand le champ de saisie n’a pa
   signIn();
   await screen.findByLabelText('Saisie du code-barres');
 
-  // Lien GS1 lu sur un QR code par une douchette 2D, tapé très vite puis validé par Entrée.
-  for (const [index, key] of [
-    ...characters('https://id.gs1.org/01/03760123456789'),
-    'Enter',
-  ].entries()) {
-    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
-    Object.defineProperty(event, 'timeStamp', { value: 1000 + index * 5 });
-    document.body.dispatchEvent(event);
-  }
+  scanGs1Link(1000);
 
   expect((await screen.findByRole('alert')).textContent).toBe(
     'Ce GENCOD est absent de la base articles.',
   );
   expect(scanned).toEqual([{ gencod: item.gencod }]);
+
+  // Pendant l'appairage de l'afficheur client, un scan n'ajoute rien à la vente cachée derrière.
+  fireEvent.click(screen.getByRole('button', { name: 'Afficheur client' }));
+  await screen.findByRole('dialog');
+  scanGs1Link(5000);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(scanned).toHaveLength(1);
 });
 
 it('permet à un administrateur de gérer les cartes depuis la liste', async () => {
