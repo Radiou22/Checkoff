@@ -395,6 +395,7 @@ export function LoginForm({
 
 export function readLoyaltyFields(data: FormData): LoyaltyInput {
   return {
+    billingAddress: formText(data, 'billingAddress').trim(),
     email: formText(data, 'email').trim(),
     firstName: formText(data, 'firstName').trim(),
     lastName: formText(data, 'lastName').trim(),
@@ -438,16 +439,28 @@ export function LoyaltyFields({
           type="email"
         />
       </label>
+      <label className="field">
+        Adresse de facturation (facultative)
+        <input
+          defaultValue={card?.billingAddress ?? ''}
+          disabled={disabled}
+          maxLength={240}
+          name="billingAddress"
+        />
+      </label>
     </>
   );
 }
 
+/** Les valeurs proposées viennent de la carte de fidélité ; le caissier peut les corriger. */
 export function BillingForm({
   busy,
+  defaults,
   disabled,
   submit,
 }: Readonly<{
   busy?: boolean;
+  defaults?: Partial<BillingDetails>;
   disabled: boolean;
   submit: (input: BillingDetails) => void;
 }>) {
@@ -462,11 +475,11 @@ export function BillingForm({
     >
       <label className="field">
         Nom du client
-        <input maxLength={120} name="name" required />
+        <input defaultValue={defaults?.name ?? ''} maxLength={120} name="name" required />
       </label>
       <label className="field">
-        Adresse de facturation
-        <input maxLength={240} name="address" required />
+        Adresse postale de facturation
+        <input defaultValue={defaults?.address ?? ''} maxLength={240} name="address" required />
       </label>
       <button aria-busy={busy} disabled={disabled}>
         Émettre la facture

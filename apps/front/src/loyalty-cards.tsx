@@ -106,7 +106,7 @@ export function LoyaltyCardsPage({
     if (creating) {
       void run('create', async () => {
         const { code } = await api.createCard(input.data);
-        const card = { ...input.data, code };
+        const card = { ...input.data, billingAddress: input.data.billingAddress || null, code };
         setCards([...cards, card].toSorted((left, right) => left.code.localeCompare(right.code)));
         setSearch('');
         openEditor({ code });

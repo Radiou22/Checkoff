@@ -20,13 +20,8 @@ RUN pnpm install --frozen-lockfile
 COPY apps apps
 COPY packages packages
 COPY scripts scripts
-COPY infra/db/002-openfoodfacts.sql infra/db/003-store-settings.sql infra/db/004-product-photos.sql \
-     infra/db/005-service-boundaries.sql infra/db/006-payment-references.sql \
-     infra/db/007-article-deletion.sql infra/db/008-card-payments.sql \
-     infra/db/009-checkout-resumption.sql infra/db/010-checkout-attempt.sql \
-     infra/db/011-closing-reports.sql infra/db/012-register-closings.sql infra/db/013-loyalty-cards.sql \
-     infra/db/014-weighed-articles.sql infra/db/015-account-management.sql \
-     infra/db/016-store-roles.sql infra/db/
+# Toutes les migrations : les services appliquent au démarrage celles de packages/service.
+COPY infra/db infra/db
 RUN pnpm build
 
 FROM workspace AS server

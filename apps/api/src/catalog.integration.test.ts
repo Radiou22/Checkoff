@@ -228,7 +228,12 @@ describe('suppression d’un article', () => {
 
 describe('cartes de fidélité', () => {
   it('crée, modifie et supprime une carte', async () => {
-    const body = { email: 'client@example.test', firstName: 'Camille', lastName: 'Martin' };
+    const body = {
+      billingAddress: '  12 rue des Lilas, 75011 Paris  ',
+      email: 'client@example.test',
+      firstName: 'Camille',
+      lastName: 'Martin',
+    };
     const created = await api.request('/api/loyalty-cards', { body, method: 'POST', token: admin });
     expect(created.status).toBe(201);
     const { code } = loyaltyResult.parse(await created.json());
@@ -246,6 +251,15 @@ describe('cartes de fidélité', () => {
       token: admin,
     });
     expect(updated.status).toBe(200);
+    expect(await updated.json()).toMatchObject({ billingAddress: '12 rue des Lilas, 75011 Paris' });
+
+    const cleared = await api.request(path, {
+      body: { billingAddress: '', email: 'nouveau@example.test' },
+      method: 'PATCH',
+      token: admin,
+    });
+    expect(await cleared.json()).toMatchObject({ billingAddress: null });
+
     const removed = await api.request(path, {
       method: 'DELETE',
       token: admin,
