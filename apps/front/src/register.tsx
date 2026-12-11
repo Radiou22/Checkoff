@@ -5,6 +5,7 @@ import type { Article, Sale } from '@checkoff/contracts';
 import { useBarcodeScanner } from './barcode-scanner.js';
 import { CameraScanner } from './camera-scanner.js';
 import { ArticleCard, Basket, BillingForm, Catalog, displayPrice, Keypad } from './components.js';
+import { DisplayPairingDialog } from './display-pairing.js';
 import type { Live } from './live.js';
 import {
   DocumentsPanel,
@@ -56,8 +57,20 @@ export function Register({
     name: [customer?.firstName, customer?.lastName].filter(Boolean).join(' '),
   };
 
+  /** Pop-up d'appairage d'un téléphone en afficheur client. */
+  const [pairing, setPairing] = useState(false);
+
   return (
     <main className="register" hidden={!active}>
+      {pairing && (
+        <DisplayPairingDialog
+          api={api}
+          live={live}
+          onClose={() => {
+            setPairing(false);
+          }}
+        />
+      )}
       <div className="workspace">
         <Catalog
           action={action}
@@ -209,6 +222,16 @@ export function Register({
           onClick={register.toggleHistory}
         >
           Ventes récentes
+        </button>
+        <button
+          aria-haspopup="dialog"
+          disabled={busy}
+          onClick={() => {
+            setPairing(true);
+          }}
+          type="button"
+        >
+          Afficheur client
         </button>
         <button
           aria-busy={action === 'closeRegister'}

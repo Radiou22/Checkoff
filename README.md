@@ -60,6 +60,12 @@ Chaque poste de caisse peut avoir son imprimante thermique USB de 80 mm (ESC/POS
 
 Après le paiement, la caisse **propose** le ticket (loi AGEC) : le bouton **Imprimer le ticket** l’envoie à l’imprimante de ce poste, choisie une fois et gardée dans le navigateur. Une réimpression sort marquée **DUPLICATA**. La caisse suit l’impression en temps réel ; si elle échoue, ou sans imprimante, le ticket PDF reste le dernier recours (téléchargement ou mail).
 
+### Afficheur client sur téléphone
+
+Le bouton **Afficheur client** de la caisse ouvre une pop-up avec un QR code. Le client le scanne avec l’appareil photo de son téléphone : la page `/afficheur` s’ouvre, sans connexion, et montre en direct les articles qui passent, le total, puis le remerciement et la monnaie rendue, comme l’afficheur client d’un supermarché. La pop-up indique quand le téléphone est relié ; **Dissocier les téléphones** coupe l’afficheur.
+
+Le téléphone doit joindre l’adresse de la caisse : une caisse ouverte sur `localhost` ne marche pas, il faut l’ouvrir avec l’adresse du poste sur le réseau ou en ligne. Voir [l’architecture](docs/architecture.md#afficheur-client).
+
 ## Mise en ligne
 
 Checkoff se met en ligne sur une VM gratuite (Oracle Cloud Always Free ou crédit DigitalOcean du GitHub Student Pack), avec le même `docker-compose.yml`. La pesée sur trackpad marche aussi en ligne : la caisse lit la balance sur le Mac de la personne connectée, lancée avec `SCALE_ORIGINS=https://<site de la caisse>`. Toutes les étapes sont dans [la mise en ligne](docs/mise-en-ligne.md).

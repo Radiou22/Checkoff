@@ -3,11 +3,13 @@ import { createParamDecorator, Injectable, SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { timingSafeEqual } from 'node:crypto';
 
-import type { Actor, Permission, PrinterIdentity } from '@checkoff/contracts';
+import type { Actor, DisplayIdentity, Permission, PrinterIdentity } from '@checkoff/contracts';
 import {
   actor,
   actorHeader,
   can,
+  displayHeader,
+  displayIdentity,
   DomainError,
   printerHeader,
   printerIdentity,
@@ -19,6 +21,7 @@ export type { Actor } from '@checkoff/contracts';
 
 interface Request {
   actor?: Actor;
+  display?: DisplayIdentity;
   headers: Partial<Record<string, string>>;
   printer?: PrinterIdentity;
 }
@@ -27,6 +30,17 @@ export const Public = () => SetMetadata('public', true);
 
 /** La route exige l'une des permissions données (voir rolePermissions dans les contrats). */
 export const Requires = (...permissions: Permission[]) => SetMetadata('permissions', permissions);
+
+/** Route de l'afficheur client : ouverte au seul jeton d'un téléphone appairé. */
+export const DisplayRoute = () => SetMetadata('display', true);
+
+export const CurrentDisplay = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext): DisplayIdentity => {
+    const display = ctx.switchToHttp().getRequest<Request>().display;
+    if (!display) throw new DomainError(401, 'auth_required', 'Authentification requise.');
+    return display;
+  },
+);
 
 /** Route de l'agent d'impression : ouverte au seul jeton d'un poste, fermée aux sessions. */
 export const PrinterAgent = () => SetMetadata('printerAgent', true);
@@ -71,6 +85,10 @@ export class AuthGuard implements CanActivate {
     const targets = [ctx.getHandler(), ctx.getClass()];
     if (this.reflector.getAllAndOverride<boolean>('public', targets)) return true;
     const request = ctx.switchToHttp().getRequest<Request>();
+    if (this.reflector.getAllAndOverride<boolean>('display', targets)) {
+      request.display = this.displayFromGateway(request.headers);
+      return true;
+    }
     if (this.reflector.getAllAndOverride<boolean>('printerAgent', targets)) {
       request.printer = this.printerFromGateway(request.headers);
       return true;
@@ -84,6 +102,15 @@ export class AuthGuard implements CanActivate {
     if (allowed && !allowed.some((permission) => can(role, permission)))
       throw new DomainError(403, 'permission_required', 'Ton rôle ne permet pas cette action.');
     return true;
+  }
+
+  private displayFromGateway(headers: Request['headers']): DisplayIdentity {
+    const decoded = this.trusted(headers)
+      ? displayIdentity.safeParse(decodeActor(headers[displayHeader]))
+      : null;
+    if (!decoded?.success)
+      throw new DomainError(401, 'display_required', 'Jeton d’afficheur client requis.');
+    return decoded.data;
   }
 
   private fromGateway(headers: Request['headers']): Actor {
