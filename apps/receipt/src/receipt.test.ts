@@ -250,6 +250,32 @@ function email(body: unknown, token = internalToken) {
   });
 }
 
+function escpos(body: unknown, token = internalToken) {
+  return fetch(`${url}/internal/receipt/escpos`, {
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', 'x-checkoff-internal': token },
+    method: 'POST',
+  });
+}
+
+describe('ticket pour l’imprimante thermique', () => {
+  it('rend le ticket ESC/POS d’une vente payée', async () => {
+    const response = await escpos(ticket());
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/octet-stream');
+    const bytes = [...new Uint8Array(await response.arrayBuffer())];
+    expect(bytes.slice(0, 2)).toEqual([0x1b, 0x40]);
+    expect(bytes.slice(-4)).toEqual([0x1d, 0x56, 66, 4]);
+  });
+
+  it('refuse une facture, une vente non payée ou un appel sans jeton', async () => {
+    const paid = ticket();
+    expect((await escpos({ ...paid, type: 'invoice' })).status).toBe(400);
+    expect((await escpos({ ...paid, sale: { ...paid.sale, paidAt: null } })).status).toBe(400);
+    expect((await escpos(paid, 'x'.repeat(40))).status).toBe(401);
+  });
+});
+
 describe('envoi des justificatifs par mail', () => {
   it('rend le PDF et l’envoie au client avec un Message-ID stable', async () => {
     const response = await email({
