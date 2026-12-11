@@ -227,6 +227,9 @@ export function checkoutApi(token: string) {
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'PUT', { quantity }),
     link: (id: string, code: null | string) =>
       json(sale, checkout(id) + '/loyalty-card', 'PUT', { code }),
+    logout: async () => {
+      await response('/auth/logout', 'POST');
+    },
     pay: (id: string, body: PaymentInput) => json(sale, checkout(id) + '/finalize', 'POST', body),
     pdf: async (id: string, type: DocumentType) => {
       const file = await response(document(id, type), 'GET');

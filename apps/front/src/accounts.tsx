@@ -1,13 +1,14 @@
 import type { SubmitEvent } from 'react';
 import { useEffect, useId, useRef, useState } from 'react';
 
-import type { User, UserUpdate } from '@checkoff/contracts';
-import { userInput, userUpdate } from '@checkoff/contracts';
+import type { Role, User, UserUpdate } from '@checkoff/contracts';
+import { assignableRoles, userInput, userUpdate } from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
 import { CloseButton, displayError, formText } from './components.js';
 import { Messages } from './register-panels.js';
+import { roleDetails } from './roles.js';
 
 type AccountsApi = Pick<
   ReturnType<typeof checkoutApi>,
@@ -15,17 +16,14 @@ type AccountsApi = Pick<
 >;
 type Action = 'create' | 'delete' | 'save';
 type Editor = 'create' | null | { id: string };
-type Role = User['role'];
-
-const roleLabels: Record<Role, string> = { admin: 'Administrateur', cashier: 'Caissier' };
 
 function byUsername(left: User, right: User): number {
   return left.username.localeCompare(right.username);
 }
 
 function describe(account: User): string {
-  const details = [roleLabels[account.role]];
-  if (account.builtIn) details.push('Compte principal');
+  const details = [roleDetails[account.role].label];
+  if (account.builtIn) details.push('Patron principal');
   if (account.active === false) details.push('Désactivé');
 
   return details.join(' · ');
@@ -84,10 +82,12 @@ function Segmented<T extends boolean | string>({
 
 export function AccountsPage({
   api,
+  currentRole,
   currentUserId,
   onExpired,
 }: Readonly<{
   api: AccountsApi;
+  currentRole: Role;
   currentUserId: string;
   onExpired: (message?: string) => void;
 }>) {
@@ -108,7 +108,12 @@ export function AccountsPage({
   const creating = editor === 'create';
   const editorOpen = creating || selected !== undefined;
   const isSelf = selected?.id === currentUserId;
-  const protectedAccess = selected?.builtIn === true || isSelf;
+  const assignable = assignableRoles(currentRole);
+  // Un gérant voit les comptes du patron et des gérants sans pouvoir les modifier.
+  const readOnly = selected !== undefined && !isSelf && !assignable.includes(selected.role);
+  const protectedAccess = selected?.builtIn === true || isSelf || readOnly;
+  const roleChoices =
+    selected && !assignable.includes(selected.role) ? [selected.role, ...assignable] : assignable;
   const busy = action !== null;
 
   const searchTerm = search.trim().toLowerCase();
@@ -308,14 +313,18 @@ export function AccountsPage({
             </div>
             {selected?.builtIn && (
               <p className="muted">
-                Compte administrateur principal : il reste administrateur et actif, et ne peut pas
-                être supprimé.
+                Compte du patron principal : il reste patron et actif, et ne peut pas être supprimé.
               </p>
             )}
             {isSelf && !selected.builtIn && (
               <p className="muted">
-                C’est ton compte : tu ne peux ni le désactiver, ni retirer tes droits, ni le
+                C’est ton compte : tu ne peux ni le désactiver, ni changer ton rôle, ni le
                 supprimer.
+              </p>
+            )}
+            {readOnly && (
+              <p className="muted">
+                Ce compte relève d’un rôle que tu ne gères pas : seul le patron peut le modifier.
               </p>
             )}
             <form
@@ -328,7 +337,7 @@ export function AccountsPage({
                 <input
                   autoComplete="off"
                   defaultValue={selected?.username ?? ''}
-                  disabled={busy}
+                  disabled={busy || readOnly}
                   maxLength={64}
                   minLength={3}
                   name="username"
@@ -339,7 +348,7 @@ export function AccountsPage({
                 {creating ? 'Mot de passe' : 'Nouveau mot de passe'}
                 <input
                   autoComplete="new-password"
-                  disabled={busy}
+                  disabled={busy || readOnly}
                   maxLength={128}
                   minLength={12}
                   name="password"
@@ -350,16 +359,23 @@ export function AccountsPage({
                   type="password"
                 />
               </label>
-              <Segmented
-                disabled={busy || protectedAccess}
-                label="Rôle"
-                onChange={setRole}
-                options={[
-                  { label: roleLabels.cashier, value: 'cashier' },
-                  { label: roleLabels.admin, value: 'admin' },
-                ]}
-                value={role}
-              />
+              <label className="field">
+                Rôle
+                <select
+                  disabled={busy || protectedAccess}
+                  onChange={(event) => {
+                    setRole(event.target.value as Role);
+                  }}
+                  value={role}
+                >
+                  {roleChoices.map((choice) => (
+                    <option key={choice} value={choice}>
+                      {roleDetails[choice].label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="muted">{roleDetails[role].summary}</p>
               {selected && (
                 <Segmented
                   disabled={busy || protectedAccess}
@@ -375,7 +391,7 @@ export function AccountsPage({
               <button
                 aria-busy={action === 'create' || action === 'save'}
                 className="primary"
-                disabled={busy}
+                disabled={busy || readOnly}
               >
                 {creating ? 'Créer le compte' : 'Enregistrer'}
               </button>

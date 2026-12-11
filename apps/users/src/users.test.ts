@@ -142,12 +142,12 @@ describe('service users', () => {
     expect(await errorCode(await login(credentials))).toBe('invalid_credentials');
   });
 
-  it('protège le compte administrateur principal et signale un compte inconnu', async () => {
+  it('protège le compte du patron principal et signale un compte inconnu', async () => {
     const page = (await (await users.request('/internal/users')).json()) as { items: User[] };
     const owner = page.items.find(({ role }) => role === 'admin');
     expect(owner).toMatchObject({ builtIn: true, username: admin.username });
 
-    const changes = [{ active: false }, { role: 'cashier' }];
+    const changes = [{ active: false }, { role: 'cashier' }, { role: 'manager' }];
     for (const body of changes) {
       const refused = await users.request(`/internal/users/${owner?.id ?? ''}`, {
         body,
@@ -159,6 +159,11 @@ describe('service users', () => {
       method: 'DELETE',
     });
     expect(await errorCode(removed)).toBe('built_in_account');
+
+    const found = await users.request(`/internal/users/${owner?.id ?? ''}`);
+    expect(await found.json()).toMatchObject({ builtIn: true, role: 'admin' });
+    const missing = await users.request('/internal/users/6e17c002-fd9d-4271-8204-a19aad5813bc');
+    expect(await errorCode(missing)).toBe('user_not_found');
 
     const empty = await users.request(`/internal/users/${owner?.id ?? ''}`, {
       body: {},

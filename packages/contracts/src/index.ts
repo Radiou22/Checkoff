@@ -20,7 +20,65 @@ export const username = z
   .toLowerCase()
   .regex(/^[a-z0-9][a-z0-9._-]{2,63}$/);
 
-export const role = z.enum(['admin', 'cashier']);
+/**
+ * Rôles des comptes du magasin. `admin` est le patron : tous les droits, dont la fiche magasin
+ * et les comptes de tous les rôles. Chaque rôle reçoit une liste de permissions.
+ */
+export const roles = [
+  'admin',
+  'manager',
+  'head_cashier',
+  'cashier',
+  'department_manager',
+  'stock_keeper',
+  'front_desk',
+  'accountant',
+] as const;
+
+export const role = z.enum(roles);
+
+export type Role = z.infer<typeof role>;
+
+export const permissions = [
+  'accounts:manage',
+  'articles:write',
+  'loyalty:create',
+  'loyalty:manage',
+  'reports:read',
+  'sales:read_all',
+  'sales:sell',
+  'stock:write',
+  'store:write',
+] as const;
+
+export type Permission = (typeof permissions)[number];
+
+const sellerPermissions = ['sales:sell', 'loyalty:create'] as const satisfies Permission[];
+
+export const rolePermissions: Readonly<Record<Role, readonly Permission[]>> = {
+  accountant: ['sales:read_all', 'reports:read'],
+  admin: permissions,
+  cashier: sellerPermissions,
+  department_manager: ['articles:write', 'stock:write'],
+  front_desk: ['loyalty:create', 'loyalty:manage', 'sales:read_all'],
+  head_cashier: [...sellerPermissions, 'loyalty:manage', 'reports:read', 'sales:read_all'],
+  manager: permissions.filter((permission) => permission !== 'store:write'),
+  stock_keeper: ['stock:write'],
+};
+
+export function can(role: Role, permission: Permission): boolean {
+  return rolePermissions[role].includes(permission);
+}
+
+/**
+ * Rôles qu'un compte peut attribuer, et donc comptes qu'il peut créer, modifier ou supprimer :
+ * le patron gère tous les comptes, le gérant ceux des employés, les autres aucun.
+ */
+export function assignableRoles(role: Role): readonly Role[] {
+  if (role === 'admin') return roles;
+  if (role === 'manager') return roles.filter((item) => item !== 'admin' && item !== 'manager');
+  return [];
+}
 
 export const name = z.string().trim().min(1).max(120);
 

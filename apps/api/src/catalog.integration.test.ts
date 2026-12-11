@@ -208,7 +208,7 @@ describe('suppression d’un article', () => {
       method: 'DELETE',
       token: cashier,
     });
-    expect(await errorCode(refused)).toBe('admin_required');
+    expect(await errorCode(refused)).toBe('permission_required');
 
     const removed = await api.request(`/api/articles/${code}`, { method: 'DELETE', token: admin });
     expect(removed.status).toBe(204);

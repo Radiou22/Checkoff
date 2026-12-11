@@ -17,7 +17,7 @@ import type {
   Sale,
   User,
 } from '@checkoff/contracts';
-import { calculate, DomainError } from '@checkoff/contracts';
+import { calculate, can, DomainError } from '@checkoff/contracts';
 
 export type Queryable = Pick<PoolClient, 'query'>;
 
@@ -188,8 +188,10 @@ export async function readSale(
   actor?: User,
   lock = false,
 ): Promise<SaleRow> {
-  const scope = actor?.role === 'cashier' ? ' AND s.cashier_id = $2' : '';
-  const values = actor?.role === 'cashier' ? [id, actor.id] : [id];
+  // Sans la permission de voir toutes les ventes, un compte ne lit que les siennes.
+  const own = actor !== undefined && !can(actor.role, 'sales:read_all');
+  const scope = own ? ' AND s.cashier_id = $2' : '';
+  const values = own ? [id, actor.id] : [id];
   const {
     rows: [row],
   } = await db.query<SaleRow>(

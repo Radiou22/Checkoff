@@ -1,6 +1,6 @@
 # Base de données
 
-PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `015`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
+PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `016`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
 
 Chaque table appartient à un seul service, qui est le seul à la lire et à l’écrire (voir [Architecture](architecture.md)). La migration `005-service-boundaries.sql` a fixé ces frontières :
 
@@ -24,6 +24,8 @@ La migration `015-account-management.sql` prépare la gestion des comptes par l�
 
 - `accounts.built_in` marque le compte administrateur créé au premier démarrage. Il ne peut être ni supprimé, ni désactivé, ni privé de ses droits. L’index partiel `accounts_single_built_in` garantit qu’un seul compte porte ce marqueur. Sur une base plus ancienne, le service users le pose au démarrage sur l’administrateur nommé `ADMIN_USERNAME`.
 - `accounts.deleted_at` marque un compte supprimé : les ventes gardent la référence de leur caissier. La contrainte d’unicité de `username` devient l’index partiel `accounts_username_live`, limité aux comptes non supprimés : le nom d’un compte supprimé peut servir à un nouveau compte.
+
+La migration `016-store-roles.sql` élargit la contrainte `accounts_role_check` aux huit rôles du magasin : `admin` (patron), `manager` (gérant), `head_cashier` (chef de caisse), `cashier`, `department_manager` (chef de rayon), `stock_keeper` (gestionnaire des stocks), `front_desk` (accueil) et `accountant` (comptable). Les comptes existants gardent leur rôle.
 
 La migration `006-payment-references.sql` ajoute `payment_attempts.reference` (unique, de la forme `PAY-` suivi de 12 caractères hexadécimaux). Les tentatives existantes reçoivent une référence dérivée de leur identifiant, et les ventes déjà payées la reçoivent dans `sales.payment`.
 

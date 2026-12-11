@@ -8,12 +8,18 @@ Le projet est réalisé dans le cadre de la majeure WebService (Expert Développ
 
 ## Utilisateurs
 
-| Profil            | Besoins                                                                                                                                                                                   |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Caissier          | Retrouver un article par GENCOD ou dans le catalogue, constituer le panier, encaisser, éditer le ticket ou la facture, associer une carte de fidélité. Il ne voit que ses propres ventes. |
-| Administrateur    | Tout ce que fait le caissier, plus la gestion des comptes, du catalogue, du stock, des cartes de fidélité et l’historique de toutes les ventes.                                           |
-| Client            | Recevoir son ticket ou sa facture par mail grâce à sa carte de fidélité. Il n’a pas de compte dans l’application.                                                                         |
-| Développeur tiers | Construire un autre client (application mobile, borne) à partir de la documentation Swagger.                                                                                              |
+| Profil             | Besoins                                                                                                                                                                                   |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Patron             | Tous les droits : comptes de tous les rôles, fiche magasin, catalogue, stock, cartes de fidélité, ventes et rapports de toutes les caisses.                                               |
+| Gérant             | Les droits du patron, sauf la fiche magasin. Il gère les comptes des employés, mais pas ceux du patron ni des gérants.                                                                    |
+| Chef de caisse     | Vendre, voir les ventes et les rapports de clôture de toutes les caisses, gérer les cartes de fidélité.                                                                                   |
+| Caissier           | Retrouver un article par GENCOD ou dans le catalogue, constituer le panier, encaisser, éditer le ticket ou la facture, associer une carte de fidélité. Il ne voit que ses propres ventes. |
+| Chef de rayon      | Tenir la base articles (prix, TVA, vente au poids, import Open Food Facts) et corriger le stock.                                                                                          |
+| Gestionnaire stock | Corriger le stock des articles.                                                                                                                                                           |
+| Accueil            | Gérer les cartes de fidélité et retrouver le ticket ou la facture d’une vente.                                                                                                            |
+| Comptable          | Consulter les ventes, tickets, factures et rapports de clôture, sans rien modifier.                                                                                                       |
+| Client             | Recevoir son ticket ou sa facture par mail grâce à sa carte de fidélité. Il n’a pas de compte dans l’application.                                                                         |
+| Développeur tiers  | Construire un autre client (application mobile, borne) à partir de la documentation Swagger.                                                                                              |
 
 ## Périmètre
 
@@ -29,6 +35,7 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 | US1.2 | administrateur | créer des comptes caissier et les désactiver                                              | contrôler qui peut encaisser      | M        |
 | US1.3 | administrateur | qu’une désactivation ou une déconnexion coupe l’accès immédiatement sur tous les serveurs | ne pas laisser de session ouverte | M        |
 | US1.4 | gérant         | que les essais de mot de passe soient limités                                             | résister au forçage des comptes   | S        |
+| US1.5 | patron         | donner à chaque compte un rôle du magasin (gérant, chef de caisse, comptable…)            | limiter chacun à son métier       | S        |
 
 #### E2 — Catalogue et stock
 
