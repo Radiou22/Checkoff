@@ -3,7 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { AddressInfo } from 'node:net';
 
 import { ArticlesModule } from '@checkoff/articles';
-import { actorHeader } from '@checkoff/contracts';
+import { actorHeader, printerHeader } from '@checkoff/contracts';
 import { PaymentModule } from '@checkoff/payment';
 import { internalHeader } from '@checkoff/service';
 import type { TestService as Service } from '@checkoff/service/testing';
@@ -68,7 +68,7 @@ export async function startApi(name: string, redisIndex: number): Promise<TestAp
 
   /**
    * Rejoue la passerelle Caddy : forward_auth vers users pour /api/* sauf la connexion, puis
-   * transmission de l'acteur et du secret interne à l'API. Un refus de users est renvoyé tel quel.
+   * transmission de l'acteur (ou de l'imprimante) et du secret interne à l'API. Un refus de users est renvoyé tel quel.
    */
   const request = async (path: string, { body, method = 'GET', token }: RequestOptions = {}) => {
     const headers = new Headers({ [internalHeader]: testEnvironment.INTERNAL_TOKEN });
@@ -78,7 +78,11 @@ export async function startApi(name: string, redisIndex: number): Promise<TestAp
         headers: { authorization, [internalHeader]: testEnvironment.INTERNAL_TOKEN },
       });
       if (!check.ok) return check;
-      headers.set(actorHeader, check.headers.get(actorHeader) ?? '');
+      // Un jeton d'imprimante donne une imprimante, une session un acteur : jamais les deux.
+      for (const header of [actorHeader, printerHeader]) {
+        const value = check.headers.get(header);
+        if (value) headers.set(header, value);
+      }
     }
     if (authorization) headers.set('authorization', authorization);
     if (body !== undefined) headers.set('content-type', 'application/json');

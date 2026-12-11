@@ -21,12 +21,14 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 
-import type { Actor, User, UserUpdate } from '@checkoff/contracts';
+import type { Actor, PrinterIdentity, User, UserUpdate } from '@checkoff/contracts';
 import {
   actorHeader,
   actor as actorSchema,
   DomainError,
   loginRequest,
+  printerHeader,
+  printerTokenPrefix,
   queryCursor,
   userInput,
   username as usernameSchema,
@@ -324,13 +326,6 @@ export class UsersService implements OnApplicationBootstrap {
     return result;
   }
 
-  /**
-   * Signature du jeton, puis session encore ouverte. La passerelle vérifie chaque requête : la
-   * session est gardée une minute dans Redis pour ne pas interroger PostgreSQL à chaque fois. Une
-   * déconnexion ou une désactivation remplace l'entrée par un marqueur de révocation, que le cache
-   * ne peut pas écraser (SET NX) : le jeton est refusé dès la requête suivante. Si Redis est
-   * indisponible, la vérification lit PostgreSQL.
-   */
   async verify(token: string): Promise<Actor> {
     let identity: Identity;
     try {
@@ -357,6 +352,30 @@ export class UsersService implements OnApplicationBootstrap {
       .set(key, JSON.stringify(actor), 'EX', sessionCacheSeconds, 'NX')
       .catch(() => null);
     return actor;
+  }
+
+  /**
+   * Signature du jeton, puis session encore ouverte. La passerelle vérifie chaque requête : la
+   * session est gardée une minute dans Redis pour ne pas interroger PostgreSQL à chaque fois. Une
+   * déconnexion ou une désactivation remplace l'entrée par un marqueur de révocation, que le cache
+   * ne peut pas écraser (SET NX) : le jeton est refusé dès la requête suivante. Si Redis est
+   * indisponible, la vérification lit PostgreSQL.
+   */
+  /** Imprimante dont le jeton de poste est valide et non révoqué. */
+  async verifyPrinter(token: string): Promise<PrinterIdentity> {
+    const {
+      rows: [printer],
+    } = await this.db.pool.query<PrinterIdentity>(
+      'SELECT id, name FROM printers WHERE token_hash=$1 AND revoked_at IS NULL',
+      [createHash('sha256').update(token).digest()],
+    );
+    if (!printer)
+      throw new DomainError(
+        401,
+        'invalid_printer_token',
+        'Jeton d’imprimante invalide ou révoqué.',
+      );
+    return printer;
   }
 
   private async endSessions(tx: Queryable, accountId: string): Promise<string[]> {
@@ -427,6 +446,13 @@ class UsersController {
   ) {
     const token = /^Bearer ([\w.-]+)$/i.exec(authorization ?? '')?.[1];
     if (!token) throw new DomainError(401, 'auth_required', 'Authentification requise.');
+    // Jeton d'un poste d'impression : l'imprimante passe dans son propre en-tête, jamais comme un
+    // acteur. L'API ne lui ouvre que les routes /api/print/*.
+    if (token.startsWith(printerTokenPrefix)) {
+      const printer = await this.users.verifyPrinter(token);
+      response.setHeader(printerHeader, Buffer.from(JSON.stringify(printer)).toString('base64url'));
+      return printer;
+    }
     const actor = await this.users.verify(token);
     response.setHeader(actorHeader, Buffer.from(JSON.stringify(actor)).toString('base64url'));
     return actor;

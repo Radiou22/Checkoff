@@ -134,10 +134,15 @@ export function Register({
             deliveries={register.deliveries}
             hasCard={Boolean(sale?.loyaltyCode)}
             invoiceIssued={register.invoiceIssued}
+            onChoosePrinter={register.choosePrinter}
             onDownload={register.download}
             onEmail={register.email}
+            onPrint={register.print}
             onToggleInvoice={register.toggleInvoice}
+            printers={register.printers}
+            printJob={register.printJob}
             showBillingForm={register.showBillingForm}
+            stationPrinter={register.stationPrinter}
           />
           {register.showBillingForm && (
             <BillingForm

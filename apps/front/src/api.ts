@@ -23,6 +23,9 @@ import {
   loyaltyCard,
   loyaltyResult,
   page,
+  printerCreated,
+  printers,
+  printJob,
   registerClosed,
   sale,
   saleSummary,
@@ -232,6 +235,7 @@ export function checkoutApi(token: string) {
     createAccount: (input: UserInput) => json(user, '/users', 'POST', input),
     createArticle: (input: ArticleCreate) => json(article, '/articles', 'POST', input),
     createCard: (input: LoyaltyInput) => json(loyaltyResult, '/loyalty-cards', 'POST', input),
+    createPrinter: (name: string) => json(printerCreated, '/printers', 'POST', { name }),
     deleteAccount: async (id: string) => {
       await response(account(id), 'DELETE');
     },
@@ -261,11 +265,18 @@ export function checkoutApi(token: string) {
     },
     previewArticle: (gencod: string) =>
       json(articlePreview, `/articles/${encodeURIComponent(gencod)}/preview`),
+    printers: () => json(printers, '/printers'),
+    /** Ticket de la vente envoyé à l'imprimante choisie ; les suivants sont des duplicatas. */
+    printTicket: (id: string, printerId: string) =>
+      json(printJob, checkout(id) + '/print', 'POST', { printerId }),
     queue: (id: string, type: DocumentType, recipientEmail?: string) =>
       json(delivery, document(id, type) + '/email', 'POST', { recipientEmail }),
     recent: () => json(page(saleSummary), '/checkouts'),
     removeLine: (id: string, code: string) =>
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
+    revokePrinter: async (id: string) => {
+      await response('/printers/' + encodeURIComponent(id), 'DELETE');
+    },
     scale: (onReading: (reading: ScaleReading) => void, signal: AbortSignal) =>
       readScale(onReading, signal, token),
     scanArticle: (gencod: string) => json(article, '/articles/scan', 'POST', { gencod }),

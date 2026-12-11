@@ -358,6 +358,9 @@ export const storeUpdate = storeIdentity.extend({ logo: storeLogo.nullable().opt
 
 export const receipt = z.object({ invoice: invoice.nullable(), sale, seller, type: documentType });
 
+/** Ticket ESC/POS demandé au service receipt : une réimpression porte la mention « DUPLICATA ». */
+export const escposTicket = z.strictObject({ duplicate: z.boolean(), receipt });
+
 /** Envoi d'un justificatif par mail, demandé par le job runner au service receipt. */
 export const receiptEmail = z.strictObject({
   messageId: z.string().regex(/^<[\w.-]+@[\w.-]+>$/u),
@@ -426,13 +429,61 @@ export const delivery = z.object({
   workerInstance: z.string().nullable(),
 });
 
+/** Imprimante thermique d'un poste de caisse, pilotée par son agent d'impression. */
+export const printer = z.object({
+  id: uuid,
+  lastSeenAt: date.nullable(),
+  name: z.string(),
+  /** L'agent s'est manifesté dans la dernière minute. */
+  online: z.boolean(),
+});
+
+/** Imprimantes du magasin, toutes renvoyées d'un coup : il y en a une par poste. */
+export const printers = z.array(printer);
+
+export const printerInput = z.strictObject({ name: z.string().trim().min(1).max(60) });
+
+/** Imprimante créée : le jeton du poste n'est renvoyé qu'ici, une seule fois. */
+export const printerCreated = z.object({ printer, token: z.string() });
+
+/** Imprimante authentifiée par la passerelle avec le jeton de son poste. */
+export const printerIdentity = z.object({ id: uuid, name: z.string() });
+
+export const printerHeader = 'x-checkoff-printer';
+
+/** Préfixe des jetons de poste d'impression, pour les distinguer des sessions à la passerelle. */
+export const printerTokenPrefix = 'ckp_';
+
+export const printRequest = z.strictObject({ printerId: uuid });
+
+/** Travail d'impression : `duplicate` est une réimpression, marquée « DUPLICATA ». */
+export const printJob = z.object({
+  createdAt: date,
+  error: z.string().nullable(),
+  finishedAt: date.nullable(),
+  id: uuid,
+  kind: z.enum(['ticket', 'duplicate']),
+  printerId: uuid,
+  saleId: uuid,
+  state: z.enum(['pending', 'sent', 'printed', 'failed']),
+});
+
+/** Résultat renvoyé par l'agent après avoir écrit le ticket sur l'imprimante. */
+export const printResult = z.strictObject({
+  /** Raison d'un échec, lue sur l'imprimante (plus de papier, capot ouvert…). */
+  error: z.string().trim().min(1).max(200).optional(),
+  state: z.enum(['printed', 'failed']),
+});
+
 /**
  * Évènements temps réel du flux `GET /api/events` (Server-Sent Events) : suivi d'un envoi de
- * justificatif et stock d'un article. Ils sont relayés par Redis pub/sub entre les réplicas.
+ * justificatif, stock d'un article et suivi d'une impression. Ils sont relayés par Redis pub/sub
+ * entre les réplicas.
  */
 export const liveEvent = z.discriminatedUnion('type', [
   z.object({ delivery, documentType, saleId: uuid, type: z.literal('delivery') }),
   z.object({ stock, type: z.literal('stock') }),
+  z.object({ job: printJob, type: z.literal('print') }),
 ]);
 
 /**
@@ -528,11 +579,23 @@ export type Delivery = z.infer<typeof delivery>;
 
 export type DocumentType = z.infer<typeof documentType>;
 
+export type EscposTicket = z.infer<typeof escposTicket>;
+
 export type Invoice = z.infer<typeof invoice>;
 
 export type ImportedArticle = z.infer<typeof importedArticle>;
 
 export type LiveEvent = z.infer<typeof liveEvent>;
+
+export type Printer = z.infer<typeof printer>;
+
+export type PrinterCreated = z.infer<typeof printerCreated>;
+
+export type PrinterIdentity = z.infer<typeof printerIdentity>;
+
+export type PrintJob = z.infer<typeof printJob>;
+
+export type PrintResult = z.infer<typeof printResult>;
 
 export type PaymentInput = z.infer<typeof paymentInput>;
 
