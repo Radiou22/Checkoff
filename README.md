@@ -29,6 +29,8 @@ Dans la caisse, active **Caméra**, autorise son accès et place le code-barres 
 
 Pour scanner un autre exemplaire du même article, retire le code-barres du cadre environ une seconde avant de le présenter à nouveau. Sur un autre appareil du réseau, le navigateur doit faire confiance au certificat HTTPS de la caisse pour accéder à sa caméra.
 
+Une douchette USB (lecteur de codes-barres) se branche sans réglage : elle se présente comme un clavier, tape le code puis appuie sur Entrée. Si le champ **Saisie du code-barres** a le focus, le code y est tapé et validé comme à la main. Sinon, la caisse reconnaît une rafale d’au moins 8 caractères tapés à moins de 50 ms d’intervalle et terminée par Entrée, et ajoute l’article sans rien d’autre à faire ; une saisie au clavier, plus lente, n’est jamais prise pour un scan. Une douchette 2D qui lit un lien GS1 Digital Link est aussi acceptée. Pendant la pesée ou le paiement, la douchette est ignorée hors des champs, comme la caméra. La caméra reste disponible en secours. Dans **Base articles**, un scan hors d’un champ ouvre l’article s’il existe déjà, sinon lance la recherche Open Food Facts ; une fiche en cours de saisie n’est jamais remplacée.
+
 ### Rôles du magasin
 
 Dans **Comptes**, le patron (le compte `ADMIN_USERNAME`) attribue à chaque compte l’un des huit rôles : patron, gérant, chef de caisse, caissier, chef de rayon, gestionnaire des stocks, accueil ou comptable. Chaque rôle ne voit que ses pages. Le gérant gère les comptes des employés. Voir [Rôles et permissions](docs/architecture.md#rôles-et-permissions).
