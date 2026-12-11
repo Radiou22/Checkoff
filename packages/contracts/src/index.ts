@@ -140,14 +140,21 @@ export const loyaltyBarcode = z
 
 const loyaltyEmail = z.string().trim().toLowerCase().pipe(email);
 const customerName = z.object({ firstName: name, lastName: name });
+const billingAddress = z.string().trim().max(240);
 
-export const loyaltyInput = z.strictObject({ ...customerName.shape, email: loyaltyEmail });
+/** Une adresse de facturation vide ou absente laisse la carte sans adresse. */
+export const loyaltyInput = z.strictObject({
+  ...customerName.shape,
+  billingAddress: billingAddress.nullable().optional(),
+  email: loyaltyEmail,
+});
 
 export const loyaltyCardDocument = customerName.extend({ code: loyaltyBarcode });
 
 export const loyaltyUpdate = loyaltyInput.partial({ firstName: true, lastName: true });
 
 export const loyaltyCard = z.object({
+  billingAddress: z.string().nullable(),
   code,
   email,
   firstName: name.nullable(),
@@ -178,7 +185,7 @@ export const payment = paymentInput.extend({
   reference: paymentReference.nullable(),
 });
 
-export const billingDetails = z.strictObject({ address: z.string().trim().min(1).max(240), name });
+export const billingDetails = z.strictObject({ address: billingAddress.min(1), name });
 
 export const invoice = billingDetails.extend({
   issuedAt: date,
@@ -219,7 +226,12 @@ export const sale = saleSummary.extend({
   invoiceIssued: z.boolean().optional(),
   lines: z.array(line),
   loyaltyCustomer: z
-    .object({ email, firstName: name.nullable(), lastName: name.nullable() })
+    .object({
+      billingAddress: z.string().nullable(),
+      email,
+      firstName: name.nullable(),
+      lastName: name.nullable(),
+    })
     .nullish(),
 });
 

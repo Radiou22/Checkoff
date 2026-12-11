@@ -16,6 +16,14 @@ interface Card {
   id: string;
 }
 
+const cardColumns = `code, email, first_name AS "firstName", last_name AS "lastName",
+  billing_address AS "billingAddress"`;
+
+/** Le formulaire envoie une chaîne vide pour une carte sans adresse de facturation. */
+function storedAddress(address: null | string | undefined): null | string {
+  return address || null;
+}
+
 export async function findCard(db: Queryable, code: string): Promise<Card | undefined> {
   const { rows } = await db.query<Card>(
     `SELECT c.id, c.code FROM loyalty_cards c
@@ -39,7 +47,7 @@ function duplicateEmail(): DomainError {
 export class LoyaltyService {
   constructor(private readonly db: Database) {}
 
-  async create({ email, firstName, lastName }: LoyaltyInput) {
+  async create({ billingAddress, email, firstName, lastName }: LoyaltyInput) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const leading = randomInt(1_000_000_000).toString().padStart(9, '0');
       const trailing = randomInt(1_000_000_000).toString().padStart(9, '0');
@@ -47,10 +55,11 @@ export class LoyaltyService {
 
       try {
         const { rowCount } = await this.db.pool.query(
-          `INSERT INTO loyalty_cards (code, email, first_name, last_name)
-           SELECT $1, $2, $3, $4 WHERE NOT EXISTS (SELECT 1 FROM loyalty_card_aliases WHERE code=$1)
+          `INSERT INTO loyalty_cards (code, email, first_name, last_name, billing_address)
+           SELECT $1, $2, $3, $4, $5
+           WHERE NOT EXISTS (SELECT 1 FROM loyalty_card_aliases WHERE code=$1)
            ON CONFLICT (code) DO NOTHING`,
-          [code, email, firstName, lastName],
+          [code, email, firstName, lastName, storedAddress(billingAddress)],
         );
         if (rowCount) return { code };
       } catch (error) {
@@ -67,7 +76,7 @@ export class LoyaltyService {
 
   async list(after?: string) {
     const { rows } = await this.db.pool.query<LoyaltyCard>(
-      `SELECT code, email, first_name AS "firstName", last_name AS "lastName"
+      `SELECT ${cardColumns}
        FROM loyalty_cards WHERE ($1::text IS NULL OR code > $1) ORDER BY code LIMIT 101`,
       [after ?? null],
     );
@@ -100,16 +109,24 @@ export class LoyaltyService {
     if (card) await this.db.pool.query('DELETE FROM loyalty_cards WHERE id=$1', [card.id]);
   }
 
-  async update(code: string, { email, firstName, lastName }: LoyaltyUpdate) {
+  async update(code: string, { billingAddress, email, firstName, lastName }: LoyaltyUpdate) {
     const card = await findCard(this.db.pool, code);
     if (!card) throw new DomainError(404, 'loyalty_card_not_found', 'Carte de fidélité inconnue.');
 
     try {
       const { rows } = await this.db.pool.query<LoyaltyCard>(
         `UPDATE loyalty_cards SET email=$2,
-           first_name=coalesce($3, first_name), last_name=coalesce($4, last_name)
-         WHERE id=$1 RETURNING code, email, first_name AS "firstName", last_name AS "lastName"`,
-        [card.id, email, firstName ?? null, lastName ?? null],
+           first_name=coalesce($3, first_name), last_name=coalesce($4, last_name),
+           billing_address=CASE WHEN $5 THEN $6 ELSE billing_address END
+         WHERE id=$1 RETURNING ${cardColumns}`,
+        [
+          card.id,
+          email,
+          firstName ?? null,
+          lastName ?? null,
+          billingAddress !== undefined,
+          storedAddress(billingAddress),
+        ],
       );
       const updated = rows[0];
       if (!updated)

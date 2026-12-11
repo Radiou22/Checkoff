@@ -46,6 +46,10 @@ export function Register({
     customer?.firstName && customer.lastName
       ? `${customer.firstName} ${customer.lastName}`
       : sale?.loyaltyCode;
+  const billingDefaults = {
+    address: customer?.billingAddress ?? '',
+    name: [customer?.firstName, customer?.lastName].filter(Boolean).join(' '),
+  };
 
   return (
     <main className="register" hidden={!active}>
@@ -130,7 +134,13 @@ export function Register({
             showBillingForm={register.showBillingForm}
           />
           {register.showBillingForm && (
-            <BillingForm busy={action === 'issue'} disabled={busy} submit={register.issue} />
+            <BillingForm
+              busy={action === 'issue'}
+              defaults={billingDefaults}
+              disabled={busy}
+              key={sale?.loyaltyCode ?? 'no-card'}
+              submit={register.issue}
+            />
           )}
         </section>
       )}

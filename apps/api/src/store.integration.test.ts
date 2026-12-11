@@ -76,6 +76,7 @@ it('gère la fiche magasin et conserve le logo et l’adresse du paiement sur le
       '013-loyalty-cards',
       '014-weighed-articles',
       '015-account-management',
+      '016-loyalty-billing-address',
     ]);
   } finally {
     await db.onApplicationShutdown();

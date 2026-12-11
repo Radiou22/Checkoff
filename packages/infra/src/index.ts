@@ -130,7 +130,8 @@ export const productColumns =
 export const saleColumns = `s.id, s.cashier_id AS "cashierId", s.created_at AS "createdAt", s.paid_at AS "paidAt",
   s.loyalty_id AS "loyaltyId", c.code AS "loyaltyCode", s.payment, s.seller,
   CASE WHEN c.id IS NOT NULL THEN jsonb_build_object(
-    'email', c.email, 'firstName', c.first_name, 'lastName', c.last_name
+    'email', c.email, 'firstName', c.first_name, 'lastName', c.last_name,
+    'billingAddress', c.billing_address
   ) END AS "loyaltyCustomer",
   s.checkout_started_at AS "checkoutStartedAt", s.checkout_attempt AS "checkoutAttempt"`;
 

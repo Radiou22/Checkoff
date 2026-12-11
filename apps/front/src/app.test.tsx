@@ -111,6 +111,7 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
     }
     if (path === '/api/loyalty-cards') {
       expect(input).toEqual({
+        billingAddress: '',
         email: 'client@example.test',
         firstName: 'Camille',
         lastName: 'Martin',
@@ -136,7 +137,12 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       current = {
         ...current,
         loyaltyCode: '98012345678901234567',
-        loyaltyCustomer: { email: 'client@example.test', firstName: 'Camille', lastName: 'Martin' },
+        loyaltyCustomer: {
+          billingAddress: '12 rue des Lilas, 75011 Paris',
+          email: 'client@example.test',
+          firstName: 'Camille',
+          lastName: 'Martin',
+        },
       };
       return Response.json(current);
     }
@@ -180,10 +186,10 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       });
     }
     if (path === checkout + '/invoice') {
-      expect(input).toEqual({ address: 'Paris', name: 'Client Test' });
+      expect(input).toEqual({ address: '12 rue des Lilas, 75011 Paris', name: 'Client Test' });
       current = { ...current, invoiceIssued: true };
       return Response.json({
-        address: 'Paris',
+        address: '12 rue des Lilas, 75011 Paris',
         issuedAt: date,
         name: 'Client Test',
         number: 1,
@@ -249,8 +255,12 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   fireEvent.click(screen.getByRole('button', { name: 'Préparer la facture' }));
   expect(screen.queryByRole('button', { name: 'Envoyer la facture' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Télécharger la facture' })).toBeNull();
-  fireEvent.change(screen.getByLabelText('Nom du client'), { target: { value: 'Client Test' } });
-  fireEvent.change(screen.getByLabelText('Adresse de facturation'), { target: { value: 'Paris' } });
+  const billingName = screen.getByLabelText<HTMLInputElement>('Nom du client');
+  expect(billingName.value).toBe('Camille Martin');
+  expect(screen.getByLabelText<HTMLInputElement>('Adresse postale de facturation').value).toBe(
+    '12 rue des Lilas, 75011 Paris',
+  );
+  fireEvent.change(billingName, { target: { value: 'Client Test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Émettre la facture' }));
   expect((await screen.findByRole('status')).textContent).toBe('Facture émise.');
   expect(calls).toContain('PUT ' + checkout + '/invoice');
@@ -495,12 +505,14 @@ it('refuse un GENCOD absent sans créer de fiche ni de panier', async () => {
 
 it('permet à un administrateur de gérer les cartes depuis la liste', async () => {
   const card = {
+    billingAddress: null,
     code: '98012345678901234567',
     email: 'client@example.test',
     firstName: 'Camille',
     lastName: 'Martin',
   };
   const newCard = {
+    billingAddress: '8 avenue Foch, 33000 Bordeaux',
     code: '98012345678901234568',
     email: 'alex@example.test',
     firstName: 'Alex',
@@ -521,6 +533,7 @@ it('permet à un administrateur de gérer les cartes depuis la liste', async () 
     if (url === path + '/' + card.code && init?.method === 'PATCH') {
       if (typeof init.body !== 'string') throw new Error('Données de carte absentes.');
       expect(JSON.parse(init.body)).toEqual({
+        billingAddress: '',
         email: card.email,
         firstName: 'Lou',
         lastName: card.lastName,
@@ -574,6 +587,9 @@ it('permet à un administrateur de gérer les cartes depuis la liste', async () 
   fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: newCard.firstName } });
   fireEvent.change(screen.getByLabelText('Nom'), { target: { value: newCard.lastName } });
   fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ALEX@example.test' } });
+  fireEvent.change(screen.getByLabelText('Adresse de facturation (facultative)'), {
+    target: { value: newCard.billingAddress },
+  });
   fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
   expect(await screen.findByRole('button', { name: /Alex Dubois/u })).toBeTruthy();
   expect(screen.getByText('Code ' + newCard.code)).toBeTruthy();

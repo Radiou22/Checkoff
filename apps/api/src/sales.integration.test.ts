@@ -164,6 +164,7 @@ describe('panier', () => {
     const code = await cardCode('ancienne-adresse@example.test');
     const cardPath = `/api/loyalty-cards/${code}`;
     const identity = {
+      billingAddress: '3 place du Marché, 69002 Lyon',
       email: 'NOUVELLE-ADRESSE@example.test',
       firstName: 'Lou',
       lastName: 'Dupont',
@@ -217,7 +218,11 @@ describe('panier', () => {
     expect(await errorCode(refused)).toBe('loyalty_card_already_linked');
 
     const current = (await accepted.json()) as Sale;
-    expect(current.loyaltyCustomer).toMatchObject({ firstName: 'Camille', lastName: 'Martin' });
+    expect(current.loyaltyCustomer).toMatchObject({
+      billingAddress: null,
+      firstName: 'Camille',
+      lastName: 'Martin',
+    });
     expect(await errorCode(await link(current.loyaltyCode))).toBe('loyalty_card_already_linked');
     const saved = await api.request(`/api/checkouts/${sale.id}`, { token: cashier });
     expect(await saved.json()).toMatchObject({ loyaltyCode: current.loyaltyCode });
