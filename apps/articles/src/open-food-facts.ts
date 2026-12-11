@@ -2,12 +2,18 @@ import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
-import type { Article, ArticlePreview, ImportedArticle } from '@checkoff/contracts';
+import type {
+  Article,
+  ArticlePreview,
+  ImportedArticle,
+  PriceSuggestion,
+} from '@checkoff/contracts';
 import { DomainError, gencodVariants } from '@checkoff/contracts';
 import { Database } from '@checkoff/infra';
 import { SharedRedis } from '@checkoff/service';
 
 import { findCatalogArticle, lockCatalogGencod, photoOf, StockClient } from './catalog.js';
+import { pricingFor } from './pricing.js';
 
 const fields = [
   'code',
@@ -105,7 +111,11 @@ function missing(): DomainError {
   );
 }
 
-function articleFromReference(barcode: string, reference: Reference): Article {
+function articleFromReference(
+  barcode: string,
+  reference: Reference,
+  pricing: PriceSuggestion,
+): Article {
   return {
     brand: reference.brand ?? 'Marque non renseignée',
     category: reference.category ?? 'Catégorie non renseignée',
@@ -113,8 +123,8 @@ function articleFromReference(barcode: string, reference: Reference): Article {
     imageUrl: photoOf(reference.details),
     name: reference.name,
     source: 'openfoodfacts',
-    unitPriceCents: null,
-    vatRateBps: null,
+    unitPriceCents: pricing.unitPriceCents,
+    vatRateBps: pricing.vatRateBps,
   };
 }
 
@@ -163,7 +173,11 @@ export class OpenFoodFactsService {
     }
 
     const reference = await this.referenceFor(current?.gencod ?? barcode);
-    const draft = articleFromReference(barcode, reference);
+    const draft = articleFromReference(
+      barcode,
+      reference,
+      await pricingFor(barcode, reference.details, this.redis),
+    );
 
     const article = await this.db.transaction(async (tx) => {
       await lockCatalogGencod(tx, barcode);
@@ -171,9 +185,17 @@ export class OpenFoodFactsService {
       if (existing) return existing;
 
       await tx.query(
-        `INSERT INTO catalog (gencod,name,brand,category,source,image_url)
-         VALUES ($1,$2,$3,$4,'openfoodfacts',$5)`,
-        [barcode, draft.name, draft.brand, draft.category, draft.imageUrl],
+        `INSERT INTO catalog (gencod,name,brand,category,source,image_url,unit_price_cents,vat_rate_bps)
+         VALUES ($1,$2,$3,$4,'openfoodfacts',$5,$6,$7)`,
+        [
+          barcode,
+          draft.name,
+          draft.brand,
+          draft.category,
+          draft.imageUrl,
+          draft.unitPriceCents,
+          draft.vatRateBps,
+        ],
       );
       await tx.query('UPDATE catalog_revision SET revision=revision+1');
       // Stock initialisé avant la validation, comme pour une création manuelle.
@@ -187,7 +209,12 @@ export class OpenFoodFactsService {
 
   async preview(barcode: string): Promise<ArticlePreview> {
     const reference = await this.referenceFor(barcode);
-    return { article: articleFromReference(barcode, reference), quantity: reference.quantity };
+    const pricing = await pricingFor(barcode, reference.details, this.redis);
+    return {
+      article: articleFromReference(barcode, reference, pricing),
+      pricing,
+      quantity: reference.quantity,
+    };
   }
 
   private async fetchProduct(barcode: string): Promise<Reference> {
