@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import type { Article, ArticlePatch, ArticlePreview } from '@checkoff/contracts';
@@ -64,12 +65,13 @@ it('préremplit une fiche scannée, la crée puis revient à l’ajout avec la c
   expect(api.previewArticle).toHaveBeenCalledWith(article.gencod);
   expect(screen.getByLabelText<HTMLInputElement>('Nom', { exact: true }).value).toBe(article.name);
   expect(screen.getByLabelText<HTMLInputElement>('Marque').value).toBe(article.brand);
-  expect(screen.getByLabelText<HTMLInputElement>('Prix TTC (€)').value).toBe('');
   expect(api.createArticle).not.toHaveBeenCalled();
   expect(onSaved).not.toHaveBeenCalled();
   // La caméra reste allumée, en pause, pendant la saisie de la fiche préremplie.
   expect(stop).not.toHaveBeenCalled();
 
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
+  expect(screen.getByLabelText<HTMLInputElement>('Prix TTC (€)').value).toBe('');
   fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '3,45' } });
   fireEvent.change(screen.getByLabelText('TVA (%)'), { target: { value: '5,5' } });
   fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
@@ -154,11 +156,13 @@ it('crée une fiche à partir d’une saisie manuelle dans la base articles', as
   fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
   fireEvent.click(screen.getByRole('button', { name: 'Saisie manuelle' }));
   fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: created.gencod } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
   fireEvent.change(screen.getByLabelText('Nom', { exact: true }), {
     target: { value: created.name },
   });
   fireEvent.change(screen.getByLabelText('Marque'), { target: { value: created.brand } });
   fireEvent.change(screen.getByLabelText('Catégorie'), { target: { value: created.category } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
   fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '0,20' } });
   fireEvent.change(screen.getByLabelText('TVA (%)'), { target: { value: '20' } });
   fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
@@ -210,6 +214,7 @@ it('affiche la photo Open Food Facts trouvée avec le GENCOD saisi sans l’envo
   expect(api.previewArticle).toHaveBeenCalledWith(article.gencod);
   expect(container.querySelector('.article-photo img')?.getAttribute('src')).toBe(photo);
 
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
   fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '1,99' } });
   fireEvent.change(screen.getByLabelText('TVA (%)'), { target: { value: '5,5' } });
   fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
@@ -274,7 +279,7 @@ it('demande une confirmation puis supprime l’article de la base', async () => 
   expect(onDeleted).toHaveBeenCalledWith(stocked.gencod);
 });
 
-it('garde un seul formulaire après plusieurs enregistrements de la fiche', async () => {
+it('repart de la fiche enregistrée à chaque nouvelle modification', async () => {
   const configured: Article = { ...article, unitPriceCents: 400, vatRateBps: 550 };
   const api = {
     createArticle: vi.fn(),
@@ -287,25 +292,33 @@ it('garde un seul formulaire après plusieurs enregistrements de la fiche', asyn
       }),
     ),
   };
-  render(
-    <ArticlesPage
-      api={api}
-      articles={[configured]}
-      onDeleted={vi.fn()}
-      onExpired={vi.fn()}
-      onSaved={vi.fn()}
-    />,
-  );
-  fireEvent.click(screen.getByRole('button', { name: /Produit importé/u }));
+  // Comme l'application : la liste reçoit la fiche enregistrée, qui sert à la modification suivante.
+  function Page() {
+    const [articles, setArticles] = useState([configured]);
+
+    return (
+      <ArticlesPage
+        api={api}
+        articles={articles}
+        onDeleted={vi.fn()}
+        onExpired={vi.fn()}
+        onSaved={(saved) => {
+          setArticles([saved]);
+        }}
+      />
+    );
+  }
+  render(<Page />);
 
   for (const price of ['4,50', '5']) {
+    fireEvent.click(screen.getByRole('button', { name: /Produit importé/u }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
     fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: price } });
     fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
     expect((await screen.findByRole('status')).textContent).toBe('Fiche article enregistrée.');
+    expect(screen.queryByRole('dialog')).toBeNull();
   }
 
-  expect(screen.getAllByRole('button', { name: 'Enregistrer la fiche' })).toHaveLength(1);
-  expect(screen.getAllByLabelText('Prix TTC (€)')).toHaveLength(1);
   expect(api.updateArticle).toHaveBeenCalledTimes(2);
   // Chaque enregistrement envoie la fiche affichée, à jour du précédent : l'API refuse ainsi une
   // modification faite entre-temps par quelqu'un d'autre.
@@ -377,6 +390,7 @@ it('n’enregistre pas une fiche sans changement et le signale en orange', async
     />,
   );
   fireEvent.click(screen.getByRole('button', { name: /Produit importé/u }));
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
   // Même valeur écrite autrement : ce n'est pas un changement.
   fireEvent.change(screen.getByLabelText('Prix TTC (€)'), { target: { value: '4,00' } });
   fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
@@ -409,12 +423,14 @@ it('crée un article vendu au poids avec un prix au kilo', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
   fireEvent.click(screen.getByRole('button', { name: 'Saisie manuelle' }));
   fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
   for (const [label, value] of [
     ['Nom', article.name],
     ['Marque', article.brand],
     ['Catégorie', article.category],
   ] as const)
     fireEvent.change(screen.getByLabelText(label, { exact: true }), { target: { value } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
 
   expect(screen.getByLabelText('Prix TTC (€)')).toBeTruthy();
   fireEvent.click(screen.getByLabelText(/Vendu au poids/u));

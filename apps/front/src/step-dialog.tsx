@@ -19,7 +19,7 @@ function focusTargets(container: HTMLElement): HTMLElement[] {
 /** Premier champ de l'étape, sinon son action principale. */
 function focusStep(container: HTMLElement): void {
   const target =
-    container.querySelector<HTMLElement>('.step-dialog-body :is(input, select, textarea)') ??
+    container.querySelector<HTMLElement>('.step-dialog-content :is(input, select, textarea)') ??
     container.querySelector<HTMLElement>('.step-dialog-footer .primary') ??
     container;
 
@@ -27,9 +27,10 @@ function focusStep(container: HTMLElement): void {
 }
 
 /**
- * Fenêtre modale découpée en étapes, sur le modèle de l'assistant de configuration de macOS :
- * étapes en haut à gauche, croix de fermeture en haut à droite, actions en bas à droite. Le fond
- * reste transparent mais bloque la page : le focus ne quitte pas la fenêtre tant qu'elle est ouverte.
+ * Fenêtre modale découpée en étapes, sur le modèle de l'assistant de configuration de macOS : un
+ * petit rond par étape en haut à gauche (l'étape en cours allongée), croix de fermeture en haut à
+ * droite, actions en bas à droite. Le fond assombri bloque la page : le focus ne quitte pas la
+ * fenêtre tant qu'elle est ouverte.
  */
 export function StepDialog({
   busy = false,
@@ -38,6 +39,7 @@ export function StepDialog({
   label,
   messages,
   onClose,
+  persistent,
   step,
   steps,
   title,
@@ -48,6 +50,8 @@ export function StepDialog({
   label: string;
   messages?: ReactNode;
   onClose?: () => void;
+  /** Contenu gardé monté d'une étape à l'autre (une caméra allumée, par exemple). */
+  persistent?: ReactNode;
   step: number;
   steps: readonly string[];
   title: string;
@@ -57,8 +61,14 @@ export function StepDialog({
 
   useEffect(() => {
     const opener = document.activeElement;
+    const root = document.documentElement;
+    const scrollable = root.scrollHeight > root.clientHeight;
+
+    root.classList.add('dialog-open');
+    root.classList.toggle('dialog-scrollbar', scrollable);
 
     return () => {
+      root.classList.remove('dialog-open', 'dialog-scrollbar');
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, []);
@@ -106,24 +116,25 @@ export function StepDialog({
         tabIndex={-1}
       >
         <div className="step-dialog-header">
-          <ol aria-label="Étapes" className="step-dialog-steps">
+          <ol
+            aria-label={`Étape ${String(step + 1)} sur ${String(steps.length)}`}
+            className="step-dialog-steps"
+          >
             {steps.map((name, index) => (
               <li
                 aria-current={index === step ? 'step' : undefined}
                 data-state={stepState(index, step)}
                 key={name}
+                title={name}
               >
-                <span aria-hidden="true" className="step-dialog-number">
-                  {index + 1}
-                </span>
-                {name}
+                <span className="visually-hidden">{name}</span>
               </li>
             ))}
           </ol>
           {onClose && <CloseButton disabled={busy} onClose={close} />}
         </div>
-        <div className="step-dialog-body" key={step}>
-          <div className="step-dialog-heading">
+        <div className="step-dialog-body">
+          <div className="step-dialog-heading" key={`heading:${String(step)}`}>
             <h2 id={titleId}>{title}</h2>
             {description && (
               <p className="muted" id={`${titleId}-description`}>
@@ -132,7 +143,11 @@ export function StepDialog({
             )}
           </div>
           {messages}
-          {children}
+          {persistent}
+          {/* Clé par étape : les champs d'une étape ne reprennent pas les valeurs de la précédente. */}
+          <div className="step-dialog-content" key={`content:${String(step)}`}>
+            {children}
+          </div>
         </div>
       </div>
     </div>

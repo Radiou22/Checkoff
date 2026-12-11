@@ -21,8 +21,9 @@ const delivery: Delivery = {
 };
 
 function currentStep(): null | string | undefined {
-  return screen.getByRole('list', { name: 'Étapes' }).querySelector('[aria-current="step"]')
-    ?.textContent;
+  return screen
+    .getByRole('list', { name: /^Étape \d sur \d$/u })
+    .querySelector('[aria-current="step"]')?.textContent;
 }
 
 it('indique l’étape courante et se ferme par la croix ou Échap, sauf pendant une action', () => {
@@ -34,7 +35,9 @@ it('indique l’étape courante et se ferme par la croix ou Échap, sauf pendant
   );
 
   expect(screen.getByRole('dialog', { name: 'Essai' })).toBeTruthy();
-  expect(currentStep()).toBe('2Deux');
+  expect(document.documentElement.classList.contains('dialog-open')).toBe(true);
+  expect(currentStep()).toBe('Deux');
+  expect(screen.getByRole('list', { name: 'Étape 2 sur 2' })).toBeTruthy();
   expect(document.activeElement).toBe(screen.getByLabelText('Champ'));
 
   fireEvent.keyDown(screen.getByLabelText('Champ'), { key: 'Escape' });
@@ -48,6 +51,9 @@ it('indique l’étape courante et se ferme par la croix ou Échap, sauf pendant
   );
   fireEvent.keyDown(screen.getByLabelText('Champ'), { key: 'Escape' });
   expect(onClose).toHaveBeenCalledTimes(2);
+
+  cleanup();
+  expect(document.documentElement.classList.contains('dialog-open')).toBe(false);
 });
 
 it('crée une carte en gardant la saisie d’une étape à l’autre', () => {
@@ -65,12 +71,12 @@ it('crée une carte en gardant la saisie d’une étape à l’autre', () => {
   };
   const { rerender } = render(<CardDialog {...props} code="" />);
 
-  expect(currentStep()).toBe('1Identité');
+  expect(currentStep()).toBe('Identité');
   fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: 'Camille' } });
   fireEvent.change(screen.getByLabelText('Nom'), { target: { value: 'Martin' } });
   fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
 
-  expect(currentStep()).toBe('2Coordonnées');
+  expect(currentStep()).toBe('Coordonnées');
   fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'client@example.com' } });
   fireEvent.click(screen.getByRole('button', { name: 'Retour' }));
   expect(screen.getByLabelText<HTMLInputElement>('Prénom').value).toBe('Camille');
@@ -86,7 +92,7 @@ it('crée une carte en gardant la saisie d’une étape à l’autre', () => {
   });
 
   rerender(<CardDialog {...props} code={code} />);
-  expect(currentStep()).toBe('3Carte');
+  expect(currentStep()).toBe('Carte');
   expect(screen.getByText('Code ' + code)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Télécharger la carte' }));
   fireEvent.click(screen.getByRole('button', { name: 'Associer à la vente' }));
@@ -119,11 +125,11 @@ it('imprime le ticket ou l’envoie, puis passe à l’étape suivante si l’ac
   await waitFor(() => {
     expect(onEmail).toHaveBeenCalledOnce();
   });
-  expect(currentStep()).toBe('1Remise');
+  expect(currentStep()).toBe('Remise');
 
   fireEvent.click(screen.getByRole('button', { name: /Imprimer le ticket/u }));
   expect(await screen.findByText('Ticket prêt à imprimer')).toBeTruthy();
-  expect(currentStep()).toBe('2Ticket');
+  expect(currentStep()).toBe('Ticket');
 });
 
 it('émet la facture en deux étapes puis propose son téléchargement et son envoi', () => {
@@ -153,7 +159,7 @@ it('émet la facture en deux étapes puis propose son téléchargement et son en
   expect(onIssue).toHaveBeenCalledWith({ address: '12 rue des Lilas', name: 'Client Test' });
 
   rerender(<InvoiceDialog {...props} delivery={delivery} issued />);
-  expect(currentStep()).toBe('3Facture');
+  expect(currentStep()).toBe('Facture');
   fireEvent.click(screen.getByRole('button', { name: 'Vérifier l’envoi de la facture' }));
   expect(onEmail).toHaveBeenCalledOnce();
 });
