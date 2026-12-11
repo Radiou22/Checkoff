@@ -341,14 +341,11 @@ ul {
 }
 
 /*
- * Toute la hauteur de la carte : la photo garde le même retrait sur les deux axes dans les coins de
- * la carte, quelle que soit la longueur du nom affiché à côté.
+ * Carrée, en haut de la carte : sa hauteur suit sa largeur quelle que soit la longueur du nom, et
+ * son coin supérieur garde le même retrait sur les deux axes.
  */
 .article-visual {
-  align-self: stretch;
   width: 6rem;
-  min-height: 6rem;
-  aspect-ratio: auto;
   border-radius: var(--control-radius);
   font-size: 2rem;
 }
@@ -370,9 +367,10 @@ ul {
 .article-card {
   display: grid;
   grid-template-columns: minmax(0, 6rem) minmax(0, 1fr);
-  align-items: center;
+  align-items: start;
   gap: 1rem;
-  min-height: 8.5rem;
+  /* Photo et marges exactement : le coin inférieur de la photo reste concentrique à la carte. */
+  min-height: calc(6rem + 2 * var(--panel-padding) + 2px);
 }
 
 .article-card h2 {
