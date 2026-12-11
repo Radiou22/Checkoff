@@ -3,8 +3,8 @@ import { createParamDecorator, Injectable, SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { timingSafeEqual } from 'node:crypto';
 
-import type { Actor } from '@checkoff/contracts';
-import { actor, actorHeader, DomainError } from '@checkoff/contracts';
+import type { Actor, Permission } from '@checkoff/contracts';
+import { actor, actorHeader, can, DomainError } from '@checkoff/contracts';
 import { required } from '@checkoff/infra';
 import { internalHeader } from '@checkoff/service';
 
@@ -17,7 +17,8 @@ interface Request {
 
 export const Public = () => SetMetadata('public', true);
 
-export const Admin = () => SetMetadata('admin', true);
+/** La route exige l'une des permissions données (voir rolePermissions dans les contrats). */
+export const Requires = (...permissions: Permission[]) => SetMetadata('permissions', permissions);
 
 export const CurrentActor = createParamDecorator((_data: unknown, ctx: ExecutionContext): Actor => {
   const actor = ctx.switchToHttp().getRequest<Request>().actor;
@@ -38,8 +39,8 @@ function decodeActor(encoded: string | undefined): unknown {
  * Garde de l'API publique. L'authentification est faite par la passerelle : Caddy fait vérifier
  * le jeton Bearer par le service users (forward_auth), puis transmet l'acteur dans l'en-tête
  * x-checkoff-actor avec le secret interne. L'API n'accepte cet en-tête qu'avec ce secret, ce qui
- * empêche un appel direct de se faire passer pour un utilisateur. Les routes @Admin() exigent
- * ensuite le rôle admin.
+ * empêche un appel direct de se faire passer pour un utilisateur. Une route @Requires(...) exige
+ * ensuite que le rôle de l'acteur ait l'une des permissions demandées.
  */
 @Injectable()
 export class AuthGuard implements CanActivate {
@@ -52,12 +53,13 @@ export class AuthGuard implements CanActivate {
     if (this.reflector.getAllAndOverride<boolean>('public', targets)) return true;
     const request = ctx.switchToHttp().getRequest<Request>();
     request.actor = this.fromGateway(request.headers);
-    if (
-      this.reflector.getAllAndOverride<boolean>('admin', targets) &&
-      request.actor.role !== 'admin'
-    ) {
-      throw new DomainError(403, 'admin_required', 'Droits administrateur requis.');
-    }
+    const allowed = this.reflector.getAllAndOverride<Permission[] | undefined>(
+      'permissions',
+      targets,
+    );
+    const { role } = request.actor;
+    if (allowed && !allowed.some((permission) => can(role, permission)))
+      throw new DomainError(403, 'permission_required', 'Ton rôle ne permet pas cette action.');
     return true;
   }
 

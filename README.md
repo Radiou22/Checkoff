@@ -29,6 +29,10 @@ Dans la caisse, active **Caméra**, autorise son accès et place le code-barres 
 
 Pour scanner un autre exemplaire du même article, retire le code-barres du cadre environ une seconde avant de le présenter à nouveau. Sur un autre appareil du réseau, le navigateur doit faire confiance au certificat HTTPS de la caisse pour accéder à sa caméra.
 
+### Rôles du magasin
+
+Dans **Comptes**, le patron (le compte `ADMIN_USERNAME`) attribue à chaque compte l’un des huit rôles : patron, gérant, chef de caisse, caissier, chef de rayon, gestionnaire des stocks, accueil ou comptable. Chaque rôle ne voit que ses pages. Le gérant gère les comptes des employés. Voir [Rôles et permissions](docs/architecture.md#rôles-et-permissions).
+
 ### Vente au poids et balance trackpad
 
 Dans **Base articles**, cocher **Vendu au poids** : le prix saisi est au kilo et le stock est en grammes. À la caisse, choisir ou scanner l’article ouvre le panneau **Pesée** à la place du pavé numérique. Sur un Mac à trackpad Force Touch, lancer la balance avec .NET 11 :

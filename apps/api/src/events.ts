@@ -19,7 +19,7 @@ import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
 
 import type { Actor, LiveEvent, PublishedEvent } from '@checkoff/contracts';
-import { publishedEvent, uuid } from '@checkoff/contracts';
+import { can, publishedEvent, uuid } from '@checkoff/contracts';
 import { eventsChannel, fromEnvInt, revokedSessionsChannel } from '@checkoff/infra';
 import { SharedRedis } from '@checkoff/service';
 
@@ -43,9 +43,11 @@ function parse(message: string): unknown {
   }
 }
 
-/** Un caissier ne suit que ses propres ventes ; les administrateurs voient tout. */
+/** Un vendeur ne suit que ses propres ventes ; les rôles qui voient toutes les ventes, tout. */
 function visible(stream: Stream, { cashierId }: PublishedEvent): boolean {
-  return cashierId === null || stream.actor.role === 'admin' || cashierId === stream.actor.id;
+  return (
+    cashierId === null || can(stream.actor.role, 'sales:read_all') || cashierId === stream.actor.id
+  );
 }
 
 /**
