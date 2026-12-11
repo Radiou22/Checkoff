@@ -1,7 +1,8 @@
 :4173 {
 	root * /srv
 	header {
-		Content-Security-Policy "default-src 'self'; img-src 'self' data: https://images.openfoodfacts.org; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'"
+		# connect-src : la caisse lit aussi la balance trackpad du Mac qui l’affiche (127.0.0.1:5899).
+		Content-Security-Policy "default-src 'self'; img-src 'self' data: https://images.openfoodfacts.org; connect-src 'self' http://127.0.0.1:5899; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'"
 		X-Content-Type-Options nosniff
 		Referrer-Policy same-origin
 	}
