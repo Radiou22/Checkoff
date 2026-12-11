@@ -4,6 +4,7 @@ import type {
   ArticleCreate,
   ArticlePatch,
   BillingDetails,
+  DisplayView,
   DocumentType,
   LiveEvent,
   LoyaltyInput,
@@ -17,6 +18,8 @@ import {
   article,
   articlePreview,
   delivery,
+  displayPairing,
+  displayView,
   errorEnvelope,
   invoice,
   liveEvent,
@@ -214,6 +217,25 @@ function events(
   );
 }
 
+/**
+ * Flux de l'afficheur client (téléphone appairé) : la vente en cours de la caisse, à chaque
+ * changement. Le jeton d'afficheur part dans l'en-tête, comme celui d'une session.
+ */
+export function followDisplay(
+  token: string,
+  onView: (view: DisplayView) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  return stream(
+    token,
+    '/api/display/events',
+    displayView,
+    onView,
+    signal,
+    'L’afficheur ne joint pas la caisse.',
+  );
+}
+
 export function checkoutApi(token: string) {
   const { all, json, response } = http(token);
   return {
@@ -254,6 +276,8 @@ export function checkoutApi(token: string) {
     logout: async () => {
       await response('/auth/logout', 'POST');
     },
+    /** Nouveau téléphone pour l'afficheur client de cette caisse (QR code). */
+    pairDisplay: () => json(displayPairing, '/displays', 'POST'),
     pay: (id: string, body: PaymentInput) => json(sale, checkout(id) + '/finalize', 'POST', body),
     pdf: async (id: string, type: DocumentType) => {
       const file = await response(document(id, type), 'GET');
@@ -274,6 +298,9 @@ export function checkoutApi(token: string) {
     status: (id: string, type: DocumentType) => json(delivery, document(id, type) + '/email'),
     stock: (gencod: string) => json(stock, '/stock/' + encodeURIComponent(gencod)),
     store: () => json(storeProfile, '/store'),
+    unpairDisplays: async () => {
+      await response('/displays', 'DELETE');
+    },
     updateAccount: (id: string, changes: UserUpdate) => json(user, account(id), 'PATCH', changes),
     updateArticle: (gencod: string, input: ArticlePatch) =>
       json(article, '/articles/' + encodeURIComponent(gencod), 'PATCH', input),
