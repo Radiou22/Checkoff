@@ -45,15 +45,18 @@ Poser un doigt légèrement sur le trackpad et appuyer sur Entrée, puis poser l
 
 ### Imprimante de tickets
 
-La caisse imprime le ticket sur une imprimante thermique USB de 80 mm (ESC/POS). Sur le poste de caisse, lancer avec .NET 11 :
+Chaque poste de caisse peut avoir son imprimante thermique USB de 80 mm (ESC/POS), pilotée par un petit agent C# qui tourne sur le poste. L’agent n’écoute aucun port : il ouvre un flux sortant vers Checkoff et reçoit les tickets à imprimer. La conception est décrite dans [l’impression des tickets](docs/impression-tickets.md).
 
-```sh
-dotnet run -c Release --project tools/receipt-printer
-```
+1. Un gestionnaire déclare l’imprimante dans **Paramètres > Imprimantes de tickets** et copie son jeton (`ckp_…`), affiché une seule fois.
+2. Sur le poste, avec .NET 11 :
 
-Sans réglage, c’est une **imprimante virtuelle** : chaque ticket est enregistré dans `tickets/` (fichier `.bin` tel qu’envoyé à l’imprimante et aperçu `.txt`), pour travailler sans le matériel. Avec l’imprimante, `PRINTER_TARGET=cups:NomDeLImprimante` (macOS, Linux) ou `PRINTER_TARGET=/dev/usb/lp0` (Linux). Voir [tools/receipt-printer](tools/receipt-printer/README.md).
+   ```sh
+   PRINTER_TOKEN=ckp_… CHECKOFF_CA_FILE=caddy-root.crt dotnet run -c Release --project tools/receipt-printer
+   ```
 
-Après le paiement, le ticket part aussitôt à l’imprimante ; le bouton **Imprimer le ticket** le réimprime. Si l’imprimante ne répond pas, la vente reste encaissée : le bouton télécharge alors le ticket PDF, en dernier recours, qui peut aussi être envoyé par mail.
+   Sans `PRINTER_TARGET`, c’est une **imprimante virtuelle** : chaque ticket est enregistré dans `tickets/` (`.bin` tel qu’envoyé à l’imprimante, aperçu `.txt`), pour travailler sans le matériel. Voir [tools/receipt-printer](tools/receipt-printer/README.md).
+
+Après le paiement, la caisse **propose** le ticket (loi AGEC) : le bouton **Imprimer le ticket** l’envoie à l’imprimante de ce poste, choisie une fois et gardée dans le navigateur. Une réimpression sort marquée **DUPLICATA**. La caisse suit l’impression en temps réel ; si elle échoue, ou sans imprimante, le ticket PDF reste le dernier recours (téléchargement ou mail).
 
 ## Mise en ligne
 
