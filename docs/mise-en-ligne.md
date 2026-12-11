@@ -4,7 +4,7 @@ Checkoff tourne en ligne avec le même `docker-compose.yml` qu’en local : pass
 
 ## Hébergement retenu
 
-Grégory David n’a pas mis son VPS à disposition du projet. L’équipe passe donc par une offre gratuite, au choix :
+L’équipe passe par une offre gratuite, au choix :
 
 | Solution                                                              | Coût                                             | En ligne      | Quand l’utiliser                  |
 | --------------------------------------------------------------------- | ------------------------------------------------ | ------------- | --------------------------------- |
