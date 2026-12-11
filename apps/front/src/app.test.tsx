@@ -468,6 +468,7 @@ it('ajoute le code caméra une seule fois tant qu’il reste visible et libère 
 
   await act(() => vi.advanceTimersByTimeAsync(1800));
   expect(request.mock.calls.filter(([path]) => path === lineUrl)).toHaveLength(1);
+  expect(screen.getByText('Ajouté : ' + product.name).closest('[aria-live=polite]')).toBeTruthy();
 
   readBarcode.mockReturnValue(null);
   await act(() => vi.advanceTimersByTimeAsync(1000));
@@ -478,6 +479,55 @@ it('ajoute le code caméra une seule fois tant qu’il reste visible et libère 
   fireEvent.click(screen.getByRole('button', { name: /Encaisser 4,80/u }));
   expect(track.stop).toHaveBeenCalledOnce();
   expect(screen.queryByRole('switch', { name: 'Caméra' })).toBeNull();
+});
+
+it('affiche dans une alerte le refus d’un code lu par la caméra', async () => {
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles' || (path === '/api/checkouts' && init?.method === 'GET')) {
+      return Response.json({ items: [], nextAfter: null });
+    }
+    if (path === '/api/articles/scan') {
+      return Response.json(
+        {
+          error: {
+            code: 'article_not_found',
+            message: 'Ce GENCOD est absent de la base articles.',
+          },
+        },
+        { status: 404 },
+      );
+    }
+    throw new Error('Unexpected request: ' + path);
+  });
+
+  readBarcode.mockReturnValue(item.gencod);
+  vi.stubGlobal('fetch', request);
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      getUserMedia: vi.fn(async () => ({ getTracks: () => [], getVideoTracks: () => [] })),
+    },
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  render(<App />);
+  signIn();
+
+  const camera = await screen.findByRole('switch', { name: 'Caméra' });
+  vi.useFakeTimers({ toFake: ['clearInterval', 'performance', 'setInterval'] });
+  camera.focus();
+  fireEvent.click(camera);
+  await screen.findByText(/Place un seul code-barres/u);
+  await act(() => vi.advanceTimersByTimeAsync(180));
+
+  const alert = screen.getByRole('alertdialog', { name: 'Code refusé' });
+  expect(alert.textContent).toContain('Ce GENCOD est absent de la base articles.');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(document.documentElement.classList.contains('dialog-open')).toBe(true);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Reprendre le scan' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(document.documentElement.classList.contains('dialog-open')).toBe(false);
+  expect(document.activeElement).toBe(camera);
 });
 
 it('refuse un GENCOD absent sans créer de fiche ni de panier', async () => {

@@ -6,7 +6,7 @@ import { articleCreate, articleFields, gencod, gencodVariants } from '@checkoff/
 
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
-import { CameraScanner } from './camera-scanner.js';
+import { cameraOutcome, CameraScanner } from './camera-scanner.js';
 import { displayError, formText, ProductPhoto, tenderedCents, unitPrice } from './components.js';
 import { ManagementList } from './management-list.js';
 import { productCode } from './product-code.js';
@@ -183,9 +183,11 @@ export function ArticlesPage({
     setValues(valuesOf(next && typeof next === 'object' ? next.article : undefined));
   }
 
+  /** `report` reçoit le message d'erreur à la place de la fenêtre (la caméra l'affiche elle-même). */
   async function run(
     nextAction: NonNullable<typeof action>,
-    work: () => Promise<void>,
+    work: () => Promise<unknown>,
+    report: (message: string) => void = setError,
   ): Promise<boolean> {
     if (locked.current) return false;
 
@@ -198,7 +200,7 @@ export function ArticlesPage({
       return true;
     } catch (error_) {
       if (error_ instanceof ApiError && error_.status === 401) onExpired();
-      else setError(displayError(error_));
+      else report(displayError(error_));
 
       return false;
     } finally {
@@ -207,29 +209,29 @@ export function ArticlesPage({
     }
   }
 
-  function lookup(code: null | string): Promise<boolean> {
-    return run('lookup', async () => {
-      if (!code) throw new Error('Ce code ne contient pas de GENCOD de 8 à 14 chiffres.');
+  /** Cherche le produit sur Open Food Facts et ouvre sa fiche préremplie ; renvoie son nom. */
+  async function findProduct(code: null | string): Promise<string> {
+    if (!code) throw new Error('Ce code ne contient pas de GENCOD de 8 à 14 chiffres.');
 
-      setLookupCode(code);
-      const [, alternate] = gencodVariants(code);
-      const existing =
-        articles.find((item) => item.gencod === code) ??
-        articles.find((item) => item.gencod === alternate);
-      // On reste sur l'ajout pour scanner aussitôt un autre article.
-      if (existing) {
-        setLookupCode('');
-        throw new Error(`L’article existe déjà dans la base : ${existing.name}.`);
-      }
+    setLookupCode(code);
+    const [, alternate] = gencodVariants(code);
+    const existing =
+      articles.find((item) => item.gencod === code) ??
+      articles.find((item) => item.gencod === alternate);
+    // On reste sur l'ajout pour scanner aussitôt un autre article.
+    if (existing) {
+      setLookupCode('');
+      throw new Error(`L’article existe déjà dans la base : ${existing.name}.`);
+    }
 
-      const preview = await api.previewArticle(code);
-      setEditor({ article: preview.article, draft: true, quantity: preview.quantity ?? undefined });
-      setValues(valuesOf(preview.article));
-      setStep(1);
-      setNotice(
-        'Fiche préremplie. Vérifie les informations et complète le prix et la TVA avant d’enregistrer.',
-      );
-    });
+    const preview = await api.previewArticle(code);
+    setEditor({ article: preview.article, draft: true, quantity: preview.quantity ?? undefined });
+    setValues(valuesOf(preview.article));
+    setStep(1);
+    setNotice(
+      'Fiche préremplie. Vérifie les informations et complète le prix et la TVA avant d’enregistrer.',
+    );
+    return preview.article.name;
   }
 
   /** Premier pas de l'ajout : recherche Open Food Facts, ou GENCOD de la saisie manuelle. */
@@ -238,7 +240,7 @@ export function ArticlesPage({
     const code = gencod.safeParse(formText(new FormData(event.currentTarget), 'gencod').trim());
 
     if (editor === 'lookup') {
-      void lookup(code.success ? code.data : null);
+      void run('lookup', () => findProduct(code.success ? code.data : null));
       return;
     }
 
@@ -413,7 +415,12 @@ export function ArticlesPage({
         <div className="step-dialog-persistent" hidden={editor !== 'lookup'}>
           <CameraScanner
             includeQr
-            onCode={(value) => lookup(productCode(value))}
+            onCode={(value) =>
+              cameraOutcome(
+                (work, report) => run('lookup', work, report),
+                () => findProduct(productCode(value)),
+              )
+            }
             paused={busy || editor !== 'lookup'}
           />
         </div>

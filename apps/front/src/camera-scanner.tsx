@@ -1,7 +1,43 @@
+import circleCheck from '@iconify-icons/lucide/circle-check';
+import { Icon } from '@iconify/react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+import { AlertDialog } from './step-dialog.js';
 
 const scanIntervalMs = 180;
 const repeatDelayMs = 900;
+const toastMs = 1800;
+
+/**
+ * Suite donnée à un code lu : ce qui a été pris en compte, la raison d'un refus, ou rien quand la
+ * page était occupée.
+ */
+export type ScanOutcome =
+  | { label: string; status: 'accepted' }
+  | { message: string; status: 'rejected' }
+  | { status: 'skipped' };
+
+/**
+ * Lance une action de scan avec le `run` d'une page, en récupérant son message d'erreur au lieu de
+ * l'afficher dans la page : la caméra le présente elle-même.
+ */
+export async function cameraOutcome(
+  run: (work: () => Promise<void>, report: (message: string) => void) => Promise<unknown>,
+  work: () => Promise<string>,
+): Promise<ScanOutcome> {
+  let outcome: ScanOutcome = { status: 'skipped' };
+
+  await run(
+    async () => {
+      outcome = { label: await work(), status: 'accepted' };
+    },
+    (message) => {
+      outcome = { message, status: 'rejected' };
+    },
+  );
+
+  return outcome;
+}
 
 function cameraError(error: unknown): string {
   if (error instanceof DOMException) {
@@ -31,12 +67,13 @@ function openAudio(): AudioContext | null {
   }
 }
 
-function beep(audio: AudioContext): void {
+/** Bip aigu pour un code accepté, grave pour un refus. */
+function beep(audio: AudioContext, frequency: number): void {
   const tone = audio.createOscillator();
   const volume = audio.createGain();
   const now = audio.currentTime;
 
-  tone.frequency.value = 880;
+  tone.frequency.value = frequency;
   volume.gain.setValueAtTime(0.1, now);
   volume.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
   tone.connect(volume).connect(audio.destination);
@@ -48,17 +85,36 @@ export function CameraScanner({
   includeQr = false,
   onCode,
   paused,
-}: Readonly<{ includeQr?: boolean; onCode: (code: string) => Promise<boolean>; paused: boolean }>) {
+}: Readonly<{
+  includeQr?: boolean;
+  onCode: (code: string) => Promise<ScanOutcome>;
+  paused: boolean;
+}>) {
   const [status, setStatus] = useState<'off' | 'ready' | 'starting'>('off');
   const [error, setError] = useState('');
+  const [rejection, setRejection] = useState('');
+  const [toast, setToast] = useState<null | { id: number; label: string }>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<AudioContext | null>(null);
   const acceptCode = useRef<null | typeof onCode>(null);
   const enabled = status !== 'off';
 
   useLayoutEffect(() => {
-    acceptCode.current = paused ? null : onCode;
-  }, [onCode, paused]);
+    // Rien n'est lu tant que l'alerte d'un refus attend d'être fermée.
+    acceptCode.current = paused || rejection ? null : onCode;
+  }, [onCode, paused, rejection]);
+
+  useEffect(() => {
+    if (!toast) return;
+
+    const timer = setTimeout(() => {
+      setToast(null);
+    }, toastMs);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [toast]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -107,9 +163,19 @@ export function CameraScanner({
       pending = true;
 
       void result
-        .then((added) => {
+        .then((outcome) => {
           pending = false;
-          if (added && !lifetime.signal.aborted && audio?.state === 'running') beep(audio);
+          if (lifetime.signal.aborted || outcome.status === 'skipped') return;
+
+          const sound = audio?.state === 'running' ? audio : null;
+          if (outcome.status === 'accepted') {
+            if (sound) beep(sound, 880);
+            setToast({ id: now, label: outcome.label });
+          } else {
+            if (sound) beep(sound, 220);
+            setToast(null);
+            setRejection(outcome.message);
+          }
         })
         .catch(fail);
     }
@@ -170,6 +236,7 @@ export function CameraScanner({
   function toggle(): void {
     if (enabled) {
       setStatus('off');
+      setToast(null);
       return;
     }
 
@@ -210,6 +277,14 @@ export function CameraScanner({
             {/* Le flux de visée est muet et ne contient aucune piste audio. */}
             <video aria-hidden="true" muted playsInline ref={videoRef} />
             {status === 'ready' && <div aria-hidden="true" className="camera-guide" />}
+            <div aria-live="polite" className="camera-toast-region">
+              {toast && (
+                <p className="camera-toast" key={toast.id}>
+                  <Icon aria-hidden="true" className="camera-toast-icon" icon={circleCheck} />
+                  {toast.label}
+                </p>
+              )}
+            </div>
           </div>
           {status === 'starting' ? (
             <p className="muted" role="status">
@@ -228,6 +303,16 @@ export function CameraScanner({
         <p className="camera-error" role="alert">
           {error}
         </p>
+      )}
+      {rejection && (
+        <AlertDialog
+          action="Reprendre le scan"
+          message={rejection}
+          onClose={() => {
+            setRejection('');
+          }}
+          title="Code refusé"
+        />
       )}
     </div>
   );

@@ -22,6 +22,8 @@ import {
 
 import type { checkoutApi } from './api.js';
 import { ApiError, downloadPdf } from './api.js';
+import type { ScanOutcome } from './camera-scanner.js';
+import { cameraOutcome } from './camera-scanner.js';
 import {
   displayError,
   displayPrice,
@@ -129,7 +131,12 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       setError(delivery.lastError ?? 'Le justificatif n’a pas pu être envoyé.');
   });
 
-  async function run(nextAction: RegisterAction, work: () => Promise<void>): Promise<boolean> {
+  /** `report` reçoit le message d'erreur à la place de la page (la caméra l'affiche elle-même). */
+  async function run(
+    nextAction: RegisterAction,
+    work: () => Promise<unknown>,
+    report: (message: string) => void = setError,
+  ): Promise<boolean> {
     if (locked.current) return false;
     locked.current = true;
     setAction(nextAction);
@@ -140,7 +147,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       return true;
     } catch (error_) {
       if (error_ instanceof ApiError && error_.status === 401) exit();
-      else setError(displayError(error_));
+      else report(displayError(error_));
 
       return false;
     } finally {
@@ -214,10 +221,11 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     if (focusEntry) entryRef.current?.focus();
   }
 
-  async function addByCode(code: string, fromCamera = false): Promise<void> {
+  /** Ajoute l'article ou associe la carte lus, et renvoie ce qui a été pris en compte. */
+  async function addByCode(code: string, fromCamera = false): Promise<string> {
     if (loyaltyBarcode.safeParse(code).success) {
       await linkCard(code, !fromCamera);
-      return;
+      return 'Carte de fidélité associée';
     }
     if (!gencod.safeParse(code).success) {
       throw new Error('Saisis un code-barres d’article ou de carte de fidélité.');
@@ -232,6 +240,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     }
 
     await add(article, !fromCamera);
+    return article.soldByWeight ? `À peser : ${article.name}` : `Ajouté : ${article.name}`;
   }
 
   async function reload(id: string): Promise<void> {
@@ -447,8 +456,11 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
 
     scan,
 
-    scanFromCamera: (code: string): Promise<boolean> => {
-      return run('camera', () => addByCode(code, true));
+    scanFromCamera: (code: string): Promise<ScanOutcome> => {
+      return cameraOutcome(
+        (work, report) => run('camera', work, report),
+        () => addByCode(code, true),
+      );
     },
 
     selected,

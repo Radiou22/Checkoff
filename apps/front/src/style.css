@@ -32,7 +32,7 @@
    * Rayon de tout ce qui peut se loger dans le coin d'un conteneur : boutons, champs, bandeaux,
    * photos. Les conteneurs en déduisent le leur (retrait réel + ce rayon) : arcs concentriques.
    */
-  --control-radius: 0.65rem;
+  --control-radius: 0.5rem;
   --panel-padding: clamp(1rem, 1.5vw, 1.5rem);
   --page-gutter: clamp(1rem, 3vw, 2.5rem);
 }
@@ -194,7 +194,7 @@ ul {
 }
 .app-nav a {
   padding: 0.65rem 0.9rem;
-  border-radius: 0.55rem;
+  border-radius: var(--control-radius);
   color: var(--accent-ink);
   font-weight: 650;
   text-decoration: none;
@@ -458,6 +458,48 @@ ul {
 }
 .camera-preview[data-square='true'] .camera-guide {
   inset: 10%;
+}
+/* Confirmation d'un code accepté, posée en bas de l'image sans masquer le cadre de visée. */
+.camera-toast-region {
+  position: absolute;
+  inset: auto 0.75rem 0.75rem;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.camera-toast {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  padding: 0.5rem 0.9rem 0.5rem 0.7rem;
+  border-radius: 999px;
+  color: #fff;
+  background: rgb(24 24 27 / 86%);
+  font-size: 0.875rem;
+  font-weight: 600;
+  animation: camera-toast 1.8s ease-out forwards;
+}
+.camera-toast-icon {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--banner-success);
+}
+@keyframes camera-toast {
+  from {
+    opacity: 0;
+    transform: translateY(0.4rem);
+  }
+  12%,
+  85% {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+  }
 }
 .keypad {
   display: grid;
@@ -1199,7 +1241,20 @@ button[aria-busy='true'] {
     transform: translateX(0.75rem);
   }
 }
+/* Alerte : plus étroite qu'une fenêtre à étapes, icône d'erreur au-dessus du titre. */
+.alert-dialog {
+  width: min(28rem, 100%);
+  min-height: 0;
+}
+.alert-dialog-icon {
+  justify-self: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  color: var(--danger);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .camera-toast,
   .step-dialog,
   .step-dialog-heading > *,
   .step-dialog-content,

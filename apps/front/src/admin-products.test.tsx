@@ -327,7 +327,7 @@ it('repart de la fiche enregistrée à chaque nouvelle modification', async () =
   ]);
 });
 
-it('signale à la caméra un article déjà en base puis accepte le code suivant', async () => {
+it('signale dans une alerte un article déjà en base puis accepte le code suivant', async () => {
   const other: Article = { ...article, gencod: '3017620422003', name: 'Pâte à tartiner' };
   const api = {
     createArticle: vi.fn(),
@@ -342,8 +342,8 @@ it('signale à la caméra un article déjà en base puis accepte le code suivant
     },
   });
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
-  const codes = [article.gencod, other.gencod];
-  createBarcodeReader.mockReturnValue(() => codes.shift() ?? null);
+  let visible = article.gencod;
+  createBarcodeReader.mockReturnValue(() => visible);
 
   render(
     <ArticlesPage
@@ -360,10 +360,21 @@ it('signale à la caméra un article déjà en base puis accepte le code suivant
   await screen.findByText(/Place le QR code/u);
 
   await act(() => vi.advanceTimersByTimeAsync(180));
-  expect(screen.getByRole('alert').textContent).toBe(
-    'L’article existe déjà dans la base : Produit importé.',
-  );
+  const alert = screen.getByRole('alertdialog', { name: 'Code refusé' });
+  expect(alert.textContent).toContain('L’article existe déjà dans la base : Produit importé.');
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Reprendre le scan' }));
+  expect(screen.queryByRole('alert')).toBeNull();
+
+  // Rien n'est lu tant que l'alerte reste ouverte.
+  visible = other.gencod;
+  await act(() => vi.advanceTimersByTimeAsync(360));
   expect(api.previewArticle).not.toHaveBeenCalled();
+
+  // Échap ne ferme que l'alerte : la fenêtre d'ajout reste ouverte derrière.
+  fireEvent.keyDown(alert, { key: 'Escape' });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(document.documentElement.classList.contains('dialog-open')).toBe(true);
 
   await act(() => vi.advanceTimersByTimeAsync(180));
   expect(api.previewArticle).toHaveBeenCalledWith(other.gencod);
