@@ -130,6 +130,7 @@ it('propose les justificatifs et suit l’envoi en attente', () => {
       invoiceIssued
       onDownload={onDownload}
       onEmail={onEmail}
+      onPrint={vi.fn()}
       onToggleInvoice={onToggleInvoice}
       showBillingForm={false}
     />,

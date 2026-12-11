@@ -133,6 +133,7 @@ export function Register({
             invoiceIssued={register.invoiceIssued}
             onDownload={register.download}
             onEmail={register.email}
+            onPrint={register.print}
             onToggleInvoice={register.toggleInvoice}
             showBillingForm={register.showBillingForm}
           />

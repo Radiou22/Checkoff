@@ -48,6 +48,7 @@ export type RegisterAction =
   | 'issue'
   | 'newSale'
   | 'pay'
+  | 'print'
   | 'resume'
   | 'scan'
   | 'weigh'
@@ -250,11 +251,18 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     }
     setSale(result);
     setPanel(null);
-    setNotice(
-      result.payment?.changeCents
-        ? 'Monnaie à rendre : ' + displayPrice(result.payment.changeCents)
-        : 'Vente encaissée.',
-    );
+    const paid = result.payment?.changeCents
+      ? 'Monnaie à rendre : ' + displayPrice(result.payment.changeCents)
+      : 'Vente encaissée.';
+    setNotice(paid);
+    // Le ticket part aussitôt à l'imprimante du poste. Sans imprimante, la vente reste encaissée :
+    // le ticket se télécharge ou s'envoie depuis les justificatifs.
+    try {
+      await api.print(result.id);
+      setNotice(paid + ' Ticket imprimé.');
+    } catch {
+      setNotice(paid + ' Ticket non imprimé : imprimante injoignable.');
+    }
   }
 
   function pay(): void {
@@ -416,6 +424,21 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
 
     pending,
 
+    /** Réimpression : l'imprimante du poste, sinon le ticket PDF téléchargé en dernier recours. */
+    print: (): void => {
+      if (!sale) return;
+      void run('print', async () => {
+        try {
+          await api.print(sale.id);
+          setNotice('Ticket imprimé.');
+        } catch (error_) {
+          if (error_ instanceof ApiError) throw error_;
+          downloadPdf(await api.pdf(sale.id, 'ticket'), `ticket-${sale.id}.pdf`);
+          setNotice(`${displayError(error_)} Ticket PDF téléchargé.`);
+        }
+      });
+    },
+
     recent,
 
     resume: (): void => {
@@ -426,7 +449,6 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     sale,
 
     scan,
-
     scanFromCamera: (code: string): Promise<boolean> => {
       return run('camera', () => addByCode(code, true));
     },

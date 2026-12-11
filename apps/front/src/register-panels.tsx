@@ -226,6 +226,7 @@ export function DocumentsPanel({
   invoiceIssued,
   onDownload,
   onEmail,
+  onPrint,
   onToggleInvoice,
   showBillingForm,
 }: Readonly<{
@@ -236,11 +237,15 @@ export function DocumentsPanel({
   invoiceIssued: boolean;
   onDownload: (type: DocumentType) => void;
   onEmail: (type: DocumentType) => void;
+  onPrint: () => void;
   onToggleInvoice: () => void;
   showBillingForm: boolean;
 }>) {
   return (
     <div className="actions">
+      <button aria-busy={action === 'print'} disabled={busy} onClick={onPrint}>
+        Imprimer le ticket
+      </button>
       <button
         aria-busy={action === 'download:ticket'}
         disabled={busy}
