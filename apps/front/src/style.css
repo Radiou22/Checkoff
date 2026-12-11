@@ -1311,3 +1311,130 @@ html.dialog-open.dialog-scrollbar {
 .step-dialog-body > .segmented button {
   flex: 1;
 }
+
+.printer-list {
+  display: grid;
+  gap: 0.5rem;
+  list-style: none;
+  margin: 1rem 0;
+  padding: 0;
+}
+
+.printer-list li {
+  align-items: center;
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: 1fr auto auto;
+}
+
+/* Pop-up d'appairage de l'afficheur client. */
+.dialog-backdrop {
+  align-items: center;
+  background: rgb(0 0 0 / 45%);
+  display: grid;
+  inset: 0;
+  justify-items: center;
+  padding: 1rem;
+  position: fixed;
+  z-index: 20;
+}
+
+.dialog {
+  max-height: 100%;
+  max-width: 26rem;
+  overflow: auto;
+  width: 100%;
+}
+
+.dialog-head {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.qr-code {
+  display: block;
+  margin: 1rem auto;
+  width: min(16rem, 100%);
+}
+
+.display-state {
+  font-weight: 600;
+  text-align: center;
+}
+
+.display-state.connected {
+  color: var(--success, #1b7f3b);
+}
+
+/* Afficheur client, sur le téléphone du client. */
+.customer-display {
+  display: grid;
+  gap: 1rem;
+  grid-template-rows: auto 1fr auto auto;
+  margin: 0 auto;
+  max-width: 40rem;
+  min-height: 100dvh;
+  padding: 1.25rem;
+}
+
+.customer-display.idle {
+  align-content: center;
+  grid-template-rows: none;
+  text-align: center;
+}
+
+.customer-display h1 {
+  margin: 0;
+}
+
+.display-welcome {
+  align-self: center;
+  font-size: 2rem;
+  text-align: center;
+}
+
+.display-lines {
+  align-content: start;
+  display: grid;
+  gap: 0.75rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.display-lines li {
+  display: grid;
+  gap: 0 1rem;
+  grid-template-columns: 1fr auto;
+}
+
+.display-lines .muted {
+  grid-column: 1;
+}
+
+.display-lines strong {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+
+.display-total {
+  border-top: 2px solid currentcolor;
+  display: flex;
+  font-size: 1.5rem;
+  justify-content: space-between;
+  margin: 0;
+  padding-top: 0.75rem;
+}
+
+.display-thanks {
+  font-size: 1.25rem;
+  margin: 0;
+  text-align: center;
+}
+
+.display-offline {
+  color: var(--danger, #b3261e);
+  margin: 0.25rem 0 0;
+}

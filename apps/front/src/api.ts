@@ -4,6 +4,7 @@ import type {
   ArticleCreate,
   ArticlePatch,
   BillingDetails,
+  DisplayView,
   DocumentType,
   LiveEvent,
   LoyaltyInput,
@@ -17,12 +18,17 @@ import {
   article,
   articlePreview,
   delivery,
+  displayPairing,
+  displayView,
   errorEnvelope,
   invoice,
   liveEvent,
   loyaltyCard,
   loyaltyResult,
   page,
+  printerCreated,
+  printers,
+  printJob,
   registerClosed,
   sale,
   saleSummary,
@@ -214,6 +220,25 @@ function events(
   );
 }
 
+/**
+ * Flux de l'afficheur client (téléphone appairé) : la vente en cours de la caisse, à chaque
+ * changement. Le jeton d'afficheur part dans l'en-tête, comme celui d'une session.
+ */
+export function followDisplay(
+  token: string,
+  onView: (view: DisplayView) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  return stream(
+    token,
+    '/api/display/events',
+    displayView,
+    onView,
+    signal,
+    'L’afficheur ne joint pas la caisse.',
+  );
+}
+
 export function checkoutApi(token: string) {
   const { all, json, response } = http(token);
   return {
@@ -232,6 +257,7 @@ export function checkoutApi(token: string) {
     createAccount: (input: UserInput) => json(user, '/users', 'POST', input),
     createArticle: (input: ArticleCreate) => json(article, '/articles', 'POST', input),
     createCard: (input: LoyaltyInput) => json(loyaltyResult, '/loyalty-cards', 'POST', input),
+    createPrinter: (name: string) => json(printerCreated, '/printers', 'POST', { name }),
     deleteAccount: async (id: string) => {
       await response(account(id), 'DELETE');
     },
@@ -254,6 +280,8 @@ export function checkoutApi(token: string) {
     logout: async () => {
       await response('/auth/logout', 'POST');
     },
+    /** Nouveau téléphone pour l'afficheur client de cette caisse (QR code). */
+    pairDisplay: () => json(displayPairing, '/displays', 'POST'),
     pay: (id: string, body: PaymentInput) => json(sale, checkout(id) + '/finalize', 'POST', body),
     pdf: async (id: string, type: DocumentType) => {
       const file = await response(document(id, type), 'GET');
@@ -261,11 +289,18 @@ export function checkoutApi(token: string) {
     },
     previewArticle: (gencod: string) =>
       json(articlePreview, `/articles/${encodeURIComponent(gencod)}/preview`),
+    printers: () => json(printers, '/printers'),
+    /** Ticket de la vente envoyé à l'imprimante choisie ; les suivants sont des duplicatas. */
+    printTicket: (id: string, printerId: string) =>
+      json(printJob, checkout(id) + '/print', 'POST', { printerId }),
     queue: (id: string, type: DocumentType, recipientEmail?: string) =>
       json(delivery, document(id, type) + '/email', 'POST', { recipientEmail }),
     recent: () => json(page(saleSummary), '/checkouts'),
     removeLine: (id: string, code: string) =>
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
+    revokePrinter: async (id: string) => {
+      await response('/printers/' + encodeURIComponent(id), 'DELETE');
+    },
     scale: (onReading: (reading: ScaleReading) => void, signal: AbortSignal) =>
       readScale(onReading, signal, token),
     scanArticle: (gencod: string) => json(article, '/articles/scan', 'POST', { gencod }),
@@ -274,6 +309,9 @@ export function checkoutApi(token: string) {
     status: (id: string, type: DocumentType) => json(delivery, document(id, type) + '/email'),
     stock: (gencod: string) => json(stock, '/stock/' + encodeURIComponent(gencod)),
     store: () => json(storeProfile, '/store'),
+    unpairDisplays: async () => {
+      await response('/displays', 'DELETE');
+    },
     updateAccount: (id: string, changes: UserUpdate) => json(user, account(id), 'PATCH', changes),
     updateArticle: (gencod: string, input: ArticlePatch) =>
       json(article, '/articles/' + encodeURIComponent(gencod), 'PATCH', input),

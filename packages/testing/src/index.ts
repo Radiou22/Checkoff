@@ -78,7 +78,8 @@ export interface PdfStub {
 }
 
 /**
- * Remplace le microservice receipt : vérifie le jeton interne et répond un PDF minimal.
+ * Remplace le microservice receipt : vérifie le jeton interne et répond un PDF minimal, ou un
+ * ticket ESC/POS minimal sur la route de l'imprimante.
  * Le rendu réel est testé dans apps/receipt.
  */
 export async function startPdfStub(): Promise<PdfStub> {
@@ -92,6 +93,13 @@ export async function startPdfStub(): Promise<PdfStub> {
         return;
       }
       payloads.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      if (request.url === '/internal/receipt/escpos') {
+        // Ticket ESC/POS minimal : initialisation de l'imprimante puis coupe.
+        response
+          .writeHead(200, { 'content-type': 'application/octet-stream' })
+          .end(Buffer.from([0x1b, 0x40, 0x1d, 0x56, 66, 4]));
+        return;
+      }
       response.writeHead(200, { 'content-type': 'application/pdf' }).end('%PDF-1.7 test');
     });
   });

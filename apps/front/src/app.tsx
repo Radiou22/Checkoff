@@ -11,6 +11,7 @@ import type { Live } from './live.js';
 import { createLive, follow } from './live.js';
 import { LoyaltyCardsPage } from './loyalty-cards.js';
 import { currentPage, pagesFor, usePage } from './navigation.js';
+import { PrinterSettings } from './printer-settings.js';
 import { Register } from './register.js';
 import { roleDetails } from './roles.js';
 import { SalesPage } from './sales-page.js';
@@ -175,7 +176,12 @@ export function App() {
               onExpired={exit}
             />
           )}
-          {visiblePage === '/parametres' && <StoreSettings api={connection.api} onExpired={exit} />}
+          {visiblePage === '/parametres' && (
+            <>
+              <StoreSettings api={connection.api} onExpired={exit} />
+              <PrinterSettings api={connection.api} onExpired={exit} />
+            </>
+          )}
         </>
       ) : (
         <main>

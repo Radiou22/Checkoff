@@ -1,4 +1,10 @@
-import type { DocumentType, PaymentInput, SaleSummary } from '@checkoff/contracts';
+import type {
+  DocumentType,
+  PaymentInput,
+  Printer,
+  PrintJob,
+  SaleSummary,
+} from '@checkoff/contracts';
 
 import { displayPrice, formText } from './components.js';
 import type { RegisterAction } from './use-register.js';
@@ -157,16 +163,64 @@ export function HistoryPanel({
 }
 
 export function DocumentsPanel({
+  action,
   busy,
   invoiceIssued,
+  onChoosePrinter,
   onOpen,
+  onPrint,
+  printers,
+  printJob,
+  stationPrinter,
 }: Readonly<{
+  action?: null | RegisterAction;
   busy: boolean;
   invoiceIssued: boolean;
+  onChoosePrinter: (id: string) => void;
   onOpen: (type: DocumentType) => void;
+  onPrint: () => void;
+  printers: readonly Printer[];
+  printJob: null | PrintJob;
+  stationPrinter: string;
 }>) {
+  const station = printers.find((item) => item.id === stationPrinter);
+  const waiting = printJob?.state === 'pending' || printJob?.state === 'sent';
   return (
     <div className="actions">
+      {printers.length > 0 && (
+        <>
+          {/* Un poste, une imprimante : le choix reste dans ce navigateur. */}
+          {(printers.length > 1 || !station) && (
+            <label className="field">
+              Imprimante de ce poste
+              <select
+                disabled={busy}
+                onChange={(event) => {
+                  onChoosePrinter(event.target.value);
+                }}
+                value={station?.id ?? ''}
+              >
+                <option disabled value="">
+                  Choisir…
+                </option>
+                {printers.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                    {item.online ? '' : ' (hors ligne)'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button
+            aria-busy={action === 'print' || waiting}
+            disabled={busy || !station || waiting}
+            onClick={onPrint}
+          >
+            {printJob ? 'Réimprimer (duplicata)' : 'Imprimer le ticket'}
+          </button>
+        </>
+      )}
       <button
         disabled={busy}
         onClick={() => {

@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type {
   Article,
@@ -9,6 +9,8 @@ import type {
   LoyaltyInput,
   PaymentInput,
   PricedArticle,
+  Printer,
+  PrintJob,
   Sale,
   SaleSummary,
 } from '@checkoff/contracts';
@@ -33,9 +35,38 @@ import {
 } from './components.js';
 import type { Live } from './live.js';
 import { useLiveEvent } from './live.js';
+import { productCode } from './product-code.js';
 import { useAvailability } from './use-availability.js';
 
 export type Api = ReturnType<typeof checkoutApi>;
+
+/** Imprimante de ce poste, gardée dans le navigateur (un poste de caisse, une imprimante). */
+const printerKey = 'checkoff:printer';
+
+function storedPrinter(): string {
+  try {
+    return globalThis.localStorage.getItem(printerKey) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function storePrinter(id: string): void {
+  try {
+    globalThis.localStorage.setItem(printerKey, id);
+  } catch {
+    // Stockage refusé (navigation privée) : le choix vaut pour cette session seulement.
+  }
+}
+
+/** Message après la demande : une imprimante hors ligne imprimera à son retour. */
+export function printNotice(job: PrintJob, printers: readonly Printer[]): string {
+  const printer = printers.find((item) => item.id === job.printerId);
+  const sent = job.kind === 'duplicate' ? 'Duplicata envoyé' : 'Ticket envoyé';
+  if (printer && !printer.online)
+    return `${sent} : l’imprimante ${printer.name} est hors ligne, il sortira à son retour.`;
+  return `${sent} à l’imprimante${printer ? ' ' + printer.name : ''}.`;
+}
 
 export type Panel = 'history' | 'loyalty' | 'payment' | null;
 
@@ -53,6 +84,7 @@ export type RegisterAction =
   | 'issue'
   | 'newSale'
   | 'pay'
+  | 'print'
   | 'resume'
   | 'scan'
   | 'weigh'
@@ -119,6 +151,39 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
   const cashMode = panel === 'payment' && method === 'cash';
 
   // Le job runner annonce l'envoi ou l'échec : plus besoin de redemander l'état du justificatif.
+  const [printers, setPrinters] = useState<Printer[]>([]);
+  const [stationPrinter, setStationPrinter] = useState(storedPrinter);
+  /** Dernière impression demandée pour la vente affichée. */
+  const [printJob, setPrintJob] = useState<null | PrintJob>(null);
+
+  useEffect(() => {
+    let active = true;
+    // Sans imprimante déclarée ou sans réponse, la caisse garde le ticket PDF.
+    void api
+      .printers()
+      .then((list) => {
+        if (!active) return;
+        setPrinters(list);
+        // Une seule imprimante au magasin : c'est celle du poste.
+        const [only] = list;
+        if (list.length === 1 && only) setStationPrinter((current) => current || only.id);
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, [api]);
+
+  useLiveEvent(live, (event) => {
+    if (event.type !== 'print' || event.job.saleId !== sale?.id) return;
+    setPrintJob(event.job);
+    if (event.job.state === 'printed') setNotice('Ticket imprimé.');
+    else if (event.job.state === 'failed')
+      setError(
+        `Ticket non imprimé : ${event.job.error ?? 'erreur de l’imprimante'} Télécharge-le ou envoie-le par mail.`,
+      );
+  });
+
   useLiveEvent(live, (event) => {
     if (event.type !== 'delivery' || event.saleId !== sale?.id) return;
     const { delivery, documentType } = event;
@@ -287,6 +352,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     setScan('');
     setDialog(null);
     setDeliveries({});
+    setPrintJob(null);
     followed.current = {};
   }
 
@@ -330,6 +396,10 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     },
     choose: (article: Article): void => {
       void run(`article:${article.gencod}`, () => add(article));
+    },
+    choosePrinter: (id: string): void => {
+      setStationPrinter(id);
+      storePrinter(id);
     },
     closeDialog: (): void => {
       setDialog(null);
@@ -445,8 +515,25 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
 
     pending,
 
+    /**
+     * Ticket proposé au client (loi AGEC) : envoyé à l'imprimante du poste à la demande. Le
+     * suivi arrive par le temps réel ; le ticket PDF reste le dernier recours.
+     */
+    print: (): void => {
+      if (!sale) return;
+      if (!stationPrinter) {
+        setError('Choisis l’imprimante de ce poste.');
+        return;
+      }
+      void run('print', async () => {
+        const job = await api.printTicket(sale.id, stationPrinter);
+        setPrintJob(job);
+        setNotice(printNotice(job, printers));
+      });
+    },
+    printers,
+    printJob,
     recent,
-
     resume: (): void => {
       if (!sale || !pending) return;
       void run('resume', () => finalize(sale, pending));
@@ -463,6 +550,11 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       );
     },
 
+    /** Douchette, hors du champ de saisie : même ajout qu'un code tapé puis validé. */
+    scanFromScanner: (code: string): void => {
+      void run('scan', () => addByCode(productCode(code) ?? code));
+    },
+
     selected,
 
     setEntry: (value: string): void => {
@@ -477,6 +569,8 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       setPanel('payment');
       entryRef.current?.focus();
     },
+
+    stationPrinter,
 
     toggleHistory: (): void => {
       if (panel === 'history') {

@@ -80,14 +80,21 @@ it('liste les ventes récentes et ouvre celle choisie', () => {
 
 it('ouvre la remise du ticket et la préparation de la facture', () => {
   const onOpen = vi.fn();
-  const { rerender } = render(
-    <DocumentsPanel busy={false} invoiceIssued={false} onOpen={onOpen} />,
-  );
+  const props = {
+    busy: false,
+    onChoosePrinter: vi.fn(),
+    onOpen,
+    onPrint: vi.fn(),
+    printers: [],
+    printJob: null,
+    stationPrinter: '',
+  };
+  const { rerender } = render(<DocumentsPanel {...props} invoiceIssued={false} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Remettre le ticket' }));
   fireEvent.click(screen.getByRole('button', { name: 'Préparer la facture' }));
   expect(onOpen.mock.calls).toEqual([['ticket'], ['invoice']]);
 
-  rerender(<DocumentsPanel busy={false} invoiceIssued onOpen={onOpen} />);
+  rerender(<DocumentsPanel {...props} invoiceIssued />);
   expect(screen.getByRole('button', { name: 'Voir la facture' })).toBeTruthy();
 });

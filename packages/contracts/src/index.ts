@@ -88,13 +88,23 @@ export const documentType = z.enum(['ticket', 'invoice']);
 const date = z.iso.datetime();
 const email = z.email().max(254);
 
-export const login = z.strictObject({ password: z.string().min(1).max(128), username });
+/**
+ * Connexion : tout identifiant ou mot de passe saisi est accepté ici, même vide ou mal formé.
+ * Le service users répond alors `401 invalid_credentials`, le même refus qu'un mauvais mot de
+ * passe : l'erreur ne dépend pas du format saisi et n'indique pas quels comptes peuvent exister.
+ * Seuls un corps illisible, un champ manquant ou une saisie démesurée donnent `400 invalid_input`.
+ */
+export const login = z.strictObject({
+  password: z.string().max(1024),
+  username: z.string().trim().toLowerCase().max(256),
+});
 
 const password = z.string().min(12).max(128);
 
-export const userInput = login.extend({
+export const userInput = z.strictObject({
   password,
   role: role.default('cashier'),
+  username,
 });
 
 /** Modification d'un compte : seuls les champs fournis changent, au moins un est requis. */
@@ -171,8 +181,20 @@ export const articlePatch = articleFields
 
 export const importArticle = z.strictObject({ gencod });
 
+/**
+ * Prix et TVA proposés à l'ajout d'un article scanné : prix médian des relevés Open Prices, TVA
+ * déduite des catégories Open Food Facts. `null` quand rien ne permet de les proposer.
+ */
+export const priceSuggestion = z.object({
+  priceSamples: z.int().min(0),
+  unitPriceCents: articleFields.shape.unitPriceCents.nullable(),
+  vatRateBps: articleFields.shape.vatRateBps.nullable(),
+  vatReason: z.string().nullable(),
+});
+
 export const articlePreview = z.object({
   article,
+  pricing: priceSuggestion,
   quantity: z.string().nullable(),
 });
 
@@ -336,6 +358,9 @@ export const storeUpdate = storeIdentity.extend({ logo: storeLogo.nullable().opt
 
 export const receipt = z.object({ invoice: invoice.nullable(), sale, seller, type: documentType });
 
+/** Ticket ESC/POS demandé au service receipt : une réimpression porte la mention « DUPLICATA ». */
+export const escposTicket = z.strictObject({ duplicate: z.boolean(), receipt });
+
 /** Envoi d'un justificatif par mail, demandé par le job runner au service receipt. */
 export const receiptEmail = z.strictObject({
   messageId: z.string().regex(/^<[\w.-]+@[\w.-]+>$/u),
@@ -404,13 +429,102 @@ export const delivery = z.object({
   workerInstance: z.string().nullable(),
 });
 
+/** Imprimante thermique d'un poste de caisse, pilotée par son agent d'impression. */
+export const printer = z.object({
+  id: uuid,
+  lastSeenAt: date.nullable(),
+  name: z.string(),
+  /** L'agent s'est manifesté dans la dernière minute. */
+  online: z.boolean(),
+});
+
+/** Imprimantes du magasin, toutes renvoyées d'un coup : il y en a une par poste. */
+export const printers = z.array(printer);
+
+export const printerInput = z.strictObject({ name: z.string().trim().min(1).max(60) });
+
+/** Imprimante créée : le jeton du poste n'est renvoyé qu'ici, une seule fois. */
+export const printerCreated = z.object({ printer, token: z.string() });
+
+/** Imprimante authentifiée par la passerelle avec le jeton de son poste. */
+export const printerIdentity = z.object({ id: uuid, name: z.string() });
+
+export const printerHeader = 'x-checkoff-printer';
+
+/** Préfixe des jetons de poste d'impression, pour les distinguer des sessions à la passerelle. */
+export const printerTokenPrefix = 'ckp_';
+
+export const printRequest = z.strictObject({ printerId: uuid });
+
+/** Travail d'impression : `duplicate` est une réimpression, marquée « DUPLICATA ». */
+export const printJob = z.object({
+  createdAt: date,
+  error: z.string().nullable(),
+  finishedAt: date.nullable(),
+  id: uuid,
+  kind: z.enum(['ticket', 'duplicate']),
+  printerId: uuid,
+  saleId: uuid,
+  state: z.enum(['pending', 'sent', 'printed', 'failed']),
+});
+
+/** Résultat renvoyé par l'agent après avoir écrit le ticket sur l'imprimante. */
+export const printResult = z.strictObject({
+  /** Raison d'un échec, lue sur l'imprimante (plus de papier, capot ouvert…). */
+  error: z.string().trim().min(1).max(200).optional(),
+  state: z.enum(['printed', 'failed']),
+});
+
 /**
  * Évènements temps réel du flux `GET /api/events` (Server-Sent Events) : suivi d'un envoi de
- * justificatif et stock d'un article. Ils sont relayés par Redis pub/sub entre les réplicas.
+ * justificatif, stock d'un article et suivi d'une impression. Ils sont relayés par Redis pub/sub
+ * entre les réplicas.
  */
+/** Préfixe des jetons d'afficheur client, pour les distinguer des sessions à la passerelle. */
+export const displayTokenPrefix = 'ckd_';
+
+/** En-tête posé par la passerelle pour un jeton d'afficheur client, à la place de l'acteur. */
+export const displayHeader = 'x-checkoff-display';
+
+/** Afficheur client reconnu par la passerelle : il suit la caisse de ce caissier. */
+export const displayIdentity = z.object({ cashierId: uuid, id: uuid });
+
+/** Appairage d'un téléphone : le jeton n'est rendu qu'une fois, dans le QR code. */
+export const displayPairing = z.object({ expiresAt: date, id: uuid, token: z.string() });
+
+/**
+ * Ce que voit le client sur son téléphone : les articles et le total, rien d'autre (ni carte de
+ * fidélité, ni coordonnées, ni référence de paiement).
+ */
+export const displayView = z.object({
+  sale: z
+    .object({
+      changeCents: cents.nullable(),
+      id: uuid,
+      itemCount: z.int(),
+      lines: z.array(
+        z.object({
+          gencod,
+          name,
+          quantity: z.int(),
+          soldByWeight: z.boolean(),
+          totalCents: cents,
+          unitPriceCents: cents,
+        }),
+      ),
+      paidAt: date.nullable(),
+      status: z.enum(['open', 'paid']),
+      totalCents: cents,
+    })
+    .nullable(),
+  store: z.string(),
+});
+
 export const liveEvent = z.discriminatedUnion('type', [
+  z.object({ connected: z.boolean(), displayId: uuid, type: z.literal('display') }),
   z.object({ delivery, documentType, saleId: uuid, type: z.literal('delivery') }),
   z.object({ stock, type: z.literal('stock') }),
+  z.object({ job: printJob, type: z.literal('print') }),
 ]);
 
 /**
@@ -484,6 +598,8 @@ export type ArticleCreate = z.infer<typeof articleCreate>;
 
 export type ArticlePreview = z.infer<typeof articlePreview>;
 
+export type PriceSuggestion = z.infer<typeof priceSuggestion>;
+
 export type Actor = z.infer<typeof actor>;
 
 export type LoyaltyCard = z.infer<typeof loyaltyCard>;
@@ -504,11 +620,29 @@ export type Delivery = z.infer<typeof delivery>;
 
 export type DocumentType = z.infer<typeof documentType>;
 
+export type DisplayIdentity = z.infer<typeof displayIdentity>;
+
+export type DisplayPairing = z.infer<typeof displayPairing>;
+
+export type DisplayView = z.infer<typeof displayView>;
+
+export type EscposTicket = z.infer<typeof escposTicket>;
+
 export type Invoice = z.infer<typeof invoice>;
 
 export type ImportedArticle = z.infer<typeof importedArticle>;
 
 export type LiveEvent = z.infer<typeof liveEvent>;
+
+export type Printer = z.infer<typeof printer>;
+
+export type PrinterCreated = z.infer<typeof printerCreated>;
+
+export type PrinterIdentity = z.infer<typeof printerIdentity>;
+
+export type PrintJob = z.infer<typeof printJob>;
+
+export type PrintResult = z.infer<typeof printResult>;
 
 export type PaymentInput = z.infer<typeof paymentInput>;
 

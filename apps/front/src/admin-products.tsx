@@ -1,11 +1,12 @@
 import type { ReactNode, SubmitEvent } from 'react';
 import { useRef, useState } from 'react';
 
-import type { Article } from '@checkoff/contracts';
+import type { Article, PriceSuggestion } from '@checkoff/contracts';
 import { articleCreate, articleFields, gencod, gencodVariants } from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
+import { useBarcodeScanner } from './barcode-scanner.js';
 import { cameraOutcome, CameraScanner } from './camera-scanner.js';
 import { displayError, formText, ProductPhoto, tenderedCents, unitPrice } from './components.js';
 import { ManagementList } from './management-list.js';
@@ -112,6 +113,25 @@ function PriceFields({ disabled, values }: Readonly<{ disabled: boolean; values:
       </div>
     </>
   );
+}
+
+/** Explique d'où viennent le prix et la TVA préremplis, et ce qui reste à saisir. */
+export function pricingNotice({
+  priceSamples,
+  unitPriceCents,
+  vatRateBps,
+  vatReason,
+}: PriceSuggestion): string {
+  const samples = priceSamples > 1 ? `${priceSamples} relevés` : `${priceSamples} relevé`;
+  const parts = [
+    unitPriceCents === null
+      ? 'aucun prix relevé : saisis le prix'
+      : `prix médian de ${samples} Open Prices`,
+    vatRateBps === null
+      ? 'catégorie inconnue : saisis la TVA'
+      : `TVA ${amount(vatRateBps)} % (${vatReason ?? 'catégorie'})`,
+  ];
+  return `Fiche préremplie : ${parts.join(', ')}. Vérifie avant d’enregistrer.`;
 }
 
 /** Premier clic : demande de confirmation ; second clic : suppression de l'article et de son stock. */
@@ -228,11 +248,30 @@ export function ArticlesPage({
     setEditor({ article: preview.article, draft: true, quantity: preview.quantity ?? undefined });
     setValues(valuesOf(preview.article));
     setStep(1);
-    setNotice(
-      'Fiche préremplie. Vérifie les informations et complète le prix et la TVA avant d’enregistrer.',
-    );
+    setNotice(pricingNotice(preview.pricing));
     return preview.article.name;
   }
+
+  /**
+   * Douchette hors d'un champ, sur la liste ou l'ajout Open Food Facts : un article déjà en base
+   * s'ouvre, un nouveau GENCOD lance la recherche. Une fiche en cours de saisie n'est jamais
+   * remplacée par un scan.
+   */
+  function scanned(value: string): void {
+    const code = productCode(value);
+    const [, alternate] = code ? gencodVariants(code) : [];
+    const existing = code
+      ? (articles.find((item) => item.gencod === code) ??
+        articles.find((item) => item.gencod === alternate))
+      : undefined;
+    if (existing) {
+      open({ article: existing });
+      return;
+    }
+    open('lookup');
+    void run('lookup', () => findProduct(code));
+  }
+  useBarcodeScanner(scanned, !busy && (editor === null || editor === 'lookup'));
 
   /** Premier pas de l'ajout : recherche Open Food Facts, ou GENCOD de la saisie manuelle. */
   function submitCode(event: SubmitEvent<HTMLFormElement>): void {

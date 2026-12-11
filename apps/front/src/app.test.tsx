@@ -56,6 +56,11 @@ function signIn() {
   fireEvent.click(screen.getByRole('button', { name: 'Se connecter' }));
 }
 
+/** Caractères tapés un à un par la douchette. */
+function characters(text: string): string[] {
+  return [...new Intl.Segmenter().segment(text)].map(({ segment }) => segment);
+}
+
 afterEach(() => {
   cleanup();
   globalThis.history.replaceState(null, '', '/');
@@ -360,8 +365,29 @@ it('fige la vente après une coupure pendant l’encaissement et la reprend à l
       };
       return Response.json(current);
     }
+    if (path === '/api/printers') {
+      return Response.json([{ id: printerId, lastSeenAt: null, name: 'Caisse 1', online: true }]);
+    }
+    if (path === checkout + '/print' && method === 'POST') {
+      printRequests.push(JSON.parse(typeof init?.body === 'string' ? init.body : ''));
+      return Response.json(
+        {
+          createdAt: new Date().toISOString(),
+          error: null,
+          finishedAt: null,
+          id: '00000000-0000-4000-8000-0000000000f1',
+          kind: 'ticket',
+          printerId,
+          saleId,
+          state: 'pending',
+        },
+        { status: 201 },
+      );
+    }
     throw new Error('Unexpected request: ' + method + ' ' + path);
   });
+  const printerId = '00000000-0000-4000-8000-0000000000e1';
+  const printRequests: unknown[] = [];
   vi.stubGlobal('fetch', request);
   render(<App />);
   signIn();
@@ -386,6 +412,17 @@ it('fige la vente après une coupure pendant l’encaissement et la reprend à l
     { method: 'card', tenderedCents: 480 },
   ]);
   expect(screen.queryByRole('button', { name: 'Reprendre l’encaissement' })).toBeNull();
+
+  // Loi AGEC : le ticket est proposé, rien ne part à l'imprimante sans la demande du client.
+  expect(printRequests).toEqual([]);
+  // Seule imprimante du magasin : c'est celle du poste, sans choix à faire.
+  fireEvent.click(await screen.findByRole('button', { name: 'Imprimer le ticket' }));
+  await waitFor(() => {
+    expect(screen.getByRole('status').textContent).toBe('Ticket envoyé à l’imprimante Caisse 1.');
+  });
+  expect(printRequests).toEqual([{ printerId }]);
+  // Le ticket PDF reste le dernier recours, dans la fenêtre de remise du ticket.
+  expect(screen.getByRole('button', { name: 'Remettre le ticket' })).toBeDefined();
 });
 
 it('reprend un panier ouvert et clôture la session', async () => {
@@ -562,6 +599,48 @@ it('refuse un GENCOD absent sans créer de fiche ni de panier', async () => {
   );
   expect(screen.getByRole<HTMLButtonElement>('button', { name: /Encaisser/u }).disabled).toBe(true);
   expect(request.mock.calls.filter(([path]) => path === '/api/checkouts')).toHaveLength(1);
+});
+
+it('ajoute un article lu à la douchette même quand le champ de saisie n’a pas le focus', async () => {
+  const scanned: unknown[] = [];
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles' || (path === '/api/checkouts' && init?.method === 'GET')) {
+      return Response.json({ items: [], nextAfter: null });
+    }
+    if (path === '/api/articles/scan') {
+      scanned.push(JSON.parse(init?.body as string));
+      return Response.json(
+        {
+          error: {
+            code: 'article_not_found',
+            message: 'Ce GENCOD est absent de la base articles.',
+          },
+        },
+        { status: 404 },
+      );
+    }
+    throw new Error('Unexpected request: ' + path);
+  });
+  vi.stubGlobal('fetch', request);
+  render(<App />);
+  signIn();
+  await screen.findByLabelText('Saisie du code-barres');
+
+  // Lien GS1 lu sur un QR code par une douchette 2D, tapé très vite puis validé par Entrée.
+  for (const [index, key] of [
+    ...characters('https://id.gs1.org/01/03760123456789'),
+    'Enter',
+  ].entries()) {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
+    Object.defineProperty(event, 'timeStamp', { value: 1000 + index * 5 });
+    document.body.dispatchEvent(event);
+  }
+
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Ce GENCOD est absent de la base articles.',
+  );
+  expect(scanned).toEqual([{ gencod: item.gencod }]);
 });
 
 it('permet à un administrateur de gérer les cartes depuis la liste', async () => {

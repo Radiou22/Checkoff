@@ -2,9 +2,11 @@ import { useRef, useState } from 'react';
 
 import type { Article, Sale } from '@checkoff/contracts';
 
+import { useBarcodeScanner } from './barcode-scanner.js';
 import { CameraScanner } from './camera-scanner.js';
 import { CardDialog } from './card-dialog.js';
 import { ArticleCard, Basket, Catalog, displayPrice, Keypad } from './components.js';
+import { DisplayPairingDialog } from './display-pairing.js';
 import { InvoiceDialog, TicketDialog } from './document-dialogs.js';
 import type { Live } from './live.js';
 import {
@@ -44,6 +46,11 @@ export function Register({
   const { weighing } = register;
   // Le trackpad ne sert de balance que sur un Mac : relevé une fois, à l'ouverture de la caisse.
   const [trackpad] = useState(isMac);
+  // Douchette hors du champ de saisie : mêmes conditions que la caméra, et aucune fenêtre ouverte.
+  useBarcodeScanner(
+    register.scanFromScanner,
+    active && !frozen && !paying && !weighing && dialog === null,
+  );
   const scale = useScale(api, active && weighing !== null && trackpad);
   const customer = sale?.loyaltyCustomer;
   const customerName =
@@ -56,8 +63,20 @@ export function Register({
     name: [customer?.firstName, customer?.lastName].filter(Boolean).join(' '),
   };
 
+  /** Pop-up d'appairage d'un téléphone en afficheur client. */
+  const [pairing, setPairing] = useState(false);
+
   return (
     <main className="register" hidden={!active}>
+      {pairing && (
+        <DisplayPairingDialog
+          api={api}
+          live={live}
+          onClose={() => {
+            setPairing(false);
+          }}
+        />
+      )}
       <div className="workspace">
         <Catalog
           action={action}
@@ -129,9 +148,15 @@ export function Register({
           <h2>Justificatifs</h2>
           {customer && <p>Adresse d’envoi du client&nbsp;: {customer.email}</p>}
           <DocumentsPanel
+            action={action}
             busy={busy}
             invoiceIssued={register.invoiceIssued}
+            onChoosePrinter={register.choosePrinter}
             onOpen={register.openDialog}
+            onPrint={register.print}
+            printers={register.printers}
+            printJob={register.printJob}
+            stationPrinter={register.stationPrinter}
           />
         </section>
       )}
@@ -238,6 +263,16 @@ export function Register({
           onClick={register.toggleHistory}
         >
           Ventes récentes
+        </button>
+        <button
+          aria-haspopup="dialog"
+          disabled={busy}
+          onClick={() => {
+            setPairing(true);
+          }}
+          type="button"
+        >
+          Afficheur client
         </button>
         <button
           aria-busy={action === 'closeRegister'}
