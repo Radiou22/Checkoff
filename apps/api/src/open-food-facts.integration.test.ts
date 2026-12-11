@@ -13,13 +13,18 @@ let api: TestApi;
 let admin: string;
 
 /**
- * Remplace seulement les appels vers Open Food Facts ; l'API locale reste joignable.
- * Renvoie les URL demandées à Open Food Facts.
+ * Remplace seulement les appels vers Open Food Facts et Open Prices ; l'API locale reste
+ * joignable. Sans relevé fourni, Open Prices ne connaît aucun prix. Renvoie les URL demandées à
+ * Open Food Facts.
  */
-function openFoodFacts(reply: (url: URL) => Promise<Response>): URL[] {
+function openFoodFacts(
+  reply: (url: URL) => Promise<Response>,
+  prices: () => Promise<Response> = () => Promise.resolve(Response.json({ items: [] })),
+): URL[] {
   const calls: URL[] = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === 'prices.openfoodfacts.org') return prices();
     if (url.hostname !== 'world.openfoodfacts.org') return realFetch(input, init);
     calls.push(url);
     return reply(url);
@@ -350,6 +355,56 @@ describe('import Open Food Facts', () => {
       token: admin,
     });
     expect(sold.status).toBe(200);
+  });
+
+  it('propose le prix médian et la TVA de la catégorie à l’aperçu comme à l’import', async () => {
+    const barcode = '3560070123501';
+    openFoodFacts(
+      async () =>
+        Response.json({
+          code: barcode,
+          product: {
+            categories_tags: ['en:snacks', 'en:chocolates', 'en:milk-chocolates'],
+            product_name_fr: 'Chocolat au lait',
+          },
+          status: 1,
+        }),
+      async () =>
+        Response.json({
+          items: [
+            { currency: 'EUR', price: 1.99 },
+            { currency: 'EUR', price: 2.49 },
+            { currency: 'EUR', price: 2.19 },
+          ],
+        }),
+    );
+
+    const preview = await api.request(`/api/articles/${barcode}/preview`, { token: admin });
+    expect(await preview.json()).toMatchObject({
+      article: { unitPriceCents: 219, vatRateBps: 550 },
+      pricing: { priceSamples: 3, unitPriceCents: 219, vatReason: 'chocolat en tablette' },
+    });
+
+    const imported = (await (await importProduct(barcode)).json()) as ImportedArticle;
+    expect(imported.article).toMatchObject({ unitPriceCents: 219, vatRateBps: 550 });
+    const stored = await api.request(`/api/articles/${barcode}`, { token: admin });
+    expect(await stored.json()).toMatchObject({ unitPriceCents: 219, vatRateBps: 550 });
+  });
+
+  it('importe la fiche sans prix quand Open Prices est en panne', async () => {
+    const barcode = '3560070123518';
+    openFoodFacts(
+      async () =>
+        Response.json({
+          code: barcode,
+          product: { categories_tags: ['en:confectioneries'], product_name_fr: 'Bonbons' },
+          status: 1,
+        }),
+      () => Promise.reject(new TypeError('fetch failed')),
+    );
+
+    const imported = (await (await importProduct(barcode)).json()) as ImportedArticle;
+    expect(imported.article).toMatchObject({ unitPriceCents: null, vatRateBps: 2000 });
   });
 
   it('réutilise la fiche en cache sans rappeler Open Food Facts et garde le prix du magasin', async () => {

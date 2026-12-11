@@ -78,6 +78,7 @@ it('gère la fiche magasin et conserve le logo et l’adresse du paiement sur le
       '015-account-management',
       '016-store-roles',
       '017-loyalty-billing-address',
+      '018-print-jobs',
       '019-customer-displays',
     ]);
   } finally {

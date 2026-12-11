@@ -97,6 +97,24 @@ describe('authentification et rôles', () => {
     }
   });
 
+  it('répond le même refus quel que soit le format de l’identifiant ou du mot de passe', async () => {
+    for (const body of [
+      { password: 'mauvais-mot-de-passe', username: 'a' },
+      { password: '', username: 'admin' },
+      { password: 'x', username: ' Nom avec espaces ' },
+    ]) {
+      const response = await api.request('/api/auth/login', { body, method: 'POST' });
+      expect(response.status).toBe(401);
+      expect(await errorCode(response)).toBe('invalid_credentials');
+    }
+    // Un corps qui n'est pas une saisie de formulaire reste une requête invalide.
+    const malformed = await api.request('/api/auth/login', {
+      body: { username: 'admin' },
+      method: 'POST',
+    });
+    expect(await errorCode(malformed)).toBe('invalid_input');
+  });
+
   it('décrit la session courante', async () => {
     const response = await api.request('/api/auth/me', { token: admin });
     expect(await response.json()).toMatchObject({ role: 'admin', username: 'admin' });

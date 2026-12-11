@@ -21,7 +21,13 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 
-import type { Actor, DisplayIdentity, User, UserUpdate } from '@checkoff/contracts';
+import type {
+  Actor,
+  DisplayIdentity,
+  PrinterIdentity,
+  User,
+  UserUpdate,
+} from '@checkoff/contracts';
 import {
   actorHeader,
   actor as actorSchema,
@@ -29,6 +35,8 @@ import {
   displayTokenPrefix,
   DomainError,
   loginRequest,
+  printerHeader,
+  printerTokenPrefix,
   queryCursor,
   userInput,
   username as usernameSchema,
@@ -376,6 +384,23 @@ export class UsersService implements OnApplicationBootstrap {
     return display;
   }
 
+  /** Imprimante dont le jeton de poste est valide et non révoqué. */
+  async verifyPrinter(token: string): Promise<PrinterIdentity> {
+    const {
+      rows: [printer],
+    } = await this.db.pool.query<PrinterIdentity>(
+      'SELECT id, name FROM printers WHERE token_hash=$1 AND revoked_at IS NULL',
+      [createHash('sha256').update(token).digest()],
+    );
+    if (!printer)
+      throw new DomainError(
+        401,
+        'invalid_printer_token',
+        'Jeton d’imprimante invalide ou révoqué.',
+      );
+    return printer;
+  }
+
   private async endSessions(tx: Queryable, accountId: string): Promise<string[]> {
     const { rows } = await tx.query<{ id: string }>(
       'DELETE FROM sessions WHERE account_id=$1 RETURNING id',
@@ -445,15 +470,22 @@ class UsersController {
   ) {
     const token = /^Bearer ([\w.-]+)$/i.exec(authorization ?? '')?.[1];
     if (!token) throw new DomainError(401, 'auth_required', 'Authentification requise.');
-    // Jeton d'afficheur client (téléphone appairé) : il passe dans son propre en-tête, jamais
-    // comme un acteur. L'API ne lui ouvre que les routes /api/display.
+    // Jetons d'appareils : afficheur client (téléphone appairé) ou poste d'impression. Chacun passe
+    // dans son propre en-tête, jamais comme un acteur, et seulement pour ses routes : ni l'API de
+    // caisse, ni le relais de la balance.
     if (token.startsWith(displayTokenPrefix)) {
-      // Ni l'API de caisse, ni la balance : seulement l'écran du client.
       if (!/^\/api\/display(?:[/?]|$)/u.test(uri ?? ''))
         throw new DomainError(401, 'auth_required', 'Authentification requise.');
       const display = await this.users.verifyDisplay(token);
       response.setHeader(displayHeader, Buffer.from(JSON.stringify(display)).toString('base64url'));
       return display;
+    }
+    if (token.startsWith(printerTokenPrefix)) {
+      if (!(uri ?? '').startsWith('/api/print/'))
+        throw new DomainError(401, 'auth_required', 'Authentification requise.');
+      const printer = await this.users.verifyPrinter(token);
+      response.setHeader(printerHeader, Buffer.from(JSON.stringify(printer)).toString('base64url'));
+      return printer;
     }
     const actor = await this.users.verify(token);
     response.setHeader(actorHeader, Buffer.from(JSON.stringify(actor)).toString('base64url'));

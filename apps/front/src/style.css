@@ -1012,6 +1012,20 @@ button[aria-busy='true'] {
   align-items: center;
 }
 
+.printer-list {
+  display: grid;
+  gap: 0.5rem;
+  list-style: none;
+  margin: 1rem 0;
+  padding: 0;
+}
+
+.printer-list li {
+  align-items: center;
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: 1fr auto auto;
+
 /* Pop-up d'appairage de l'afficheur client. */
 .dialog-backdrop {
   align-items: center;

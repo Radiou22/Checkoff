@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 
 import type { Article, Sale } from '@checkoff/contracts';
 
+import { useBarcodeScanner } from './barcode-scanner.js';
 import { CameraScanner } from './camera-scanner.js';
 import { ArticleCard, Basket, BillingForm, Catalog, displayPrice, Keypad } from './components.js';
 import { DisplayPairingDialog } from './display-pairing.js';
@@ -43,6 +44,8 @@ export function Register({
   const { weighing } = register;
   // Le trackpad ne sert de balance que sur un Mac : relevé une fois, à l'ouverture de la caisse.
   const [trackpad] = useState(isMac);
+  // Douchette hors du champ de saisie : mêmes conditions que la caméra.
+  useBarcodeScanner(register.scanFromScanner, active && !frozen && !paying && !weighing);
   const scale = useScale(api, active && weighing !== null && trackpad);
   const customer = sale?.loyaltyCustomer;
   const customerName =
@@ -144,10 +147,15 @@ export function Register({
             deliveries={register.deliveries}
             hasCard={Boolean(sale?.loyaltyCode)}
             invoiceIssued={register.invoiceIssued}
+            onChoosePrinter={register.choosePrinter}
             onDownload={register.download}
             onEmail={register.email}
+            onPrint={register.print}
             onToggleInvoice={register.toggleInvoice}
+            printers={register.printers}
+            printJob={register.printJob}
             showBillingForm={register.showBillingForm}
+            stationPrinter={register.stationPrinter}
           />
           {register.showBillingForm && (
             <BillingForm

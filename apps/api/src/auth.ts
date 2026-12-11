@@ -3,7 +3,7 @@ import { createParamDecorator, Injectable, SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { timingSafeEqual } from 'node:crypto';
 
-import type { Actor, DisplayIdentity, Permission } from '@checkoff/contracts';
+import type { Actor, DisplayIdentity, Permission, PrinterIdentity } from '@checkoff/contracts';
 import {
   actor,
   actorHeader,
@@ -11,6 +11,8 @@ import {
   displayHeader,
   displayIdentity,
   DomainError,
+  printerHeader,
+  printerIdentity,
 } from '@checkoff/contracts';
 import { required } from '@checkoff/infra';
 import { internalHeader } from '@checkoff/service';
@@ -21,6 +23,7 @@ interface Request {
   actor?: Actor;
   display?: DisplayIdentity;
   headers: Partial<Record<string, string>>;
+  printer?: PrinterIdentity;
 }
 
 export const Public = () => SetMetadata('public', true);
@@ -36,6 +39,17 @@ export const CurrentDisplay = createParamDecorator(
     const display = ctx.switchToHttp().getRequest<Request>().display;
     if (!display) throw new DomainError(401, 'auth_required', 'Authentification requise.');
     return display;
+  },
+);
+
+/** Route de l'agent d'impression : ouverte au seul jeton d'un poste, fermée aux sessions. */
+export const PrinterAgent = () => SetMetadata('printerAgent', true);
+
+export const CurrentPrinter = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext): PrinterIdentity => {
+    const printer = ctx.switchToHttp().getRequest<Request>().printer;
+    if (!printer) throw new DomainError(401, 'auth_required', 'Authentification requise.');
+    return printer;
   },
 );
 
@@ -75,6 +89,10 @@ export class AuthGuard implements CanActivate {
       request.display = this.displayFromGateway(request.headers);
       return true;
     }
+    if (this.reflector.getAllAndOverride<boolean>('printerAgent', targets)) {
+      request.printer = this.printerFromGateway(request.headers);
+      return true;
+    }
     request.actor = this.fromGateway(request.headers);
     const allowed = this.reflector.getAllAndOverride<Permission[] | undefined>(
       'permissions',
@@ -100,6 +118,15 @@ export class AuthGuard implements CanActivate {
       ? actor.safeParse(decodeActor(headers[actorHeader]))
       : null;
     if (!decoded?.success) throw new DomainError(401, 'auth_required', 'Authentification requise.');
+    return decoded.data;
+  }
+
+  private printerFromGateway(headers: Request['headers']): PrinterIdentity {
+    const decoded = this.trusted(headers)
+      ? printerIdentity.safeParse(decodeActor(headers[printerHeader]))
+      : null;
+    if (!decoded?.success)
+      throw new DomainError(401, 'printer_required', 'Jeton d’imprimante requis.');
     return decoded.data;
   }
 

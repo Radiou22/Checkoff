@@ -21,6 +21,7 @@ import PDFDocument from 'pdfkit';
 import type { Receipt } from '@checkoff/contracts';
 import {
   closingReportEmail,
+  escposTicket,
   loyaltyCardDocument,
   receipt,
   receiptEmail,
@@ -29,6 +30,7 @@ import {
 import { businessDateOf, instanceId, required } from '@checkoff/infra';
 
 import { closingDay, renderClosingReport, renderRegisterReport } from './closing.js';
+import { renderTicketEscPos } from './escpos.js';
 import { lineQuantity, money, percent } from './formatting.js';
 import { renderLoyaltyCard } from './loyalty-card.js';
 import { renderTicket } from './ticket.js';
@@ -209,6 +211,21 @@ class ReceiptController {
   email(@Headers('x-checkoff-internal') token: string | undefined, @Body() payload: unknown) {
     this.authorize(token);
     return this.mailer.send(payload);
+  }
+
+  /** Ticket au format ESC/POS, pour l'imprimante thermique d'un poste de caisse. */
+  @HttpCode(200)
+  @Post('internal/receipt/escpos')
+  escpos(@Headers('x-checkoff-internal') token: string | undefined, @Body() payload: unknown) {
+    this.authorize(token);
+    const parsed = escposTicket.safeParse(payload);
+    if (!parsed.success) throw new BadRequestException('Ticket invalide.');
+    const { duplicate, receipt: document } = parsed.data;
+    if (document.type !== 'ticket' || !document.sale.paidAt || !document.sale.payment)
+      throw new BadRequestException('Ticket invalide.');
+    return new StreamableFile(renderTicketEscPos(document, duplicate), {
+      type: 'application/octet-stream',
+    });
   }
 
   @HttpCode(200)

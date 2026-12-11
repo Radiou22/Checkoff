@@ -9,3 +9,6 @@ data/
 coverage-report.md
 tools/trackpad-scale/bin/
 tools/trackpad-scale/obj/
+tools/receipt-printer/bin/
+tools/receipt-printer/obj/
+tools/receipt-printer/tickets/

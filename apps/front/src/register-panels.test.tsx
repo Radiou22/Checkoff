@@ -128,10 +128,15 @@ it('propose les justificatifs et suit l’envoi en attente', () => {
       deliveries={{ invoice: { ...delivery, status: 'sent' }, ticket: delivery }}
       hasCard
       invoiceIssued
+      onChoosePrinter={vi.fn()}
       onDownload={onDownload}
       onEmail={onEmail}
+      onPrint={vi.fn()}
       onToggleInvoice={onToggleInvoice}
+      printers={[]}
+      printJob={null}
       showBillingForm={false}
+      stationPrinter=""
     />,
   );
 

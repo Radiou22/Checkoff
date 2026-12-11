@@ -29,6 +29,8 @@ Dans la caisse, active **Caméra**, autorise son accès et place le code-barres 
 
 Pour scanner un autre exemplaire du même article, retire le code-barres du cadre environ une seconde avant de le présenter à nouveau. Sur un autre appareil du réseau, le navigateur doit faire confiance au certificat HTTPS de la caisse pour accéder à sa caméra.
 
+Une douchette USB (lecteur de codes-barres) se branche sans réglage : elle se présente comme un clavier, tape le code puis appuie sur Entrée. Si le champ **Saisie du code-barres** a le focus, le code y est tapé et validé comme à la main. Sinon, la caisse reconnaît une rafale d’au moins 8 caractères tapés à moins de 50 ms d’intervalle et terminée par Entrée, et ajoute l’article sans rien d’autre à faire ; une saisie au clavier, plus lente, n’est jamais prise pour un scan. Une douchette 2D qui lit un lien GS1 Digital Link est aussi acceptée. Pendant la pesée ou le paiement, la douchette est ignorée hors des champs, comme la caméra. La caméra reste disponible en secours. Dans **Base articles**, un scan hors d’un champ ouvre l’article s’il existe déjà, sinon lance la recherche Open Food Facts ; une fiche en cours de saisie n’est jamais remplacée.
+
 ### Rôles du magasin
 
 Dans **Comptes**, le patron (le compte `ADMIN_USERNAME`) attribue à chaque compte l’un des huit rôles : patron, gérant, chef de caisse, caissier, chef de rayon, gestionnaire des stocks, accueil ou comptable. Chaque rôle ne voit que ses pages. Le gérant gère les comptes des employés. Voir [Rôles et permissions](docs/architecture.md#rôles-et-permissions).
@@ -42,6 +44,21 @@ dotnet run -c Release --project tools/trackpad-scale
 ```
 
 Poser un doigt légèrement sur le trackpad et appuyer sur Entrée, puis poser l’aliment en gardant le doigt et appuyer de nouveau sur Entrée : la caisse ajoute le poids de l’aliment seul. Sans la balance, saisir le poids en grammes (`742`) ou en kilos (`0,742`). Sur un poste qui n’est pas un Mac, la caisse ne propose que le poids en grammes. Voir [l’architecture](docs/architecture.md#balance-trackpad).
+
+### Imprimante de tickets
+
+Chaque poste de caisse peut avoir son imprimante thermique USB de 80 mm (ESC/POS), pilotée par un petit agent C# qui tourne sur le poste. L’agent n’écoute aucun port : il ouvre un flux sortant vers Checkoff et reçoit les tickets à imprimer. La conception est décrite dans [l’impression des tickets](docs/impression-tickets.md).
+
+1. Un gestionnaire déclare l’imprimante dans **Paramètres > Imprimantes de tickets** et copie son jeton (`ckp_…`), affiché une seule fois.
+2. Sur le poste, avec .NET 11 :
+
+   ```sh
+   PRINTER_TOKEN=ckp_… CHECKOFF_CA_FILE=caddy-root.crt dotnet run -c Release --project tools/receipt-printer
+   ```
+
+   Sans `PRINTER_TARGET`, c’est une **imprimante virtuelle** : chaque ticket est enregistré dans `tickets/` (`.bin` tel qu’envoyé à l’imprimante, aperçu `.txt`), pour travailler sans le matériel. Voir [tools/receipt-printer](tools/receipt-printer/README.md).
+
+Après le paiement, la caisse **propose** le ticket (loi AGEC) : le bouton **Imprimer le ticket** l’envoie à l’imprimante de ce poste, choisie une fois et gardée dans le navigateur. Une réimpression sort marquée **DUPLICATA**. La caisse suit l’impression en temps réel ; si elle échoue, ou sans imprimante, le ticket PDF reste le dernier recours (téléchargement ou mail).
 
 ### Afficheur client sur téléphone
 
@@ -81,7 +98,9 @@ Voir [la documentation](docs/README.md) : cahier des charges, architecture et d�
 
 ## Catalogue Open Food Facts
 
-Un administrateur ouvre **Base articles** (`/articles`) pour rechercher, modifier ou ajouter une fiche. Dans **Ajouter un article**, activer la caméra pour scanner un QR code contenant un GENCOD, un lien produit Open Food Facts ou un lien GS1 Digital Link. Il est aussi possible de scanner le code-barres ou de saisir le GENCOD. `GET /api/articles/:gencod/preview` réutilise une référence Open Food Facts de moins de 24 heures, ou interroge Open Food Facts pour la rafraîchir. En cas d’indisponibilité, il utilise la référence locale si elle existe. L’aperçu renseigne le formulaire. Vérifier la fiche, renseigner le prix TTC et la TVA, puis cliquer sur **Enregistrer la fiche** pour ajouter l’article. Le mode **Saisie manuelle** permet de remplir une fiche sans rechercher auprès d’Open Food Facts.
+Un administrateur ouvre **Base articles** (`/articles`) pour rechercher, modifier ou ajouter une fiche. Dans **Ajouter un article**, activer la caméra pour scanner un QR code contenant un GENCOD, un lien produit Open Food Facts ou un lien GS1 Digital Link. Il est aussi possible de scanner le code-barres ou de saisir le GENCOD. `GET /api/articles/:gencod/preview` réutilise une référence Open Food Facts de moins de 24 heures, ou interroge Open Food Facts pour la rafraîchir. En cas d’indisponibilité, il utilise la référence locale si elle existe. L’aperçu renseigne le formulaire, prix et TVA compris quand ils peuvent être proposés. Vérifier la fiche, compléter ce qui manque, puis cliquer sur **Enregistrer la fiche** pour ajouter l’article. Le mode **Saisie manuelle** permet de remplir une fiche sans rechercher auprès d’Open Food Facts : le prix et la TVA y sont saisis à la main.
+
+Pour un article scanné, le prix proposé est la médiane des 10 derniers relevés en euros d’[Open Prices](https://prices.openfoodfacts.org), hors promotions et prix au kilo. La TVA est déduite des catégories Open Food Facts : 5,5 % pour l’alimentaire ; 20 % pour l’alcool, les confiseries, la margarine et le chocolat, sauf le chocolat noir ou au lait en tablette (5,5 %). Le message sous le formulaire indique le nombre de relevés et la catégorie retenue. Le résultat d’Open Prices est gardé 24 heures dans Redis. Sans relevé, sans catégorie ou si Open Prices ne répond pas, le champ reste vide et l’article s’ajoute quand même. `POST /api/articles/import` enregistre les mêmes propositions.
 
 Quand la fiche Open Food Facts a une photo de face, l’aperçu l’affiche, que le GENCOD soit scanné à la caméra ou saisi. À l’enregistrement, l’API reprend l’adresse de la photo dans le référentiel `open_food_facts`, jamais celle envoyée par le navigateur, et n’accepte que les images HTTPS de `images.openfoodfacts.org`. La photo apparaît ensuite dans le catalogue de la caisse, sur l’article sélectionné et dans la base articles ; si elle ne charge pas, le pictogramme de la catégorie la remplace. Les photos d’Open Food Facts sont sous licence [CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/deed.fr), la source est indiquée sous la photo. La migration `004-product-photos` ajoute la colonne `catalog.image_url` et reprend la photo des articles déjà importés.
 

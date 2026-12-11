@@ -14,6 +14,7 @@
 			request_header -X-Checkoff-Actor
 			request_header -X-Checkoff-Internal
 			request_header -X-Checkoff-Display
+			request_header -X-Checkoff-Printer
 
 			# Authentification à la passerelle : le service users vérifie le jeton Bearer et renvoie
 			# l'acteur, recopié vers l'API. Un refus (401) est renvoyé tel quel au client.
@@ -28,8 +29,8 @@
 				}
 				uri /internal/forward-auth
 				header_up X-Checkoff-Internal {$INTERNAL_TOKEN}
-				# Un jeton d'afficheur client donne un afficheur, jamais un acteur.
-				copy_headers X-Checkoff-Actor X-Checkoff-Display
+				# Un jeton d'afficheur client ou de poste d'impression donne un appareil, jamais un acteur.
+				copy_headers X-Checkoff-Actor X-Checkoff-Display X-Checkoff-Printer
 			}
 
 			reverse_proxy {

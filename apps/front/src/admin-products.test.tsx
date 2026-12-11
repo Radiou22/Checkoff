@@ -1,12 +1,17 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { Article, ArticlePatch, ArticlePreview } from '@checkoff/contracts';
+import type { Article, ArticlePatch, ArticlePreview, PriceSuggestion } from '@checkoff/contracts';
 
-import { ArticlesPage } from './admin-products.js';
+import { ArticlesPage, pricingNotice } from './admin-products.js';
 
 const createBarcodeReader = vi.hoisted(() => vi.fn());
 vi.mock('./barcode-reader.js', () => ({ createBarcodeReader }));
+
+/** Caractères tapés un à un par la douchette. */
+function characters(text: string): string[] {
+  return [...new Intl.Segmenter().segment(text)].map(({ segment }) => segment);
+}
 
 afterEach(() => {
   cleanup();
@@ -24,9 +29,15 @@ const article: Article = {
   unitPriceCents: null,
   vatRateBps: null,
 };
+const noPricing: PriceSuggestion = {
+  priceSamples: 0,
+  unitPriceCents: null,
+  vatRateBps: null,
+  vatReason: null,
+};
 
 it('préremplit une fiche scannée, la crée puis revient à l’ajout avec la caméra allumée', async () => {
-  const preview: ArticlePreview = { article, quantity: '400 g' };
+  const preview: ArticlePreview = { article, pricing: noPricing, quantity: '400 g' };
   const configured: Article = { ...article, unitPriceCents: 345, vatRateBps: 550 };
   const api = {
     createArticle: vi.fn().mockResolvedValue(configured),
@@ -189,7 +200,9 @@ it('affiche la photo Open Food Facts trouvée avec le GENCOD saisi sans l’envo
   const api = {
     createArticle: vi.fn().mockResolvedValue(created),
     deleteArticle: vi.fn(),
-    previewArticle: vi.fn().mockResolvedValue({ article: withPhoto, quantity: null }),
+    previewArticle: vi
+      .fn()
+      .mockResolvedValue({ article: withPhoto, pricing: noPricing, quantity: null }),
     updateArticle: vi.fn(),
   };
 
@@ -223,7 +236,7 @@ it('n’affiche pas de cadre photo pour une fiche sans photo', async () => {
   const api = {
     createArticle: vi.fn(),
     deleteArticle: vi.fn(),
-    previewArticle: vi.fn().mockResolvedValue({ article, quantity: null }),
+    previewArticle: vi.fn().mockResolvedValue({ article, pricing: noPricing, quantity: null }),
     updateArticle: vi.fn(),
   };
 
@@ -451,4 +464,90 @@ it('affiche la photo de chaque article dans la liste de la base', () => {
   expect(rows[0]?.querySelector('.row-photo img')?.getAttribute('src')).toBe(photo);
   expect(rows[1]?.querySelector('.row-photo img')).toBeNull();
   expect(rows[1]?.querySelector('.row-photo')?.textContent).toBe('▦');
+});
+
+/** Douchette : touches tapées très vite sur la page, puis Entrée. */
+function scanWithScanner(code: string): void {
+  for (const [index, key] of [...characters(code), 'Enter'].entries()) {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
+    Object.defineProperty(event, 'timeStamp', { value: 1000 + index * 5 });
+    document.body.dispatchEvent(event);
+  }
+}
+
+it('ouvre un article déjà en base ou recherche un nouveau GENCOD lu à la douchette', async () => {
+  const known: Article = { ...article, gencod: '3760123456789', name: 'Pommes', source: null };
+  const api = {
+    createArticle: vi.fn(),
+    deleteArticle: vi.fn(),
+    previewArticle: vi.fn().mockResolvedValue({ article, pricing: noPricing, quantity: null }),
+    updateArticle: vi.fn(),
+  };
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[known]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+
+  scanWithScanner(known.gencod);
+  expect(await screen.findByRole('heading', { name: 'Pommes' })).toBeTruthy();
+  expect(api.previewArticle).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Fermer' }));
+  scanWithScanner(article.gencod);
+  await screen.findByText(/Fiche préremplie/u);
+  expect(api.previewArticle).toHaveBeenCalledWith(article.gencod);
+});
+
+it('préremplit le prix et la TVA proposés et explique leur origine', async () => {
+  const pricing: PriceSuggestion = {
+    priceSamples: 7,
+    unitPriceCents: 249,
+    vatRateBps: 2000,
+    vatReason: 'chocolat',
+  };
+  const api = {
+    createArticle: vi.fn(),
+    deleteArticle: vi.fn(),
+    previewArticle: vi.fn().mockResolvedValue({
+      article: { ...article, unitPriceCents: 249, vatRateBps: 2000 },
+      pricing,
+      quantity: null,
+    }),
+    updateArticle: vi.fn(),
+  };
+
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
+  fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod } });
+  fireEvent.click(screen.getByRole('button', { name: 'Rechercher le produit' }));
+
+  await screen.findByText(
+    'Fiche préremplie : prix médian de 7 relevés Open Prices, TVA 20,00 % (chocolat). Vérifie avant d’enregistrer.',
+  );
+  expect(screen.getByLabelText<HTMLInputElement>('Prix TTC (€)').value).toBe('2,49');
+  expect(screen.getByLabelText<HTMLInputElement>('TVA (%)').value).toBe('20,00');
+});
+
+it('dit ce qui reste à saisir quand rien n’est proposé', () => {
+  expect(pricingNotice(noPricing)).toBe(
+    'Fiche préremplie : aucun prix relevé : saisis le prix, catégorie inconnue : saisis la TVA. Vérifie avant d’enregistrer.',
+  );
+  expect(
+    pricingNotice({ ...noPricing, priceSamples: 1, unitPriceCents: 120, vatRateBps: 550 }),
+  ).toBe(
+    'Fiche préremplie : prix médian de 1 relevé Open Prices, TVA 5,50 % (catégorie). Vérifie avant d’enregistrer.',
+  );
 });
