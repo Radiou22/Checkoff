@@ -58,7 +58,8 @@ app.Use(async (context, next) =>
 app.MapGet("/scale/events", async (HttpContext context, CancellationToken stop) =>
 {
     context.Response.Headers.ContentType = "text/event-stream";
-    context.Response.Headers.CacheControl = "no-store";
+    // no-transform : un relais (Cloudflare) ne compresse pas le flux, ce qui le retiendrait.
+    context.Response.Headers.CacheControl = "no-store, no-transform";
     while (!stop.IsCancellationRequested)
     {
         await context.Response.WriteAsync($"data: {JsonSerializer.Serialize(scale.Read(), json)}\n\n", stop);
