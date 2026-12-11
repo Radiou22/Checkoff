@@ -63,6 +63,24 @@
 			}
 		}
 	}
+	# Imprimante de tickets du poste qui fait tourner la stack, même relais que la balance pour une
+	# caisse ouverte en local dans Safari.
+	handle /printer/* {
+		route {
+			request_header -X-Checkoff-Actor
+			request_header -X-Checkoff-Internal
+			forward_auth {
+				dynamic a users 8080 {
+					refresh 5s
+					versions ipv4
+				}
+				uri /internal/forward-auth
+				header_up X-Checkoff-Internal {$INTERNAL_TOKEN}
+			}
+			request_header -Authorization
+			reverse_proxy {$CHECKOFF_PRINTER_UPSTREAM:host.docker.internal:5898}
+		}
+	}
 	handle {
 		reverse_proxy front:4173
 	}

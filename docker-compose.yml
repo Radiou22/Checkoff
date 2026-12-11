@@ -50,6 +50,7 @@ services:
       CHECKOFF_TLS: '${CHECKOFF_TLS:-internal}'
       # Balance trackpad du Mac hôte, relayée sous /scale/ pour une caisse ouverte en local.
       CHECKOFF_SCALE_UPSTREAM: '${CHECKOFF_SCALE_UPSTREAM:-host.docker.internal:5899}'
+      CHECKOFF_PRINTER_UPSTREAM: '${CHECKOFF_PRINTER_UPSTREAM:-host.docker.internal:5898}'
     extra_hosts:
       - 'host.docker.internal:host-gateway'
     ports:
