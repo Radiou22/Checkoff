@@ -1,0 +1,2 @@
+gr(e|é|è|ê|É|È|Ê)gor(y|i)e?[[:space:]]+david
+david[[:space:]]+gr(e|é|è|ê|É|È|Ê)gor(y|i)e?
