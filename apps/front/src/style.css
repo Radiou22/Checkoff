@@ -1025,6 +1025,7 @@ button[aria-busy='true'] {
   display: grid;
   gap: 1rem;
   grid-template-columns: 1fr auto auto;
+}
 
 /* Pop-up d'appairage de l'afficheur client. */
 .dialog-backdrop {
