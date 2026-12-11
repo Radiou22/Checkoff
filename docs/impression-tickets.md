@@ -16,7 +16,7 @@ sequenceDiagram
 
   Agent->>API: GET /api/print/events (jeton du poste)
   API-->>Agent: travaux en attente, puis nouveaux travaux
-  Front->>API: POST /api/sales/:id/print
+  Front->>API: POST /api/checkouts/:id/print
   API->>API: insère le travail dans print_jobs
   API-->>Agent: event: job (id du travail)
   Agent->>API: GET /api/print/jobs/:id/content
@@ -47,13 +47,13 @@ Points à traiter pour que ce soit fiable, détaillés plus bas :
 
 ## Composants
 
-| Composant                         | Rôle                                                                                                                                                        |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tools/receipt-printer` (nouveau) | Agent .NET sur le PC de caisse, comme `tools/trackpad-scale`. Ouvre le flux, télécharge les travaux, écrit sur l’imprimante, confirme. Se reconnecte seul.  |
-| `apps/api`                        | Table `print_jobs`, routes d’impression, flux SSE des imprimantes, relais de l’état d’impression vers la caisse.                                            |
-| `apps/receipt`                    | Nouveau rendu ESC/POS du ticket, à côté du rendu PDF. Le PDF reste utilisé pour l’email.                                                                    |
-| `apps/users`                      | Vérifie aussi le jeton d’un poste d’impression à la passerelle, et renvoie un acteur `printer` qui n’a accès qu’aux routes d’impression.                    |
-| `apps/front`                      | Bouton « Imprimer le ticket » (et « Réimprimer »), choix de l’imprimante du poste, affichage de l’état (en attente, imprimé, échec, imprimante hors ligne). |
+| Composant                         | Rôle                                                                                                                                                                                               |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tools/receipt-printer` (nouveau) | Agent .NET sur le PC de caisse, comme `tools/trackpad-scale`. Ouvre le flux, télécharge les travaux, écrit sur l’imprimante, confirme. Se reconnecte seul.                                         |
+| `apps/api`                        | Table `print_jobs`, routes d’impression, flux SSE des imprimantes, relais de l’état d’impression vers la caisse.                                                                                   |
+| `apps/receipt`                    | Nouveau rendu ESC/POS du ticket, à côté du rendu PDF. Le PDF reste utilisé pour l’email.                                                                                                           |
+| `apps/users`                      | Vérifie aussi le jeton d’un poste d’impression à la passerelle et pose un en-tête `X-Checkoff-Printer` à la place de l’acteur : pas de nouveau rôle, seules les routes `/api/print/*` l’acceptent. |
+| `apps/front`                      | Bouton « Imprimer le ticket » (et « Réimprimer »), choix de l’imprimante du poste, affichage de l’état (en attente, imprimé, échec, imprimante hors ligne).                                        |
 
 L’agent ne parle qu’à l’API publique, à travers Caddy. Le service receipt reste interne : c’est l’API qui lui demande le rendu, comme pour les emails.
 
@@ -144,7 +144,7 @@ Option à garder en tête : réunir la balance et l’imprimante dans un même a
 
 ## Côté caisse et réglementation
 
-Depuis la loi AGEC (2023), le ticket n’est plus imprimé d’office en France : il est proposé au client. La caisse affiche donc « Imprimer le ticket » après l’encaissement, à côté de l’envoi par email qui existe déjà, au lieu d’imprimer à chaque vente.
+Depuis le 1er août 2023 (loi AGEC), le ticket n’est plus imprimé d’office en France : il est proposé au client. La caisse affiche donc « Imprimer le ticket » après l’encaissement, à côté de l’envoi par email qui existe déjà, au lieu d’imprimer à chaque vente.
 
 Pour choisir l’imprimante d’un poste, la première version peut garder l’imprimante choisie dans le navigateur (`localStorage`, réglage « Imprimante de ce poste »). Une version plus automatique ferait exposer par l’agent son identifiant sur `127.0.0.1`, comme la balance, mais elle ajoute du CORS pour un faible gain.
 
