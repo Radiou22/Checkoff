@@ -9,7 +9,7 @@ public interface IPrinter
     /// <summary>Description lisible, affichée au démarrage et renvoyée par /printer/status.</summary>
     string Description { get; }
 
-    /// <summary>Mode : "virtual", "cups" ou "device".</summary>
+    /// <summary>Mode : "virtual", "cups", "tcp" ou "device".</summary>
     string Mode { get; }
 
     Task PrintAsync(byte[] ticket, CancellationToken cancel);
@@ -19,12 +19,14 @@ public static class Printers
 {
     /// <summary>
     /// PRINTER_TARGET : vide ou "virtual" pour l'imprimante virtuelle, "cups:NomDeFile" pour une
-    /// imprimante déclarée dans CUPS (macOS, Linux), ou le chemin d'un périphérique (/dev/usb/lp0).
+    /// imprimante USB déclarée dans CUPS (macOS, Linux), "tcp://192.168.1.50:9100" pour une
+    /// imprimante réseau, ou le chemin d'un périphérique (/dev/usb/lp0).
     /// </summary>
     public static IPrinter From(string? target, string virtualFolder)
     {
         if (string.IsNullOrWhiteSpace(target) || target == "virtual") return new VirtualPrinter(virtualFolder);
         if (target.StartsWith("cups:", StringComparison.Ordinal)) return new CupsPrinter(target[5..]);
+        if (target.StartsWith("tcp://", StringComparison.Ordinal)) return new TcpPrinter(new Uri(target));
         return new DevicePrinter(target);
     }
 }
@@ -73,6 +75,23 @@ public sealed class CupsPrinter(string queue) : IPrinter
     }
 }
 
+/// <summary>Imprimante réseau ESC/POS : les octets bruts partent sur son port (9100 en général).</summary>
+public sealed class TcpPrinter(Uri address) : IPrinter
+{
+    public string Description => $"imprimante réseau {address.Host}:{address.Port}";
+
+    public string Mode => "tcp";
+
+    public async Task PrintAsync(byte[] ticket, CancellationToken cancel)
+    {
+        using var client = new System.Net.Sockets.TcpClient();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        await client.ConnectAsync(address.Host, address.Port, timeout.Token);
+        await client.GetStream().WriteAsync(ticket, timeout.Token);
+    }
+}
+
 /// <summary>Périphérique de l'imprimante, écrit directement (Linux : /dev/usb/lp0).</summary>
 public sealed class DevicePrinter(string path) : IPrinter
 {
@@ -93,11 +112,36 @@ public static class EscPos
     // PC858, page de code choisie par la caisse : seuls les octets au-delà de l'ASCII qu'elle utilise.
     private static readonly Dictionary<byte, char> Pc858 = new()
     {
-        [0x80] = 'Ç', [0x81] = 'ü', [0x82] = 'é', [0x83] = 'â', [0x84] = 'ä', [0x85] = 'à',
-        [0x87] = 'ç', [0x88] = 'ê', [0x89] = 'ë', [0x8a] = 'è', [0x8b] = 'ï', [0x8c] = 'î',
-        [0x90] = 'É', [0x93] = 'ô', [0x94] = 'ö', [0x96] = 'û', [0x97] = 'ù', [0x9a] = 'Ü',
-        [0x9e] = '×', [0xb6] = 'Â', [0xb7] = 'À', [0xd2] = 'Ê', [0xd3] = 'Ë', [0xd4] = 'È',
-        [0xd5] = '€', [0xd7] = 'Î', [0xd8] = 'Ï', [0xe2] = 'Ô', [0xea] = 'Û', [0xeb] = 'Ù',
+        [0x80] = 'Ç',
+        [0x81] = 'ü',
+        [0x82] = 'é',
+        [0x83] = 'â',
+        [0x84] = 'ä',
+        [0x85] = 'à',
+        [0x87] = 'ç',
+        [0x88] = 'ê',
+        [0x89] = 'ë',
+        [0x8a] = 'è',
+        [0x8b] = 'ï',
+        [0x8c] = 'î',
+        [0x90] = 'É',
+        [0x93] = 'ô',
+        [0x94] = 'ö',
+        [0x96] = 'û',
+        [0x97] = 'ù',
+        [0x9a] = 'Ü',
+        [0x9e] = '×',
+        [0xb6] = 'Â',
+        [0xb7] = 'À',
+        [0xd2] = 'Ê',
+        [0xd3] = 'Ë',
+        [0xd4] = 'È',
+        [0xd5] = '€',
+        [0xd7] = 'Î',
+        [0xd8] = 'Ï',
+        [0xe2] = 'Ô',
+        [0xea] = 'Û',
+        [0xeb] = 'Ù',
         [0xf8] = '°',
     };
 
