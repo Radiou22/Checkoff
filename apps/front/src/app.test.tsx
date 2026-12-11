@@ -111,6 +111,7 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
     }
     if (path === '/api/loyalty-cards') {
       expect(input).toEqual({
+        billingAddress: '',
         email: 'client@example.test',
         firstName: 'Camille',
         lastName: 'Martin',
@@ -136,7 +137,12 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       current = {
         ...current,
         loyaltyCode: '98012345678901234567',
-        loyaltyCustomer: { email: 'client@example.test', firstName: 'Camille', lastName: 'Martin' },
+        loyaltyCustomer: {
+          billingAddress: '12 rue des Lilas, 75011 Paris',
+          email: 'client@example.test',
+          firstName: 'Camille',
+          lastName: 'Martin',
+        },
       };
       return Response.json(current);
     }
@@ -180,10 +186,10 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
       });
     }
     if (path === checkout + '/invoice') {
-      expect(input).toEqual({ address: 'Paris', name: 'Client Test' });
+      expect(input).toEqual({ address: '12 rue des Lilas, 75011 Paris', name: 'Client Test' });
       current = { ...current, invoiceIssued: true };
       return Response.json({
-        address: 'Paris',
+        address: '12 rue des Lilas, 75011 Paris',
         issuedAt: date,
         name: 'Client Test',
         number: 1,
@@ -249,8 +255,12 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   fireEvent.click(screen.getByRole('button', { name: 'Préparer la facture' }));
   expect(screen.queryByRole('button', { name: 'Envoyer la facture' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Télécharger la facture' })).toBeNull();
-  fireEvent.change(screen.getByLabelText('Nom du client'), { target: { value: 'Client Test' } });
-  fireEvent.change(screen.getByLabelText('Adresse de facturation'), { target: { value: 'Paris' } });
+  const billingName = screen.getByLabelText<HTMLInputElement>('Nom du client');
+  expect(billingName.value).toBe('Camille Martin');
+  expect(screen.getByLabelText<HTMLInputElement>('Adresse postale de facturation').value).toBe(
+    '12 rue des Lilas, 75011 Paris',
+  );
+  fireEvent.change(billingName, { target: { value: 'Client Test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Émettre la facture' }));
   expect((await screen.findByRole('status')).textContent).toBe('Facture émise.');
   expect(calls).toContain('PUT ' + checkout + '/invoice');
@@ -495,12 +505,14 @@ it('refuse un GENCOD absent sans créer de fiche ni de panier', async () => {
 
 it('permet à un administrateur de gérer les cartes depuis la liste', async () => {
   const card = {
+    billingAddress: null,
     code: '98012345678901234567',
     email: 'client@example.test',
     firstName: 'Camille',
     lastName: 'Martin',
   };
   const newCard = {
+    billingAddress: '8 avenue Foch, 33000 Bordeaux',
     code: '98012345678901234568',
     email: 'alex@example.test',
     firstName: 'Alex',
@@ -521,6 +533,7 @@ it('permet à un administrateur de gérer les cartes depuis la liste', async () 
     if (url === path + '/' + card.code && init?.method === 'PATCH') {
       if (typeof init.body !== 'string') throw new Error('Données de carte absentes.');
       expect(JSON.parse(init.body)).toEqual({
+        billingAddress: '',
         email: card.email,
         firstName: 'Lou',
         lastName: card.lastName,
@@ -574,6 +587,9 @@ it('permet à un administrateur de gérer les cartes depuis la liste', async () 
   fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: newCard.firstName } });
   fireEvent.change(screen.getByLabelText('Nom'), { target: { value: newCard.lastName } });
   fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ALEX@example.test' } });
+  fireEvent.change(screen.getByLabelText('Adresse de facturation (facultative)'), {
+    target: { value: newCard.billingAddress },
+  });
   fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
   expect(await screen.findByRole('button', { name: /Alex Dubois/u })).toBeTruthy();
   expect(screen.getByText('Code ' + newCard.code)).toBeTruthy();
@@ -657,4 +673,98 @@ it('marque les articles en rupture dans le catalogue et suit le stock en direct'
   });
   expect(choice(/Pâte à tartiner/u).textContent).not.toContain('Rupture de stock');
   expect(choice(/Pâte à tartiner/u).disabled).toBe(false);
+});
+
+it('pèse un article vendu au poids en deux appuis sur Entrée et l’ajoute au panier', async () => {
+  const apples: PricedArticle = {
+    brand: 'Vrac',
+    category: 'Fruits',
+    gencod: '2000000000015',
+    name: 'Pommes Gala',
+    soldByWeight: true,
+    unitPriceCents: 399,
+    vatRateBps: 550,
+  };
+  // Balance simulée : le test y écrit ce que le trackpad mesurerait.
+  const scale = new TransformStream<Uint8Array>();
+  const weigh = scale.writable.getWriter();
+  let current = emptySale();
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    const method = init?.method || 'GET';
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles') return Response.json({ items: [apples], nextAfter: null });
+    if (path === '/api/checkouts' && method === 'GET')
+      return Response.json({ items: [], nextAfter: null });
+    if (path === '/api/checkouts' && method === 'POST') return Response.json(current);
+    if (path === '/api/stock')
+      return Response.json({
+        items: [{ available: 5000, gencod: apples.gencod, onHand: 5000, reserved: 0 }],
+        nextAfter: null,
+      });
+    if (path === 'http://127.0.0.1:5899/scale/events') {
+      // Balance lue sur le Mac de la caisse : le jeton de session n'y part jamais.
+      expect(new Headers(init?.headers).get('authorization')).toBeNull();
+      return new Response(scale.readable, { headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (path === `/api/checkouts/${saleId}/lines/${apples.gencod}`) {
+      const quantity =
+        method === 'PUT' && typeof init?.body === 'string'
+          ? (JSON.parse(init.body) as { quantity: number }).quantity
+          : 0;
+      current = { ...current, ...calculate(quantity ? [{ ...apples, quantity }] : []) };
+      return Response.json(current);
+    }
+    if (path === '/api/events') return new Response(new ReadableStream());
+    throw new Error('Unexpected request: ' + method + ' ' + path);
+  });
+  vi.stubGlobal('fetch', request);
+  vi.spyOn(globalThis.navigator, 'userAgent', 'get').mockReturnValue(
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+  );
+  render(<App />);
+  signIn();
+
+  fireEvent.click(await screen.findByRole('button', { name: /Pommes Gala.*3,99.*kg/u }));
+  expect(await screen.findByRole('region', { name: 'Pesée' })).toBeTruthy();
+  expect(screen.queryByRole('group', { name: 'Pavé numérique' })).toBeNull();
+
+  void weigh.write(sse({ grams: 38, stable: true, touching: true }));
+  await screen.findByText(/1\. Pose un doigt/u);
+  // La touche Entrée est écoutée dans un effet, branché juste après l'affichage : sur une machine
+  // lente, un appui trop rapide serait perdu. Peser le doigt une deuxième fois ne change rien.
+  await waitFor(() => {
+    fireEvent.keyDown(globalThis.window, { key: 'Enter' });
+    expect(screen.getByText(/2\. Garde le doigt posé/u)).toBeTruthy();
+  });
+  void weigh.write(sse({ grams: 780, stable: true, touching: true }));
+  await screen.findByText('0,742 kg');
+  fireEvent.keyDown(globalThis.window, { key: 'Enter' });
+
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Pommes Gala : 0,742 kg ajouté au panier.',
+  );
+  expect(request).toHaveBeenCalledWith(
+    `/api/checkouts/${saleId}/lines/${apples.gencod}`,
+    expect.objectContaining({ body: JSON.stringify({ quantity: 742 }), method: 'PUT' }),
+  );
+  const basket = screen.getByRole('region', { name: 'Panier' });
+  // Intl sépare le montant du symbole par une espace insécable.
+  expect(basket.textContent).toMatch(/0,742 kg × 3,99\s€ \/ kg/u);
+  expect(basket.textContent).toContain('1 article');
+  expect(screen.queryByRole('region', { name: 'Pesée' })).toBeNull();
+
+  // Une deuxième pesée dépasserait le stock : refusée sans appel à l'API.
+  fireEvent.click(screen.getByRole('button', { name: /Pommes Gala.*3,99.*kg/u }));
+  fireEvent.change(await screen.findByLabelText(/Poids saisi/u), { target: { value: '4,5' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter ce poids' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'Stock insuffisant : il n’en reste que 5,000 kg.',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Annuler la pesée' }));
+  expect(screen.getByRole('group', { name: 'Pavé numérique' })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retirer la pesée de Pommes Gala' }));
+  await waitFor(() => {
+    expect(basket.textContent).toContain('Le panier est vide.');
+  });
 });

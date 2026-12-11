@@ -164,6 +164,7 @@ describe('panier', () => {
     const code = await cardCode('ancienne-adresse@example.test');
     const cardPath = `/api/loyalty-cards/${code}`;
     const identity = {
+      billingAddress: '3 place du Marché, 69002 Lyon',
       email: 'NOUVELLE-ADRESSE@example.test',
       firstName: 'Lou',
       lastName: 'Dupont',
@@ -172,11 +173,11 @@ describe('panier', () => {
       api.request(cardPath, { body: { ...identity, email }, method: 'PATCH', token });
 
     expect(await errorCode(await api.request('/api/loyalty-cards', { token: cashier }))).toBe(
-      'admin_required',
+      'permission_required',
     );
-    expect(await errorCode(await patch(cashier))).toBe('admin_required');
+    expect(await errorCode(await patch(cashier))).toBe('permission_required');
     const forbidden = await api.request(cardPath, { method: 'DELETE', token: cashier });
-    expect(await errorCode(forbidden)).toBe('admin_required');
+    expect(await errorCode(forbidden)).toBe('permission_required');
 
     await cardCode('adresse-prise@example.test');
     expect(await errorCode(await patch(admin, 'ADRESSE-PRISE@example.test'))).toBe(
@@ -217,7 +218,11 @@ describe('panier', () => {
     expect(await errorCode(refused)).toBe('loyalty_card_already_linked');
 
     const current = (await accepted.json()) as Sale;
-    expect(current.loyaltyCustomer).toMatchObject({ firstName: 'Camille', lastName: 'Martin' });
+    expect(current.loyaltyCustomer).toMatchObject({
+      billingAddress: null,
+      firstName: 'Camille',
+      lastName: 'Martin',
+    });
     expect(await errorCode(await link(current.loyaltyCode))).toBe('loyalty_card_already_linked');
     const saved = await api.request(`/api/checkouts/${sale.id}`, { token: cashier });
     expect(await saved.json()).toMatchObject({ loyaltyCode: current.loyaltyCode });
@@ -263,6 +268,50 @@ describe('encaissement', () => {
     expect(await errorCode(await setLine(sale, apples, 1))).toBe('checkout_locked');
     const metrics = await (await api.request('/metrics')).text();
     expect(metrics).toMatch(/checkoff_sales_paid [1-9]/);
+  });
+
+  it('vend un article au poids : prix au kilo, quantité et stock en grammes', async () => {
+    const tomatoes = '2000000000022';
+    const created = await api.request('/api/articles', {
+      body: {
+        brand: 'Vrac',
+        category: 'Légumes',
+        gencod: tomatoes,
+        name: 'Tomates grappe',
+        soldByWeight: true,
+        unitPriceCents: 459,
+        vatRateBps: 550,
+      },
+      method: 'POST',
+      token: admin,
+    });
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({ soldByWeight: true });
+    await setStock(tomatoes, 5000);
+
+    const sale = await newSale();
+    const weighed = (await (await setLine(sale, tomatoes, 742)).json()) as Sale;
+    // 0,742 kg × 4,59 € = 3,40578 € : arrondi au centime, une pesée compte pour un article.
+    expect(weighed.lines[0]).toMatchObject({ quantity: 742, soldByWeight: true, totalCents: 341 });
+    expect(weighed.totals).toMatchObject({ itemCount: 1, totalCents: 341 });
+
+    await pay(sale, 500);
+    const left = stock.parse(
+      await (await api.request(`/api/stock/${tomatoes}`, { token: admin })).json(),
+    );
+    expect(left.onHand).toBe(5000 - 742);
+
+    // Repasser l'article à l'unité ne change pas la vente passée, figée avec son mode de vente.
+    const patched = await api.request(`/api/articles/${tomatoes}`, {
+      body: { soldByWeight: false },
+      method: 'PATCH',
+      token: admin,
+    });
+    expect(await patched.json()).toMatchObject({ soldByWeight: false });
+    const paid = (await (
+      await api.request(`/api/checkouts/${sale.id}`, { token: cashier })
+    ).json()) as Sale;
+    expect(paid.lines[0]).toMatchObject({ soldByWeight: true, totalCents: 341 });
   });
 
   it('ne vend pas plus que le stock disponible', async () => {

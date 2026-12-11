@@ -18,6 +18,18 @@ export const money = (value: number) => euros.format(value);
 
 export const displayPrice = (value: number) => money(value / 100);
 
+/** Prix affiché d'un article : au kilo pour un article vendu au poids. */
+export const unitPrice = (article: { soldByWeight?: boolean; unitPriceCents: number }) =>
+  displayPrice(article.unitPriceCents) + (article.soldByWeight ? ' / kg' : '');
+
+const kilograms = new Intl.NumberFormat('fr-FR', {
+  maximumFractionDigits: 3,
+  minimumFractionDigits: 3,
+});
+
+/** Poids en grammes affiché en kilogrammes : 742 → « 0,742 kg ». */
+export const displayWeight = (grams: number) => kilograms.format(grams / 1000) + ' kg';
+
 export const isPriced = (article: Article): article is Article & PricedArticle =>
   article.unitPriceCents !== null && article.vatRateBps !== null;
 
@@ -137,9 +149,7 @@ export function Catalog({
                   {article.name}
                   {outOfStock && <small className="stock-badge">Rupture de stock</small>}
                 </span>
-                <strong>
-                  {isPriced(article) ? displayPrice(article.unitPriceCents) : 'À configurer'}
-                </strong>
+                <strong>{isPriced(article) ? unitPrice(article) : 'À configurer'}</strong>
               </button>
             </li>
           );
@@ -180,7 +190,7 @@ export function ArticleCard({ article }: Readonly<{ article: Article | null }>) 
           <h2>{article.name}</h2>
           <p className="muted code">GENCOD {article.gencod}</p>
           <strong className="unit-price">
-            {isPriced(article) ? displayPrice(article.unitPriceCents) : 'Prix et TVA à renseigner'}
+            {isPriced(article) ? unitPrice(article) : 'Prix et TVA à renseigner'}
           </strong>
         </div>
       ) : (
@@ -259,33 +269,53 @@ export function Basket({
             <li key={line.gencod}>
               <div>
                 <strong>{line.name}</strong>
-                <small>{displayPrice(line.unitPriceCents)} / unité</small>
+                <small>
+                  {line.soldByWeight
+                    ? `${displayWeight(line.quantity)} × ${unitPrice(line)}`
+                    : `${displayPrice(line.unitPriceCents)} / unité`}
+                </small>
               </div>
-              <div className="quantity">
-                <button
-                  aria-busy={action === `quantity:${line.gencod}:${line.quantity - 1}`}
-                  aria-label={'Retirer un ' + line.name}
-                  disabled={busy || sale.status === 'paid'}
-                  onClick={() => {
-                    change(line.gencod, line.quantity - 1);
-                  }}
-                  type="button"
-                >
-                  −
-                </button>
-                <span>{line.quantity}</span>
-                <button
-                  aria-busy={action === `quantity:${line.gencod}:${line.quantity + 1}`}
-                  aria-label={'Ajouter un ' + line.name}
-                  disabled={busy || sale.status === 'paid'}
-                  onClick={() => {
-                    change(line.gencod, line.quantity + 1);
-                  }}
-                  type="button"
-                >
-                  +
-                </button>
-              </div>
+              {line.soldByWeight ? (
+                <div className="quantity">
+                  <button
+                    aria-busy={action === `quantity:${line.gencod}:0`}
+                    aria-label={'Retirer la pesée de ' + line.name}
+                    disabled={busy || sale.status === 'paid'}
+                    onClick={() => {
+                      change(line.gencod, 0);
+                    }}
+                    type="button"
+                  >
+                    ×
+                  </button>
+                </div>
+              ) : (
+                <div className="quantity">
+                  <button
+                    aria-busy={action === `quantity:${line.gencod}:${line.quantity - 1}`}
+                    aria-label={'Retirer un ' + line.name}
+                    disabled={busy || sale.status === 'paid'}
+                    onClick={() => {
+                      change(line.gencod, line.quantity - 1);
+                    }}
+                    type="button"
+                  >
+                    −
+                  </button>
+                  <span>{line.quantity}</span>
+                  <button
+                    aria-busy={action === `quantity:${line.gencod}:${line.quantity + 1}`}
+                    aria-label={'Ajouter un ' + line.name}
+                    disabled={busy || sale.status === 'paid'}
+                    onClick={() => {
+                      change(line.gencod, line.quantity + 1);
+                    }}
+                    type="button"
+                  >
+                    +
+                  </button>
+                </div>
+              )}
               <strong className="line-total">{displayPrice(line.totalCents)}</strong>
             </li>
           ))}
@@ -365,6 +395,7 @@ export function LoginForm({
 
 export function readLoyaltyFields(data: FormData): LoyaltyInput {
   return {
+    billingAddress: formText(data, 'billingAddress').trim(),
     email: formText(data, 'email').trim(),
     firstName: formText(data, 'firstName').trim(),
     lastName: formText(data, 'lastName').trim(),
@@ -408,16 +439,28 @@ export function LoyaltyFields({
           type="email"
         />
       </label>
+      <label className="field">
+        Adresse de facturation (facultative)
+        <input
+          defaultValue={card?.billingAddress ?? ''}
+          disabled={disabled}
+          maxLength={240}
+          name="billingAddress"
+        />
+      </label>
     </>
   );
 }
 
+/** Les valeurs proposées viennent de la carte de fidélité ; le caissier peut les corriger. */
 export function BillingForm({
   busy,
+  defaults,
   disabled,
   submit,
 }: Readonly<{
   busy?: boolean;
+  defaults?: Partial<BillingDetails>;
   disabled: boolean;
   submit: (input: BillingDetails) => void;
 }>) {
@@ -432,11 +475,11 @@ export function BillingForm({
     >
       <label className="field">
         Nom du client
-        <input maxLength={120} name="name" required />
+        <input defaultValue={defaults?.name ?? ''} maxLength={120} name="name" required />
       </label>
       <label className="field">
-        Adresse de facturation
-        <input maxLength={240} name="address" required />
+        Adresse postale de facturation
+        <input defaultValue={defaults?.address ?? ''} maxLength={240} name="address" required />
       </label>
       <button aria-busy={busy} disabled={disabled}>
         Émettre la facture

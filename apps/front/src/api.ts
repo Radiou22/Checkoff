@@ -2,13 +2,16 @@ import type { z } from 'zod';
 
 import type {
   ArticleCreate,
+  ArticlePatch,
   BillingDetails,
   DocumentType,
   LiveEvent,
   LoyaltyInput,
   PaymentInput,
-  PricedArticle,
+  ScaleReading,
   StoreUpdate,
+  UserInput,
+  UserUpdate,
 } from '@checkoff/contracts';
 import {
   article,
@@ -23,9 +26,11 @@ import {
   registerClosed,
   sale,
   saleSummary,
+  scaleReading,
   session,
   stock,
   storeProfile,
+  user,
 } from '@checkoff/contracts';
 
 export function downloadPdf(file: Blob, filename: string): void {
@@ -106,10 +111,11 @@ export function login(username: string, password: string) {
 }
 
 const card = (code: string) => '/loyalty-cards/' + encodeURIComponent(code);
+const account = (id: string) => '/users/' + encodeURIComponent(id);
 const checkout = (id: string) => '/checkouts/' + encodeURIComponent(id);
 const document = (id: string, type: DocumentType) => checkout(id) + '/documents/' + type;
 
-function decode(block: string): LiveEvent | null {
+function decode<T>(block: string, schema: z.ZodType<T>): null | T {
   const data = block
     .split('\n')
     .filter((line) => line.startsWith('data:'))
@@ -117,7 +123,7 @@ function decode(block: string): LiveEvent | null {
     .join('\n');
   if (!data) return null;
   try {
-    const parsed = liveEvent.safeParse(JSON.parse(data));
+    const parsed = schema.safeParse(JSON.parse(data));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
@@ -130,41 +136,88 @@ function decode(block: string): LiveEvent | null {
  * pour être complété par la suite du flux.
  */
 export function readEvents(buffer: string): { events: LiveEvent[]; rest: string } {
+  return readMessages(buffer, liveEvent);
+}
+
+function readMessages<T>(buffer: string, schema: z.ZodType<T>): { events: T[]; rest: string } {
   const blocks = buffer.replaceAll('\r\n', '\n').split('\n\n');
   const rest = blocks.pop() ?? '';
-  const events = blocks.map((block) => decode(block)).filter((event) => event !== null);
+  const events = blocks.map((block) => decode(block, schema)).filter((event) => event !== null);
   return { events, rest };
+}
+
+/** Lit un flux SSE jusqu'à sa fin, message par message. Sans jeton, aucun en-tête Authorization. */
+async function stream<T>(
+  token: null | string,
+  path: string,
+  schema: z.ZodType<T>,
+  onMessage: (message: T) => void,
+  signal: AbortSignal,
+  unavailable: string,
+): Promise<void> {
+  const headers: Record<string, string> = { Accept: 'text/event-stream' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const result = await fetch(path, { headers, signal });
+  if (!result.ok || !result.body) throw new ApiError(result.status, unavailable);
+  const reader = result.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const read = readMessages(buffer + value, schema);
+    buffer = read.rest;
+    for (const message of read.events) onMessage(message);
+  }
+}
+
+/**
+ * Balance trackpad du Mac de la caisse, lue en direct sur ce poste (127.0.0.1) et non par le
+ * serveur : la pesée marche aussi quand Checkoff est servi en ligne. Le service local n'accepte
+ * que les sites de caisse autorisés (SCALE_ORIGINS) et ne reçoit jamais le jeton de session.
+ */
+export const scaleUrl = 'http://127.0.0.1:5899/scale/events';
+
+export async function readScale(
+  onReading: (reading: ScaleReading) => void,
+  signal: AbortSignal,
+  token: null | string = null,
+): Promise<void> {
+  const unavailable = 'La balance trackpad n’est pas lancée sur ce Mac.';
+  try {
+    await stream(null, scaleUrl, scaleReading, onReading, signal, unavailable);
+  } catch (error) {
+    // Safari refuse qu'une page HTTPS lise http://127.0.0.1. En local seulement, la caisse et la
+    // balance sont sur le même Mac : la passerelle relaie alors la balance. En ligne, ce relais
+    // lirait le trackpad du serveur et non celui de la caisse : il n'est jamais utilisé.
+    const local = ['127.0.0.1', 'localhost'].includes(globalThis.location.hostname);
+    if (!(error instanceof TypeError) || !local || !token || signal.aborted) throw error;
+    await stream(token, '/scale/events', scaleReading, onReading, signal, unavailable);
+  }
 }
 
 /**
  * Flux SSE des évènements temps réel. Lu avec fetch plutôt qu'EventSource : le jeton part dans
  * l'en-tête Authorization, jamais dans l'URL (journaux, historique). Se termine avec le flux.
  */
-async function events(
+function events(
   token: string,
   onEvent: (event: LiveEvent) => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const result = await fetch('/api/events', {
-    headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + token },
+  return stream(
+    token,
+    '/api/events',
+    liveEvent,
+    onEvent,
     signal,
-  });
-  if (!result.ok || !result.body)
-    throw new ApiError(result.status, 'Le suivi en temps réel est indisponible.');
-  const reader = result.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return;
-    const read = readEvents(buffer + value);
-    buffer = read.rest;
-    for (const event of read.events) onEvent(event);
-  }
+    'Le suivi en temps réel est indisponible.',
+  );
 }
 
 export function checkoutApi(token: string) {
   const { all, json, response } = http(token);
   return {
+    accounts: () => all(user, '/users'),
     articles: () => all(article, '/articles'),
     cardPdf: async (code: string) => {
       const file = await response(
@@ -176,8 +229,12 @@ export function checkoutApi(token: string) {
     cards: () => all(loyaltyCard, '/loyalty-cards'),
     closeRegister: () => json(registerClosed, '/registers/close', 'POST'),
     create: () => json(sale, '/checkouts', 'POST'),
+    createAccount: (input: UserInput) => json(user, '/users', 'POST', input),
     createArticle: (input: ArticleCreate) => json(article, '/articles', 'POST', input),
     createCard: (input: LoyaltyInput) => json(loyaltyResult, '/loyalty-cards', 'POST', input),
+    deleteAccount: async (id: string) => {
+      await response(account(id), 'DELETE');
+    },
     deleteArticle: async (gencod: string) => {
       await response('/articles/' + encodeURIComponent(gencod), 'DELETE');
     },
@@ -194,6 +251,9 @@ export function checkoutApi(token: string) {
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'PUT', { quantity }),
     link: (id: string, code: null | string) =>
       json(sale, checkout(id) + '/loyalty-card', 'PUT', { code }),
+    logout: async () => {
+      await response('/auth/logout', 'POST');
+    },
     pay: (id: string, body: PaymentInput) => json(sale, checkout(id) + '/finalize', 'POST', body),
     pdf: async (id: string, type: DocumentType) => {
       const file = await response(document(id, type), 'GET');
@@ -206,13 +266,16 @@ export function checkoutApi(token: string) {
     recent: () => json(page(saleSummary), '/checkouts'),
     removeLine: (id: string, code: string) =>
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
+    scale: (onReading: (reading: ScaleReading) => void, signal: AbortSignal) =>
+      readScale(onReading, signal, token),
     scanArticle: (gencod: string) => json(article, '/articles/scan', 'POST', { gencod }),
     setStock: (gencod: string, onHand: number, expectedOnHand: number) =>
       json(stock, '/stock/' + encodeURIComponent(gencod), 'PUT', { expectedOnHand, onHand }),
     status: (id: string, type: DocumentType) => json(delivery, document(id, type) + '/email'),
     stock: (gencod: string) => json(stock, '/stock/' + encodeURIComponent(gencod)),
     store: () => json(storeProfile, '/store'),
-    updateArticle: (gencod: string, input: Partial<Omit<PricedArticle, 'gencod'>>) =>
+    updateAccount: (id: string, changes: UserUpdate) => json(user, account(id), 'PATCH', changes),
+    updateArticle: (gencod: string, input: ArticlePatch) =>
       json(article, '/articles/' + encodeURIComponent(gencod), 'PATCH', input),
     updateCard: (code: string, input: LoyaltyInput) =>
       json(loyaltyCard, card(code), 'PATCH', input),

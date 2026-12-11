@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 
 import type { Article, Sale } from '@checkoff/contracts';
 
@@ -15,6 +15,7 @@ import {
 } from './register-panels.js';
 import type { Api } from './use-register.js';
 import { useRegister } from './use-register.js';
+import { isMac, useScale, WeighPanel } from './weigh-panel.js';
 
 /** Écran de caisse : assemble les composants d'affichage autour de l'état de `useRegister`. */
 export function Register({
@@ -38,11 +39,19 @@ export function Register({
   const register = useRegister({ api, entryRef, exit, initialSale, live, onArticle });
   const { action, busy, cashMode, frozen, paid, panel, pending, sale } = register;
   const paying = panel === 'payment';
+  const { weighing } = register;
+  // Le trackpad ne sert de balance que sur un Mac : relevé une fois, à l'ouverture de la caisse.
+  const [trackpad] = useState(isMac);
+  const scale = useScale(api, active && weighing !== null && trackpad);
   const customer = sale?.loyaltyCustomer;
   const customerName =
     customer?.firstName && customer.lastName
       ? `${customer.firstName} ${customer.lastName}`
       : sale?.loyaltyCode;
+  const billingDefaults = {
+    address: customer?.billingAddress ?? '',
+    name: [customer?.firstName, customer?.lastName].filter(Boolean).join(' '),
+  };
 
   return (
     <main className="register" hidden={!active}>
@@ -57,8 +66,20 @@ export function Register({
         />
         <div className="center">
           <ArticleCard article={register.selected} />
+          {weighing && (
+            <WeighPanel
+              article={weighing}
+              busy={busy}
+              onCancel={register.cancelWeighing}
+              onConfirm={register.weigh}
+              onError={register.weighingError}
+              scale={scale}
+              trackpad={trackpad}
+            />
+          )}
           <form
             className="scan-form"
+            hidden={weighing !== null}
             onSubmit={(event) => {
               event.preventDefault();
               register.enter();
@@ -79,15 +100,17 @@ export function Register({
               />
             </label>
           </form>
-          {active && !frozen && !paying && (
+          {active && !frozen && !paying && !weighing && (
             <CameraScanner onCode={register.scanFromCamera} paused={busy} />
           )}
-          <Keypad
-            decimal={cashMode}
-            disabled={busy || frozen || (paying && !cashMode)}
-            enterBusy={action === 'scan' || action === 'pay'}
-            onKey={register.keypress}
-          />
+          {!weighing && (
+            <Keypad
+              decimal={cashMode}
+              disabled={busy || frozen || (paying && !cashMode)}
+              enterBusy={action === 'scan' || action === 'pay'}
+              onKey={register.keypress}
+            />
+          )}
         </div>
         <Basket
           action={action}
@@ -114,7 +137,13 @@ export function Register({
             showBillingForm={register.showBillingForm}
           />
           {register.showBillingForm && (
-            <BillingForm busy={action === 'issue'} disabled={busy} submit={register.issue} />
+            <BillingForm
+              busy={action === 'issue'}
+              defaults={billingDefaults}
+              disabled={busy}
+              key={sale?.loyaltyCode ?? 'no-card'}
+              submit={register.issue}
+            />
           )}
         </section>
       )}

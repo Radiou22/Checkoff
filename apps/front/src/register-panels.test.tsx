@@ -75,6 +75,7 @@ it('crée une carte à partir du nom et de l’e-mail, puis propose son téléch
   fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'client@example.com' } });
   fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
   expect(onCreate).toHaveBeenCalledWith({
+    billingAddress: '',
     email: 'client@example.com',
     firstName: 'Camille',
     lastName: 'Martin',

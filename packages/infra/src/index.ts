@@ -17,7 +17,7 @@ import type {
   Sale,
   User,
 } from '@checkoff/contracts';
-import { calculate, DomainError } from '@checkoff/contracts';
+import { calculate, can, DomainError } from '@checkoff/contracts';
 
 export type Queryable = Pick<PoolClient, 'query'>;
 
@@ -125,16 +125,17 @@ export const queueOptions: JobsOptions = {
 };
 
 export const productColumns =
-  'gencod, name, brand, category, unit_price_cents AS "unitPriceCents", vat_rate_bps AS "vatRateBps"';
+  'gencod, name, brand, category, unit_price_cents AS "unitPriceCents", vat_rate_bps AS "vatRateBps", sold_by_weight AS "soldByWeight"';
 
 export const saleColumns = `s.id, s.cashier_id AS "cashierId", s.created_at AS "createdAt", s.paid_at AS "paidAt",
   s.loyalty_id AS "loyaltyId", c.code AS "loyaltyCode", s.payment, s.seller,
   CASE WHEN c.id IS NOT NULL THEN jsonb_build_object(
-    'email', c.email, 'firstName', c.first_name, 'lastName', c.last_name
+    'email', c.email, 'firstName', c.first_name, 'lastName', c.last_name,
+    'billingAddress', c.billing_address
   ) END AS "loyaltyCustomer",
   s.checkout_started_at AS "checkoutStartedAt", s.checkout_attempt AS "checkoutAttempt"`;
 
-export const userColumns = 'id, username, role, active';
+export const userColumns = 'id, username, role, active, built_in AS "builtIn"';
 
 export function required(key: string, minimumLength = 1): string {
   const value = process.env[key];
@@ -188,8 +189,10 @@ export async function readSale(
   actor?: User,
   lock = false,
 ): Promise<SaleRow> {
-  const scope = actor?.role === 'cashier' ? ' AND s.cashier_id = $2' : '';
-  const values = actor?.role === 'cashier' ? [id, actor.id] : [id];
+  // Sans la permission de voir toutes les ventes, un compte ne lit que les siennes.
+  const own = actor !== undefined && !can(actor.role, 'sales:read_all');
+  const scope = own ? ' AND s.cashier_id = $2' : '';
+  const values = own ? [id, actor.id] : [id];
   const {
     rows: [row],
   } = await db.query<SaleRow>(

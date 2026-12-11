@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
-import type { ArticleCreate, PricedArticle, User } from '@checkoff/contracts';
+import type { ArticleCreate, ArticlePatch, User, UserUpdate } from '@checkoff/contracts';
 import {
   article,
   articlePreview,
@@ -32,6 +32,10 @@ export class UsersClient {
     await this.client.send(`/internal/sessions/${sessionId}`, { method: 'DELETE' });
   }
 
+  find(id: string) {
+    return this.client.call(user, `/internal/users/${id}`);
+  }
+
   list(after?: string) {
     return this.client.call(page(user), `/internal/users${query(after)}`);
   }
@@ -43,8 +47,12 @@ export class UsersClient {
     });
   }
 
-  setActive(id: string, active: boolean) {
-    return this.client.call(user, `/internal/users/${id}`, { body: { active }, method: 'PATCH' });
+  async remove(id: string): Promise<void> {
+    await this.client.send(`/internal/users/${id}`, { method: 'DELETE' });
+  }
+
+  update(id: string, changes: UserUpdate) {
+    return this.client.call(user, `/internal/users/${id}`, { body: changes, method: 'PATCH' });
   }
 }
 
@@ -87,7 +95,7 @@ export class ArticlesClient {
     });
   }
 
-  update(gencod: string, patch: Partial<Omit<PricedArticle, 'gencod'>>) {
+  update(gencod: string, patch: ArticlePatch) {
     return this.client.call(article, `/internal/articles/${gencod}`, {
       body: patch,
       method: 'PATCH',

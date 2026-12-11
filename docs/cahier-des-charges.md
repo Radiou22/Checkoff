@@ -8,12 +8,18 @@ Le projet est réalisé dans le cadre de la majeure WebService (Expert Développ
 
 ## Utilisateurs
 
-| Profil            | Besoins                                                                                                                                                                                   |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Caissier          | Retrouver un article par GENCOD ou dans le catalogue, constituer le panier, encaisser, éditer le ticket ou la facture, associer une carte de fidélité. Il ne voit que ses propres ventes. |
-| Administrateur    | Tout ce que fait le caissier, plus la gestion des comptes, du catalogue, du stock, des cartes de fidélité et l’historique de toutes les ventes.                                           |
-| Client            | Recevoir son ticket ou sa facture par mail grâce à sa carte de fidélité. Il n’a pas de compte dans l’application.                                                                         |
-| Développeur tiers | Construire un autre client (application mobile, borne) à partir de la documentation Swagger.                                                                                              |
+| Profil             | Besoins                                                                                                                                                                                   |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Patron             | Tous les droits : comptes de tous les rôles, fiche magasin, catalogue, stock, cartes de fidélité, ventes et rapports de toutes les caisses.                                               |
+| Gérant             | Les droits du patron, sauf la fiche magasin. Il gère les comptes des employés, mais pas ceux du patron ni des gérants.                                                                    |
+| Chef de caisse     | Vendre, voir les ventes et les rapports de clôture de toutes les caisses, gérer les cartes de fidélité.                                                                                   |
+| Caissier           | Retrouver un article par GENCOD ou dans le catalogue, constituer le panier, encaisser, éditer le ticket ou la facture, associer une carte de fidélité. Il ne voit que ses propres ventes. |
+| Chef de rayon      | Tenir la base articles (prix, TVA, vente au poids, import Open Food Facts) et corriger le stock.                                                                                          |
+| Gestionnaire stock | Corriger le stock des articles.                                                                                                                                                           |
+| Accueil            | Gérer les cartes de fidélité et retrouver le ticket ou la facture d’une vente.                                                                                                            |
+| Comptable          | Consulter les ventes, tickets, factures et rapports de clôture, sans rien modifier.                                                                                                       |
+| Client             | Recevoir son ticket ou sa facture par mail grâce à sa carte de fidélité. Il n’a pas de compte dans l’application.                                                                         |
+| Développeur tiers  | Construire un autre client (application mobile, borne) à partir de la documentation Swagger.                                                                                              |
 
 ## Périmètre
 
@@ -29,6 +35,7 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 | US1.2 | administrateur | créer des comptes caissier et les désactiver                                              | contrôler qui peut encaisser      | M        |
 | US1.3 | administrateur | qu’une désactivation ou une déconnexion coupe l’accès immédiatement sur tous les serveurs | ne pas laisser de session ouverte | M        |
 | US1.4 | gérant         | que les essais de mot de passe soient limités                                             | résister au forçage des comptes   | S        |
+| US1.5 | patron         | donner à chaque compte un rôle du magasin (gérant, chef de caisse, comptable…)            | limiter chacun à son métier       | S        |
 
 #### E2 — Catalogue et stock
 
@@ -40,6 +47,7 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 | US2.4 | administrateur | importer un produit depuis Open Food Facts par son GENCOD                          | éviter la saisie de la fiche     | S        |
 | US2.5 | administrateur | que mon enregistrement du stock soit refusé si une vente l’a modifié entre-temps   | ne jamais écraser une vente      | S        |
 | US2.6 | administrateur | voir le stock changer en direct quand une caisse vend ou qu’un autre poste corrige | travailler sur la bonne quantité | C        |
+| US2.7 | administrateur | vendre un article au poids, avec un prix au kilo et un stock en grammes            | vendre les fruits et légumes     | S        |
 
 #### E3 — Encaissement
 
@@ -51,6 +59,7 @@ Les priorités suivent la méthode MoSCoW : **M** (indispensable), **S** (import
 | US3.4 | caissier       | pouvoir renvoyer le même paiement après une coupure réseau sans encaisser deux fois | ne pas facturer deux fois le client   | M        |
 | US3.5 | administrateur | consulter l’historique des ventes                                                   | suivre l’activité                     | S        |
 | US3.6 | caissier       | clôturer ma caisse et que la direction reçoive son rapport par mail                 | rendre compte des ventes de ma caisse | S        |
+| US3.7 | caissier       | peser un article vendu au poids sur le trackpad du Mac, ou saisir son poids         | encaisser les fruits et légumes       | C        |
 
 #### E4 — Justificatifs et fidélité
 

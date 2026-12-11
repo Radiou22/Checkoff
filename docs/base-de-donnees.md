@@ -1,6 +1,6 @@
 # Base de données
 
-PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `013`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
+PostgreSQL 17 est la base principale. `infra/db/001-init.sql` crée le schéma et le catalogue de démonstration au premier démarrage du volume Docker. Les migrations suivantes (`002` à `017`) sont appliquées au démarrage de chaque service, une seule fois, sous verrou consultatif (`pg_advisory_xact_lock`) et avec un suivi dans `schema_migrations` : plusieurs réplicas peuvent démarrer en même temps.
 
 Chaque table appartient à un seul service, qui est le seul à la lire et à l’écrire (voir [Architecture](architecture.md)). La migration `005-service-boundaries.sql` a fixé ces frontières :
 
@@ -17,6 +17,17 @@ La migration `013-loyalty-cards.sql` rattache chaque carte de fidélité à un c
 - Les cartes qui partageaient une adresse (sans tenir compte de la casse ni des espaces) sont fusionnées dans celle qui a le plus petit code. Les autres codes deviennent des alias dans `loyalty_card_aliases` : une carte déjà distribuée reste lisible à la caisse. Leurs ventes sont rattachées à la carte conservée.
 - Les adresses sont normalisées (minuscules, sans espaces autour), puis l’index unique `loyalty_cards_email_unique` interdit deux cartes pour la même adresse.
 - `deliveries.recipient_email` enregistre l’adresse à laquelle un justificatif a été demandé.
+
+La migration `014-weighed-articles.sql` ajoute `catalog.sold_by_weight` et `sale_lines.sold_by_weight` (faux par défaut). Pour un article vendu au poids, `unit_price_cents` est le prix au kilo, et la quantité d’une ligne comme le stock (`inventory.on_hand`) sont en grammes. Le total d’une ligne est le prix au kilo multiplié par le poids, arrondi au centime. La ligne garde le mode de vente de l’article au moment de la vente, comme son prix : modifier l’article ne change pas les ventes passées.
+
+La migration `015-account-management.sql` prépare la gestion des comptes par l’administrateur :
+
+- `accounts.built_in` marque le compte administrateur créé au premier démarrage. Il ne peut être ni supprimé, ni désactivé, ni privé de ses droits. L’index partiel `accounts_single_built_in` garantit qu’un seul compte porte ce marqueur. Sur une base plus ancienne, le service users le pose au démarrage sur l’administrateur nommé `ADMIN_USERNAME`.
+- `accounts.deleted_at` marque un compte supprimé : les ventes gardent la référence de leur caissier. La contrainte d’unicité de `username` devient l’index partiel `accounts_username_live`, limité aux comptes non supprimés : le nom d’un compte supprimé peut servir à un nouveau compte.
+
+La migration `016-store-roles.sql` élargit la contrainte `accounts_role_check` aux huit rôles du magasin : `admin` (patron), `manager` (gérant), `head_cashier` (chef de caisse), `cashier`, `department_manager` (chef de rayon), `stock_keeper` (gestionnaire des stocks), `front_desk` (accueil) et `accountant` (comptable). Les comptes existants gardent leur rôle.
+
+La migration `017-loyalty-billing-address.sql` ajoute `loyalty_cards.billing_address`, l’adresse de facturation facultative du client (240 caractères au plus). La caisse la propose avec le nom de la carte quand elle prépare une facture. La facture en garde sa propre copie dans `invoices` : modifier ou effacer l’adresse de la carte ne change pas les factures déjà émises.
 
 La migration `006-payment-references.sql` ajoute `payment_attempts.reference` (unique, de la forme `PAY-` suivi de 12 caractères hexadécimaux). Les tentatives existantes reçoivent une référence dérivée de leur identifiant, et les ventes déjà payées la reçoivent dans `sales.payment`.
 
@@ -81,6 +92,7 @@ erDiagram
     text email UK "normalisé"
     text first_name
     text last_name
+    text billing_address "facultative, proposée à la facturation"
   }
   loyalty_card_aliases {
     text code PK "ancien code d’une carte fusionnée"
@@ -193,6 +205,7 @@ Les pages de liste utilisent une clé unique comme curseur : le GENCOD pour `cat
 | Paiement rejoué après une coupure                 | La vente est verrouillée ; un paiement identique renvoie la vente déjà payée ou reprend l’encaissement en cours, un paiement d’un autre mode ou montant est refusé (`payment_attempt_conflict`).  |
 | Panier modifié avant la reprise d’un encaissement | Le panier est figé dès le début de l’encaissement (`409 checkout_in_progress`) ; le service stock refuse une sortie rejouée avec d’autres lignes (`409 stock_exit_mismatch`).                     |
 | Un admin enregistre un stock pendant une vente    | `configure` verrouille la ligne de stock et compare `expectedOnHand` au stock réel : `409 stock_changed` au lieu d’écraser la vente.                                                              |
+| Deux gérants modifient la même fiche article      | La modification porte la fiche affichée (`expected`) ; l’`UPDATE` ne touche la ligne que si elle est restée identique, sinon `409 article_changed` et rien n’est enregistré.                      |
 | Plusieurs job runners publient les envois         | `FOR UPDATE SKIP LOCKED` répartit les envois entre instances ; l’identifiant BullMQ `<id>-<génération>` déduplique les publications.                                                              |
 | Modification du catalogue et cache Redis          | La révision `catalog_revision` est incrémentée dans la même transaction que l’article ; la clé de cache contient la révision.                                                                     |
 | Deux cartes créées pour la même adresse           | L’index `loyalty_cards_email_unique` refuse la seconde : `409 loyalty_card_exists`. Un code généré déjà pris est retiré au hasard, trois essais au plus (`503 loyalty_code_unavailable` ensuite). |

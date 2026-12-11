@@ -20,7 +20,65 @@ export const username = z
   .toLowerCase()
   .regex(/^[a-z0-9][a-z0-9._-]{2,63}$/);
 
-export const role = z.enum(['admin', 'cashier']);
+/**
+ * Rôles des comptes du magasin. `admin` est le patron : tous les droits, dont la fiche magasin
+ * et les comptes de tous les rôles. Chaque rôle reçoit une liste de permissions.
+ */
+export const roles = [
+  'admin',
+  'manager',
+  'head_cashier',
+  'cashier',
+  'department_manager',
+  'stock_keeper',
+  'front_desk',
+  'accountant',
+] as const;
+
+export const role = z.enum(roles);
+
+export type Role = z.infer<typeof role>;
+
+export const permissions = [
+  'accounts:manage',
+  'articles:write',
+  'loyalty:create',
+  'loyalty:manage',
+  'reports:read',
+  'sales:read_all',
+  'sales:sell',
+  'stock:write',
+  'store:write',
+] as const;
+
+export type Permission = (typeof permissions)[number];
+
+const sellerPermissions = ['sales:sell', 'loyalty:create'] as const satisfies Permission[];
+
+export const rolePermissions: Readonly<Record<Role, readonly Permission[]>> = {
+  accountant: ['sales:read_all', 'reports:read'],
+  admin: permissions,
+  cashier: sellerPermissions,
+  department_manager: ['articles:write', 'stock:write'],
+  front_desk: ['loyalty:create', 'loyalty:manage', 'sales:read_all'],
+  head_cashier: [...sellerPermissions, 'loyalty:manage', 'reports:read', 'sales:read_all'],
+  manager: permissions.filter((permission) => permission !== 'store:write'),
+  stock_keeper: ['stock:write'],
+};
+
+export function can(role: Role, permission: Permission): boolean {
+  return rolePermissions[role].includes(permission);
+}
+
+/**
+ * Rôles qu'un compte peut attribuer, et donc comptes qu'il peut créer, modifier ou supprimer :
+ * le patron gère tous les comptes, le gérant ceux des employés, les autres aucun.
+ */
+export function assignableRoles(role: Role): readonly Role[] {
+  if (role === 'admin') return roles;
+  if (role === 'manager') return roles.filter((item) => item !== 'admin' && item !== 'manager');
+  return [];
+}
 
 export const name = z.string().trim().min(1).max(120);
 
@@ -32,21 +90,44 @@ const email = z.email().max(254);
 
 export const login = z.strictObject({ password: z.string().min(1).max(128), username });
 
+const password = z.string().min(12).max(128);
+
 export const userInput = login.extend({
-  password: z.string().min(12).max(128),
+  password,
   role: role.default('cashier'),
 });
 
-export const userState = z.strictObject({ active: z.boolean() });
+/** Modification d'un compte : seuls les champs fournis changent, au moins un est requis. */
+export const userUpdate = z
+  .strictObject({
+    active: z.boolean().optional(),
+    password: password.optional(),
+    role: role.optional(),
+    username: username.optional(),
+  })
+  .refine((changes) => Object.keys(changes).length > 0, {
+    message: 'Aucune modification fournie.',
+  });
 
-export const user = z.object({ active: z.boolean().optional(), id: uuid, role, username });
+export const user = z.object({
+  active: z.boolean().optional(),
+  builtIn: z.boolean().optional(),
+  id: uuid,
+  role,
+  username,
+});
 
 export const session = z.object({ expiresAt: date, token: z.string(), user });
+
+/** Poids maximal d'une ligne vendue au poids, en grammes : la quantité d'une telle ligne. */
+export const maxWeighedGrams = 10_000;
 
 export const articleFields = z.strictObject({
   brand: name,
   category: name,
   name,
+  /** Vendu au poids : `unitPriceCents` est le prix au kilo, la quantité et le stock en grammes. */
+  soldByWeight: z.boolean().optional(),
   unitPriceCents: cents.max(10_000_000),
   vatRateBps: z.int().min(0).max(10_000),
 });
@@ -69,7 +150,24 @@ export const articleCreate = pricedArticle.extend({
   useOpenFoodFacts: z.literal(true).optional(),
 });
 
-export const articlePatch = articleFields.partial();
+/** Fiche telle que l'écran l'a affichée : une modification faite entre-temps est refusée (409). */
+export const articleSnapshot = z.strictObject({
+  brand: name,
+  category: name,
+  name,
+  soldByWeight: z.boolean(),
+  unitPriceCents: articleFields.shape.unitPriceCents.nullable(),
+  vatRateBps: articleFields.shape.vatRateBps.nullable(),
+});
+
+/**
+ * Modification d'une fiche. `expected` reprend la fiche affichée lors de la saisie : si quelqu'un
+ * l'a modifiée entre-temps, rien n'est enregistré (409 article_changed). Sans `expected`, la
+ * modification s'applique telle quelle (clients qui ne gardent pas la fiche, scripts).
+ */
+export const articlePatch = articleFields
+  .partial()
+  .extend({ expected: articleSnapshot.optional() });
 
 export const importArticle = z.strictObject({ gencod });
 
@@ -117,14 +215,21 @@ export const loyaltyBarcode = z
 
 const loyaltyEmail = z.string().trim().toLowerCase().pipe(email);
 const customerName = z.object({ firstName: name, lastName: name });
+const billingAddress = z.string().trim().max(240);
 
-export const loyaltyInput = z.strictObject({ ...customerName.shape, email: loyaltyEmail });
+/** Une adresse de facturation vide ou absente laisse la carte sans adresse. */
+export const loyaltyInput = z.strictObject({
+  ...customerName.shape,
+  billingAddress: billingAddress.nullable().optional(),
+  email: loyaltyEmail,
+});
 
 export const loyaltyCardDocument = customerName.extend({ code: loyaltyBarcode });
 
 export const loyaltyUpdate = loyaltyInput.partial({ firstName: true, lastName: true });
 
 export const loyaltyCard = z.object({
+  billingAddress: z.string().nullable(),
   code,
   email,
   firstName: name.nullable(),
@@ -155,7 +260,7 @@ export const payment = paymentInput.extend({
   reference: paymentReference.nullable(),
 });
 
-export const billingDetails = z.strictObject({ address: z.string().trim().min(1).max(240), name });
+export const billingDetails = z.strictObject({ address: billingAddress.min(1), name });
 
 export const invoice = billingDetails.extend({
   issuedAt: date,
@@ -196,7 +301,12 @@ export const sale = saleSummary.extend({
   invoiceIssued: z.boolean().optional(),
   lines: z.array(line),
   loyaltyCustomer: z
-    .object({ email, firstName: name.nullable(), lastName: name.nullable() })
+    .object({
+      billingAddress: z.string().nullable(),
+      email,
+      firstName: name.nullable(),
+      lastName: name.nullable(),
+    })
     .nullish(),
 });
 
@@ -309,6 +419,16 @@ export const liveEvent = z.discriminatedUnion('type', [
  */
 export const publishedEvent = z.object({ cashierId: uuid.nullable(), event: liveEvent });
 
+/**
+ * Lecture de la balance trackpad (outil `tools/trackpad-scale`), relayée par la passerelle sous
+ * `/scale/` : poids en grammes, stabilité et présence du doigt sans lequel le trackpad ne mesure rien.
+ */
+export const scaleReading = z.object({
+  grams: z.number().min(0),
+  stable: z.boolean(),
+  touching: z.boolean(),
+});
+
 export const page = <T extends z.ZodType>(item: T) =>
   z.object({ items: z.array(item), nextAfter: z.string().nullable() });
 
@@ -396,6 +516,10 @@ export type PublishedEvent = z.infer<typeof publishedEvent>;
 
 export type PricedArticle = z.infer<typeof pricedArticle>;
 
+export type ArticlePatch = z.infer<typeof articlePatch>;
+
+export type ArticleSnapshot = z.infer<typeof articleSnapshot>;
+
 export type Receipt = z.infer<typeof receipt>;
 
 export type RegisterReport = z.infer<typeof registerReport>;
@@ -406,6 +530,8 @@ export type Sale = z.infer<typeof sale>;
 
 export type SaleSummary = z.infer<typeof saleSummary>;
 
+export type ScaleReading = z.infer<typeof scaleReading>;
+
 export type Stock = z.infer<typeof stock>;
 
 export type StoreProfile = z.infer<typeof storeProfile>;
@@ -413,6 +539,10 @@ export type StoreProfile = z.infer<typeof storeProfile>;
 export type StoreUpdate = z.infer<typeof storeUpdate>;
 
 export type User = z.infer<typeof user>;
+
+export type UserInput = z.input<typeof userInput>;
+
+export type UserUpdate = z.infer<typeof userUpdate>;
 
 export function calculate(
   lines: readonly (PricedArticle & { quantity: number })[],
@@ -422,14 +552,18 @@ export function calculate(
   let netCents = 0;
   let itemCount = 0;
   const priced = lines.map((item) => {
-    const gross = item.quantity * item.unitPriceCents;
+    // Au poids, la quantité est en grammes et le prix au kilo : arrondi au centime le plus proche.
+    const gross = item.soldByWeight
+      ? Math.round((item.quantity * item.unitPriceCents) / 1000)
+      : item.quantity * item.unitPriceCents;
     const divisor = 10_000 + item.vatRateBps;
     const net = Math.floor((gross * 10_000 + Math.floor(divisor / 2)) / divisor);
     const vat = gross - net;
     taxes.set(item.vatRateBps, (taxes.get(item.vatRateBps) ?? 0) + vat);
     totalCents += gross;
     netCents += net;
-    itemCount += item.quantity;
+    // Une pesée compte pour un article, quel que soit son poids.
+    itemCount += item.soldByWeight ? 1 : item.quantity;
     return { ...item, netCents: net, totalCents: gross, vatCents: vat };
   });
   const vatBreakdown = [...taxes.entries()]

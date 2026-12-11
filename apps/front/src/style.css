@@ -247,6 +247,17 @@ ul {
   flex-direction: column;
   gap: 0.85rem;
 }
+.check-field {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-weight: 650;
+}
+.check-field input {
+  width: 1.15rem;
+  height: 1.15rem;
+  accent-color: var(--accent);
+}
 .field {
   display: grid;
   gap: 0.38rem;
@@ -288,6 +299,7 @@ ul {
   text-transform: uppercase;
 }
 .product-glyph,
+.row-photo,
 .article-visual,
 .article-photo-frame {
   display: grid;
@@ -301,6 +313,7 @@ ul {
 }
 
 .product-glyph img,
+.row-photo img,
 .article-visual img,
 .article-photo-frame img {
   display: block;
@@ -733,7 +746,17 @@ ul {
   width: 100%;
   text-align: left;
 }
-.management-row > span:first-child {
+.management-row.with-photo {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.row-photo {
+  width: 3rem;
+  max-height: 3rem;
+  border-radius: 0.4rem;
+  font-size: 1.2rem;
+}
+.management-row > span:first-child,
+.management-row.with-photo > span:nth-child(2) {
   display: grid;
   gap: 0.2rem;
   overflow-wrap: anywhere;
@@ -848,16 +871,16 @@ ul {
   }
 }
 
-.loyalty-management .management-row {
+:is(.loyalty-management, .accounts-management) .management-row {
   grid-template-columns: minmax(0, 1fr);
 }
-.loyalty-management .management-editor h2 {
+:is(.loyalty-management, .accounts-management) .management-editor h2 {
   font-size: 1.125rem;
 }
-.loyalty-management .management-editor p {
+:is(.loyalty-management, .accounts-management) .management-editor p {
   overflow-wrap: anywhere;
 }
-.loyalty-management .management-editor .actions p {
+:is(.loyalty-management, .accounts-management) .management-editor .actions p {
   flex-basis: 100%;
 }
 
@@ -891,6 +914,10 @@ ul {
 
 .segmented button[aria-pressed='true'] {
   background-color: var(--control-active);
+}
+
+.field .segmented {
+  justify-self: start;
 }
 
 button[aria-busy='true'] {
@@ -939,4 +966,48 @@ button[aria-busy='true'] {
     animation: none;
     transition: none;
   }
+}
+/* Pesée d'un article vendu au poids, à la place du pavé numérique. */
+.weigh-panel {
+  display: grid;
+  gap: 0.75rem;
+}
+.scale-display {
+  display: grid;
+  justify-items: center;
+  gap: 0.25rem;
+  padding: 1rem;
+  border-radius: 0.65rem;
+  background: var(--surface-subtle);
+  text-align: center;
+}
+.scale-weight {
+  font-size: 2.4rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+.weigh-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.sales-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0;
+}
+
+.sales-list li > span:first-child {
+  display: grid;
+}
+
+.top .session {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
 }

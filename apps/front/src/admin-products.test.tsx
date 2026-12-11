@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { Article, ArticlePreview } from '@checkoff/contracts';
+import type { Article, ArticlePatch, ArticlePreview } from '@checkoff/contracts';
 
 import { ArticlesPage } from './admin-products.js';
 
@@ -81,6 +81,7 @@ it('préremplit une fiche scannée, la crée puis revient à l’ajout avec la c
     category: article.category,
     gencod: article.gencod,
     name: article.name,
+    soldByWeight: false,
     unitPriceCents: 345,
     useOpenFoodFacts: true,
     vatRateBps: 550,
@@ -172,6 +173,7 @@ it('crée une fiche à partir d’une saisie manuelle dans la base articles', as
     category: created.category,
     gencod: created.gencod,
     name: created.name,
+    soldByWeight: false,
     unitPriceCents: 20,
     vatRateBps: 2000,
   });
@@ -278,10 +280,12 @@ it('garde un seul formulaire après plusieurs enregistrements de la fiche', asyn
     createArticle: vi.fn(),
     deleteArticle: vi.fn(),
     previewArticle: vi.fn(),
-    updateArticle: vi.fn(async (_gencod: string, fields: Partial<Article>) => ({
-      ...configured,
-      ...fields,
-    })),
+    updateArticle: vi.fn(
+      async (_gencod: string, { expected: _shown, ...fields }: ArticlePatch) => ({
+        ...configured,
+        ...fields,
+      }),
+    ),
   };
   render(
     <ArticlesPage
@@ -303,6 +307,11 @@ it('garde un seul formulaire après plusieurs enregistrements de la fiche', asyn
   expect(screen.getAllByRole('button', { name: 'Enregistrer la fiche' })).toHaveLength(1);
   expect(screen.getAllByLabelText('Prix TTC (€)')).toHaveLength(1);
   expect(api.updateArticle).toHaveBeenCalledTimes(2);
+  // Chaque enregistrement envoie la fiche affichée, à jour du précédent : l'API refuse ainsi une
+  // modification faite entre-temps par quelqu'un d'autre.
+  expect(api.updateArticle.mock.calls.map(([, patch]) => patch.expected?.unitPriceCents)).toEqual([
+    400, 450,
+  ]);
 });
 
 it('signale à la caméra un article déjà en base puis accepte le code suivant', async () => {
@@ -378,4 +387,68 @@ it('n’enregistre pas une fiche sans changement et le signale en orange', async
   expect(container.querySelector('.management-warning')).not.toBeNull();
   expect(api.updateArticle).not.toHaveBeenCalled();
   expect(onSaved).not.toHaveBeenCalled();
+});
+
+it('crée un article vendu au poids avec un prix au kilo', async () => {
+  const created: Article = { ...article, soldByWeight: true, unitPriceCents: 399, vatRateBps: 550 };
+  const api = {
+    createArticle: vi.fn().mockResolvedValue(created),
+    deleteArticle: vi.fn(),
+    previewArticle: vi.fn(),
+    updateArticle: vi.fn(),
+  };
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Ajouter un article' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Saisie manuelle' }));
+  fireEvent.change(screen.getByLabelText('GENCOD'), { target: { value: article.gencod } });
+  for (const [label, value] of [
+    ['Nom', article.name],
+    ['Marque', article.brand],
+    ['Catégorie', article.category],
+  ] as const)
+    fireEvent.change(screen.getByLabelText(label, { exact: true }), { target: { value } });
+
+  expect(screen.getByLabelText('Prix TTC (€)')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText(/Vendu au poids/u));
+  fireEvent.change(screen.getByLabelText('Prix TTC (€/kg)'), { target: { value: '3,99' } });
+  fireEvent.change(screen.getByLabelText('TVA (%)'), { target: { value: '5,5' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la fiche' }));
+
+  await screen.findByText(/ajouté à la base/u);
+  expect(api.createArticle).toHaveBeenCalledWith(
+    expect.objectContaining({ soldByWeight: true, unitPriceCents: 399 }),
+  );
+});
+
+it('affiche la photo de chaque article dans la liste de la base', () => {
+  const photo =
+    'https://images.openfoodfacts.org/images/products/001/234/567/8901/front_fr.4.200.jpg';
+  const other: Article = { ...article, gencod: '3017620422003', name: 'Sans photo' };
+  const { container } = render(
+    <ArticlesPage
+      api={{
+        createArticle: vi.fn(),
+        deleteArticle: vi.fn(),
+        previewArticle: vi.fn(),
+        updateArticle: vi.fn(),
+      }}
+      articles={[{ ...article, imageUrl: photo }, other]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+
+  const rows = container.querySelectorAll('.management-row');
+  expect(rows[0]?.querySelector('.row-photo img')?.getAttribute('src')).toBe(photo);
+  expect(rows[1]?.querySelector('.row-photo img')).toBeNull();
+  expect(rows[1]?.querySelector('.row-photo')?.textContent).toBe('▦');
 });

@@ -34,6 +34,36 @@ jobs:
               exit 1
             fi
           done
+      # Le code et la documentation ne nomment pas les membres de l'équipe. Seules les lignes
+      # ajoutées par la PR sont lues ; la liste des membres et les comptes rendus de sprint, qui
+      # identifient l'équipe, en sont exclus. Les motifs (ERE, sans casse) sont dans le fichier listé.
+      - name: Références nominatives
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PATTERNS: .github/forbidden-references.txt
+        run: |
+          # Le shell par défaut des étapes (bash -e) ignore l'échec de git diff dans le tube : sans
+          # pipefail, une plage invalide laisserait passer l'étape sans rien contrôler.
+          set -o pipefail
+
+          added=$(
+            git diff --unified=0 --no-color "$BASE...$HEAD" -- . \
+              ":(exclude)$PATTERNS" ':(exclude)docs/organisation.md' ':(exclude)docs/rapports' \
+              | awk '/^\+\+\+ /{ file = substr($0, 7); next } /^\+/{ print file ": " substr($0, 2) }'
+          )
+
+          # grep rend 1 sans correspondance et 2 sur une erreur (fichier de motifs illisible).
+          status=0
+          matches=$(grep -iE -f "$PATTERNS" <<< "$added") || status=$?
+          if [ "$status" -gt 1 ]; then
+            exit "$status"
+          fi
+          if [ "$status" -eq 0 ]; then
+            printf 'Référence nominative interdite :\n%s\n' "$matches" >&2
+            exit 1
+          fi
       - run: npm install --global pnpm@12.15.0
       - run: pnpm install --frozen-lockfile
       # Le lint typé lit les déclarations compilées des paquets du monorepo : build d'abord.
@@ -97,6 +127,8 @@ jobs:
         run: |
           docker compose cp gateway:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/checkoff-ca.crt"
           NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/checkoff-ca.crt" pnpm smoke
+      - name: Concurrence et panne d’une réplique
+        run: NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/checkoff-ca.crt" pnpm test:concurrency
       - name: Couverture d’intégration back-end
         run: |
           docker compose stop api job-runner job-runner-reports receipt users articles stock payment

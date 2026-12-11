@@ -76,6 +76,41 @@ describe('catalogue', () => {
     expect(await errorCode(missing)).toBe('article_not_found');
   });
 
+  it('garde une seule des deux modifications simultanées de la même fiche, sur deux instances', async () => {
+    const shown = {
+      brand: 'Fromagerie',
+      category: 'Produits frais',
+      name: 'Comté',
+      soldByWeight: false,
+      unitPriceCents: 620,
+      vatRateBps: 550,
+    };
+    const edit = (unitPriceCents: number) =>
+      api.request('/api/articles/00012345', {
+        body: { expected: shown, unitPriceCents },
+        method: 'PATCH',
+        token: admin,
+      });
+
+    const results = await Promise.all([edit(700), edit(800)]);
+    const statuses = results.map((response) => response.status).toSorted((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+    const refused = results.find((response) => response.status === 409);
+    expect(await errorCode(refused ?? new Response())).toBe('article_changed');
+    const winner = results.find((response) => response.status === 200);
+    const { unitPriceCents } = (await winner?.json()) as { unitPriceCents: number };
+    const stored = await api.request('/api/articles/00012345', { token: admin });
+    expect(await stored.json()).toMatchObject({ unitPriceCents });
+
+    // Une saisie qui repart de la fiche à jour passe.
+    const retried = await api.request('/api/articles/00012345', {
+      body: { expected: { ...shown, unitPriceCents }, unitPriceCents: 650 },
+      method: 'PATCH',
+      token: admin,
+    });
+    expect(await retried.json()).toMatchObject({ unitPriceCents: 650 });
+  });
+
   it('sérialise deux créations concurrentes avec les formes UPC-A et EAN-13 du même article', async () => {
     const product = {
       brand: 'Maison',
@@ -208,7 +243,7 @@ describe('suppression d’un article', () => {
       method: 'DELETE',
       token: cashier,
     });
-    expect(await errorCode(refused)).toBe('admin_required');
+    expect(await errorCode(refused)).toBe('permission_required');
 
     const removed = await api.request(`/api/articles/${code}`, { method: 'DELETE', token: admin });
     expect(removed.status).toBe(204);
@@ -228,7 +263,12 @@ describe('suppression d’un article', () => {
 
 describe('cartes de fidélité', () => {
   it('crée, modifie et supprime une carte', async () => {
-    const body = { email: 'client@example.test', firstName: 'Camille', lastName: 'Martin' };
+    const body = {
+      billingAddress: '  12 rue des Lilas, 75011 Paris  ',
+      email: 'client@example.test',
+      firstName: 'Camille',
+      lastName: 'Martin',
+    };
     const created = await api.request('/api/loyalty-cards', { body, method: 'POST', token: admin });
     expect(created.status).toBe(201);
     const { code } = loyaltyResult.parse(await created.json());
@@ -246,6 +286,15 @@ describe('cartes de fidélité', () => {
       token: admin,
     });
     expect(updated.status).toBe(200);
+    expect(await updated.json()).toMatchObject({ billingAddress: '12 rue des Lilas, 75011 Paris' });
+
+    const cleared = await api.request(path, {
+      body: { billingAddress: '', email: 'nouveau@example.test' },
+      method: 'PATCH',
+      token: admin,
+    });
+    expect(await cleared.json()).toMatchObject({ billingAddress: null });
+
     const removed = await api.request(path, {
       method: 'DELETE',
       token: admin,

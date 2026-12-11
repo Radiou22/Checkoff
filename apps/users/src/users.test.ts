@@ -142,19 +142,142 @@ describe('service users', () => {
     expect(await errorCode(await login(credentials))).toBe('invalid_credentials');
   });
 
-  it('garde au moins un administrateur actif et signale un compte inconnu', async () => {
+  it('protège le compte du patron principal et signale un compte inconnu', async () => {
     const page = (await (await users.request('/internal/users')).json()) as { items: User[] };
     const owner = page.items.find(({ role }) => role === 'admin');
-    const last = await users.request(`/internal/users/${owner?.id ?? ''}`, {
-      body: { active: false },
+    expect(owner).toMatchObject({ builtIn: true, username: admin.username });
+
+    const changes = [{ active: false }, { role: 'cashier' }, { role: 'manager' }];
+    for (const body of changes) {
+      const refused = await users.request(`/internal/users/${owner?.id ?? ''}`, {
+        body,
+        method: 'PATCH',
+      });
+      expect(await errorCode(refused)).toBe('built_in_account');
+    }
+    const removed = await users.request(`/internal/users/${owner?.id ?? ''}`, {
+      method: 'DELETE',
+    });
+    expect(await errorCode(removed)).toBe('built_in_account');
+
+    const found = await users.request(`/internal/users/${owner?.id ?? ''}`);
+    expect(await found.json()).toMatchObject({ builtIn: true, role: 'admin' });
+    const missing = await users.request('/internal/users/6e17c002-fd9d-4271-8204-a19aad5813bc');
+    expect(await errorCode(missing)).toBe('user_not_found');
+
+    const empty = await users.request(`/internal/users/${owner?.id ?? ''}`, {
+      body: {},
       method: 'PATCH',
     });
-    expect(await errorCode(last)).toBe('last_admin');
+    expect(await errorCode(empty)).toBe('invalid_input');
+
     const unknown = await users.request('/internal/users/00000000-0000-4000-8000-000000000000', {
       body: { active: true },
       method: 'PATCH',
     });
     expect(await errorCode(unknown)).toBe('user_not_found');
+  });
+
+  it('garde un administrateur actif quand aucun compte n’est marqué principal', async () => {
+    // Cas d'un ADMIN_USERNAME qui ne désigne aucun administrateur actif au démarrage :
+    // markBuiltIn ne marque rien et seule la garde last_admin protège le dernier administrateur.
+    const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await db.connect();
+    try {
+      await db.query('UPDATE accounts SET built_in = false');
+      const second = await users.request('/internal/users', {
+        body: { password: 'second-admin-password', role: 'admin', username: 'admin.second' },
+        method: 'POST',
+      });
+      const { id } = (await second.json()) as User;
+
+      const page = (await (await users.request('/internal/users')).json()) as { items: User[] };
+      const others = page.items.filter(
+        (account) => account.role === 'admin' && account.active && account.id !== id,
+      );
+      for (const other of others) {
+        const disabled = await users.request(`/internal/users/${other.id}`, {
+          body: { active: false },
+          method: 'PATCH',
+        });
+        expect(disabled.status).toBe(200);
+      }
+
+      for (const body of [{ active: false }, { role: 'cashier' }]) {
+        const refused = await users.request(`/internal/users/${id}`, { body, method: 'PATCH' });
+        expect(refused.status).toBe(409);
+        expect(await errorCode(refused)).toBe('last_admin');
+      }
+      const removed = await users.request(`/internal/users/${id}`, { method: 'DELETE' });
+      expect(removed.status).toBe(409);
+      expect(await errorCode(removed)).toBe('last_admin');
+
+      await db.query('UPDATE accounts SET active = true WHERE id = ANY($1)', [
+        others.map((other) => other.id),
+      ]);
+    } finally {
+      await db.query('UPDATE accounts SET built_in = (username = $1)', [admin.username]);
+      await db.end();
+    }
+  });
+
+  it('modifie un compte et ferme ses sessions quand son identité ou ses droits changent', async () => {
+    const credentials = { password: 'gerant-password', username: 'gerant.un' };
+    const created = await users.request('/internal/users', {
+      body: { ...credentials, role: 'cashier' },
+      method: 'POST',
+    });
+    const account = (await created.json()) as User;
+    const session = await token(credentials);
+
+    const promoted = await users.request(`/internal/users/${account.id}`, {
+      body: { role: 'admin', username: 'Gerante.Un' },
+      method: 'PATCH',
+    });
+    expect(await promoted.json()).toMatchObject({
+      builtIn: false,
+      role: 'admin',
+      username: 'gerante.un',
+    });
+    expect(await errorCode(await verify(session))).toBe('invalid_session');
+
+    const password = 'nouveau-mot-de-passe';
+    const reset = await users.request(`/internal/users/${account.id}`, {
+      body: { password },
+      method: 'PATCH',
+    });
+    expect(reset.status).toBe(200);
+    expect(await errorCode(await login({ ...credentials, username: 'gerante.un' }))).toBe(
+      'invalid_credentials',
+    );
+    expect((await login({ password, username: 'gerante.un' })).status).toBe(201);
+
+    const taken = await users.request(`/internal/users/${account.id}`, {
+      body: { username: admin.username },
+      method: 'PATCH',
+    });
+    expect(await errorCode(taken)).toBe('user_exists');
+  });
+
+  it('supprime un compte, ferme ses sessions et libère son nom d’utilisateur', async () => {
+    const credentials = { password: 'ephemere-password', username: 'caisse.ephemere' };
+    const input = { ...credentials, role: 'cashier' };
+    const created = await users.request('/internal/users', { body: input, method: 'POST' });
+    const account = (await created.json()) as User;
+    const session = await token(credentials);
+
+    const removed = await users.request(`/internal/users/${account.id}`, { method: 'DELETE' });
+    expect(removed.status).toBe(204);
+    expect(await errorCode(await verify(session))).toBe('invalid_session');
+    expect(await errorCode(await login(credentials))).toBe('invalid_credentials');
+
+    const page = (await (await users.request('/internal/users')).json()) as { items: User[] };
+    expect(page.items.map(({ username }) => username)).not.toContain(credentials.username);
+    const again = await users.request(`/internal/users/${account.id}`, { method: 'DELETE' });
+    expect(await errorCode(again)).toBe('user_not_found');
+
+    const recreated = await users.request('/internal/users', { body: input, method: 'POST' });
+    expect(recreated.status).toBe(201);
   });
 
   it('limite les tentatives de connexion par adresse IP', async () => {

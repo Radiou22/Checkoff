@@ -122,7 +122,7 @@ describe('authentification et rôles', () => {
     const token = await api.login('caissier.un', 'caissier-password');
     const forbidden = await api.request('/api/users', { token });
     expect(forbidden.status).toBe(403);
-    expect(await errorCode(forbidden)).toBe('admin_required');
+    expect(await errorCode(forbidden)).toBe('permission_required');
 
     const list = await api.request('/api/users', { token: admin });
     const page = (await list.json()) as { items: { username: string }[]; nextAfter: null };
@@ -135,25 +135,116 @@ describe('authentification et rôles', () => {
     });
     expect(await disabled.json()).toMatchObject({ active: false });
     expect(await errorCode(await api.request('/api/auth/me', { token }))).toBe('invalid_session');
+
+    const removed = await api.request(`/api/users/${cashier.id}`, {
+      method: 'DELETE',
+      token: admin,
+    });
+    expect(removed.status).toBe(204);
+    const remaining = await api.request('/api/users', { token: admin });
+    expect(await remaining.json()).toMatchObject({ items: [{ username: 'admin' }] });
   });
 
-  it('garde au moins un administrateur actif', async () => {
+  it('interdit à un administrateur de se retirer l’accès', async () => {
     const me = (await (await api.request('/api/auth/me', { token: admin })).json()) as {
       id: string;
     };
-    const response = await api.request(`/api/users/${me.id}`, {
-      body: { active: false },
-      method: 'PATCH',
-      token: admin,
-    });
-    expect(response.status).toBe(409);
-    expect(await errorCode(response)).toBe('last_admin');
+    for (const body of [{ active: false }, { role: 'cashier' }]) {
+      const response = await api.request(`/api/users/${me.id}`, {
+        body,
+        method: 'PATCH',
+        token: admin,
+      });
+      expect(response.status).toBe(409);
+      expect(await errorCode(response)).toBe('self_account');
+    }
+    const removed = await api.request(`/api/users/${me.id}`, { method: 'DELETE', token: admin });
+    expect(await errorCode(removed)).toBe('self_account');
     const unknown = await api.request('/api/users/6e17c002-fd9d-4271-8204-a19aad5813bc', {
       body: { active: true },
       method: 'PATCH',
       token: admin,
     });
     expect(await errorCode(unknown)).toBe('user_not_found');
+  });
+
+  it('donne à chaque rôle ses seuls droits et limite le gérant aux comptes des employés', async () => {
+    const password = 'role-test-password';
+    const ids: string[] = [];
+    async function account(token: string, username: string, role: string) {
+      return api.request('/api/users', {
+        body: { password, role, username },
+        method: 'POST',
+        token,
+      });
+    }
+    for (const [username, role] of [
+      ['gerant.test', 'manager'],
+      ['stock.test', 'stock_keeper'],
+      ['compta.test', 'accountant'],
+    ] as const) {
+      const created = await account(admin, username, role);
+      expect(created.status).toBe(201);
+      ids.push(((await created.json()) as { id: string }).id);
+    }
+    const manager = await api.login('gerant.test', password);
+    const stockKeeper = await api.login('stock.test', password);
+    const accountant = await api.login('compta.test', password);
+
+    for (const role of ['admin', 'manager']) {
+      const refused = await account(manager, 'interdit.test', role);
+      expect(refused.status).toBe(403);
+      expect(await errorCode(refused)).toBe('role_not_assignable');
+    }
+    const hired = await account(manager, 'employe.test', 'cashier');
+    expect(hired.status).toBe(201);
+    const employee = (await hired.json()) as { id: string };
+    ids.push(employee.id);
+    const promoted = await api.request(`/api/users/${employee.id}`, {
+      body: { role: 'manager' },
+      method: 'PATCH',
+      token: manager,
+    });
+    expect(await errorCode(promoted)).toBe('role_not_assignable');
+    const moved = await api.request(`/api/users/${employee.id}`, {
+      body: { role: 'front_desk' },
+      method: 'PATCH',
+      token: manager,
+    });
+    expect(await moved.json()).toMatchObject({ role: 'front_desk' });
+    const me = (await (await api.request('/api/auth/me', { token: admin })).json()) as {
+      id: string;
+    };
+    const owner = await api.request(`/api/users/${me.id}`, {
+      body: { password: 'nouveau-mot-de-passe' },
+      method: 'PATCH',
+      token: manager,
+    });
+    expect(await errorCode(owner)).toBe('role_not_assignable');
+    expect(await errorCode(await api.request('/api/store', { token: manager }))).toBe(
+      'permission_required',
+    );
+
+    const refusedByRole = [
+      [stockKeeper, 'POST', '/api/checkouts'],
+      [stockKeeper, 'GET', '/api/checkouts'],
+      [stockKeeper, 'GET', '/api/users'],
+      [accountant, 'POST', '/api/checkouts'],
+      [accountant, 'GET', '/api/loyalty-cards'],
+    ] as const;
+    for (const [token, method, path] of refusedByRole) {
+      const response = await api.request(path, { method, token });
+      expect(response.status).toBe(403);
+      expect(await errorCode(response)).toBe('permission_required');
+    }
+    expect((await api.request('/api/stock', { token: stockKeeper })).status).toBe(200);
+    expect((await api.request('/api/checkouts', { token: accountant })).status).toBe(200);
+    expect((await api.request('/api/reports/closing', { token: accountant })).status).toBe(200);
+
+    for (const id of ids)
+      expect(
+        (await api.request(`/api/users/${id}`, { method: 'DELETE', token: admin })).status,
+      ).toBe(204);
   });
 
   it('révoque le jeton à la déconnexion sur toutes les instances', async () => {

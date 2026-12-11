@@ -8,6 +8,7 @@ import type {
   DocumentType,
   LoyaltyInput,
   PaymentInput,
+  PricedArticle,
   Sale,
   SaleSummary,
 } from '@checkoff/contracts';
@@ -16,11 +17,18 @@ import {
   gencod,
   loyaltyBarcode,
   loyaltyBarcodeLength,
+  maxWeighedGrams,
 } from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
 import { ApiError, downloadPdf } from './api.js';
-import { displayError, displayPrice, isPriced, tenderedCents } from './components.js';
+import {
+  displayError,
+  displayPrice,
+  displayWeight,
+  isPriced,
+  tenderedCents,
+} from './components.js';
 import type { Live } from './live.js';
 import { useLiveEvent } from './live.js';
 import { useAvailability } from './use-availability.js';
@@ -42,6 +50,7 @@ export type RegisterAction =
   | 'pay'
   | 'resume'
   | 'scan'
+  | 'weigh'
   | `article:${string}`
   | `download:${DocumentType}`
   | `email:${DocumentType}`
@@ -88,6 +97,8 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
   const [action, setAction] = useState<null | RegisterAction>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  /** Article vendu au poids en attente de sa pesée. */
+  const [weighing, setWeighing] = useState<(Article & PricedArticle) | null>(null);
   const locked = useRef(false);
   /**
    * Justificatifs demandés depuis cet écran (`null`) et dernier état annoncé en direct. Une ref et
@@ -149,25 +160,44 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
   }
 
   /** Refuse d'aller au-delà du stock connu, au lieu de l'apprendre à l'encaissement. */
-  function checkStock(code: string, quantity: number): void {
+  function checkStock(code: string, quantity: number, weighed = false): void {
     const left = available(code);
     if (left === undefined || quantity <= left) return;
-    throw new Error(
-      left === 0
-        ? 'Cet article est en rupture de stock.'
-        : `Stock insuffisant : il n’en reste que ${String(left)}.`,
-    );
+    if (left === 0) throw new Error('Cet article est en rupture de stock.');
+    const rest = weighed ? displayWeight(left) : String(left);
+    throw new Error(`Stock insuffisant : il n’en reste que ${rest}.`);
   }
 
   async function add(article: Article, focusEntry = true) {
     if (!isPriced(article))
       throw new Error('Renseigne le prix et la TVA de cet article avant de le vendre.');
     const inBasket = sale?.lines.find((line) => line.gencod === article.gencod)?.quantity ?? 0;
+    if (article.soldByWeight) {
+      // Le poids (en grammes) est demandé avant tout ajout : la pesée s'ajoute à la ligne existante.
+      checkStock(article.gencod, inBasket + 1, true);
+      setWeighing(article);
+      selectArticle(article, false);
+      return;
+    }
     checkStock(article.gencod, inBasket + 1);
     const current = await ensureSale();
     const quantity = current.lines.find((line) => line.gencod === article.gencod)?.quantity ?? 0;
     setSale(await api.line(current.id, article.gencod, quantity + 1));
     selectArticle(article, focusEntry);
+  }
+
+  async function addWeight(article: Article & PricedArticle, grams: number): Promise<void> {
+    const inBasket = sale?.lines.find((line) => line.gencod === article.gencod)?.quantity ?? 0;
+    const total = inBasket + grams;
+    if (total > maxWeighedGrams)
+      throw new Error(`Au plus ${String(maxWeighedGrams / 1000)} kg de ${article.name} par vente.`);
+    checkStock(article.gencod, total, true);
+    const current = await ensureSale();
+    const quantity = current.lines.find((line) => line.gencod === article.gencod)?.quantity ?? 0;
+    setSale(await api.line(current.id, article.gencod, quantity + grams));
+    setWeighing(null);
+    setNotice(`${article.name} : ${displayWeight(grams)} ajouté au panier.`);
+    entryRef.current?.focus();
   }
 
   async function linkCard(code: string, focusEntry: boolean): Promise<void> {
@@ -264,6 +294,10 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     },
     available,
     busy,
+    cancelWeighing: (): void => {
+      setWeighing(null);
+      entryRef.current?.focus();
+    },
     cashMode,
     change: (code: string, quantity: number): void => {
       if (!sale) return;
@@ -360,15 +394,12 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       if (cashMode) setAmount((value) => nextEntry(value, key, 12));
       else setScan((value) => nextEntry(value, key, loyaltyBarcodeLength));
     },
-
     method,
-
     newSale: (): void => {
       void run('newSale', async () => {
         chooseSale(await api.create());
       });
     },
-
     notice,
 
     openSale: (id: string): void => {
@@ -437,5 +468,14 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     togglePanel: (next: Exclude<Panel, null>): void => {
       setPanel(panel === next ? null : next);
     },
+
+    weigh: (grams: number): void => {
+      if (!weighing) return;
+      void run('weigh', () => addWeight(weighing, grams));
+    },
+
+    weighing,
+
+    weighingError: setError,
   };
 }

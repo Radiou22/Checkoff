@@ -29,7 +29,7 @@ import {
 import { businessDateOf, instanceId, required } from '@checkoff/infra';
 
 import { closingDay, renderClosingReport, renderRegisterReport } from './closing.js';
-import { money, percent } from './formatting.js';
+import { lineQuantity, money, percent } from './formatting.js';
 import { renderLoyaltyCard } from './loyalty-card.js';
 import { renderTicket } from './ticket.js';
 
@@ -56,7 +56,7 @@ export function render({ invoice, sale, seller, type }: Receipt): PDFKit.PDFDocu
     document
       .font('Helvetica')
       .text(
-        `${line.gencod}  |  ${line.quantity} × ${money(line.unitPriceCents)}  |  TVA ${percent(line.vatRateBps)}  |  ${money(line.totalCents)}`,
+        `${line.gencod}  |  ${lineQuantity(line)}  |  TVA ${percent(line.vatRateBps)}  |  ${money(line.totalCents)}`,
       );
     document.moveDown(0.4);
   }

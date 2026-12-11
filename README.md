@@ -17,17 +17,35 @@ curl --cacert /tmp/checkoff-ca.crt https://localhost:8443/health
 
 Le script crée un fichier `.env` avec des secrets aléatoires. Le premier démarrage initialise le catalogue et le stock de démonstration automatiquement. Le service users initialise aussi le compte `ADMIN_USERNAME`, avec le mot de passe `ADMIN_PASSWORD` indiqué dans le même fichier. Ces valeurs ne réinitialisent pas un compte existant.
 
-- **Caisse React** à `https://localhost:8443`. Installer l’autorité Caddy copiée ci-dessus dans le magasin de confiance des postes de démonstration.
-- **Swagger** à `https://localhost:8443/docs/` et spécification JSON à `/docs/openapi.json`. Se connecter via `POST /api/auth/login`, puis saisir le JWT dans **Authorize**.
+- **Caisse React** à `https://localhost:8443` ou `https://127.0.0.1:8443`. Installer l’autorité Caddy copiée ci-dessus dans le magasin de confiance des postes de démonstration.
+- **Swagger** à `https://localhost:8443/docs/` ou `https://127.0.0.1:8443/docs/` et spécification JSON à `/docs/openapi.json`. Se connecter via `POST /api/auth/login`, puis saisir le JWT dans **Authorize**.
 - **Mailpit** à `http://127.0.0.1:8025` pour lire les messages de démonstration et leurs pièces jointes.
 
-Le paiement carte est simulé par le service payment ; les espèces sont réglées par la caisse. Le service receipt envoie les mails : configurer `SMTP_URL`, `MAIL_FROM` et `SMTP_REQUIRE_TLS=1` pour utiliser un serveur SMTP qui exige STARTTLS, ou utiliser une URL `smtps://` pour TLS implicite. Pour une caisse accessible sur le réseau du magasin, renseigner `CHECKOFF_DOMAIN` et `CHECKOFF_BIND_ADDRESS`, et distribuer la CA Caddy aux postes.
+Le paiement carte est simulé par le service payment ; les espèces sont réglées par la caisse. Le service receipt envoie les mails : configurer `SMTP_URL`, `MAIL_FROM` et `SMTP_REQUIRE_TLS=1` pour utiliser un serveur SMTP qui exige STARTTLS, ou utiliser une URL `smtps://` pour TLS implicite. Pour une caisse accessible sur le réseau du magasin, renseigner `CHECKOFF_DOMAIN` et `CHECKOFF_BIND_ADDRESS`, et distribuer la CA Caddy aux postes. L’accès par adresse IP ne fonctionne qu’en local, sur `127.0.0.1` : les autres postes doivent passer par le nom indiqué dans `CHECKOFF_DOMAIN`.
 
 Dans **Paramètres → Fiche magasin**, un administrateur peut modifier le nom, l’adresse, l’identifiant fiscal et le logo du ticket (PNG ou JPEG, 256 Kio maximum). `STORE_NAME`, `STORE_ADDRESS` et `STORE_TAX_ID` servent à initialiser cette fiche au premier démarrage. Le ticket PDF est prévu pour un rouleau de 80 mm et affiche l’heure du magasin selon `STORE_TIME_ZONE` (`Europe/Paris` par défaut). Chaque vente conserve l’identité et le logo du magasin au moment de l’encaissement, pour le téléchargement comme pour l’envoi par mail.
 
 Dans la caisse, active **Caméra**, autorise son accès et place le code-barres dans le cadre. La caisse interroge `POST /api/articles/scan` pour retrouver le GENCOD dans le catalogue du magasin. Un bip confirme l’ajout au panier. Le prix et la TVA doivent être renseignés pour vendre l’article. Un GENCOD inconnu est refusé et doit être ajouté depuis **Base articles**.
 
 Pour scanner un autre exemplaire du même article, retire le code-barres du cadre environ une seconde avant de le présenter à nouveau. Sur un autre appareil du réseau, le navigateur doit faire confiance au certificat HTTPS de la caisse pour accéder à sa caméra.
+
+### Rôles du magasin
+
+Dans **Comptes**, le patron (le compte `ADMIN_USERNAME`) attribue à chaque compte l’un des huit rôles : patron, gérant, chef de caisse, caissier, chef de rayon, gestionnaire des stocks, accueil ou comptable. Chaque rôle ne voit que ses pages. Le gérant gère les comptes des employés. Voir [Rôles et permissions](docs/architecture.md#rôles-et-permissions).
+
+### Vente au poids et balance trackpad
+
+Dans **Base articles**, cocher **Vendu au poids** : le prix saisi est au kilo et le stock est en grammes. À la caisse, choisir ou scanner l’article ouvre le panneau **Pesée** à la place du pavé numérique. Sur un Mac à trackpad Force Touch, lancer la balance avec .NET 11 :
+
+```sh
+dotnet run -c Release --project tools/trackpad-scale
+```
+
+Poser un doigt légèrement sur le trackpad et appuyer sur Entrée, puis poser l’aliment en gardant le doigt et appuyer de nouveau sur Entrée : la caisse ajoute le poids de l’aliment seul. Sans la balance, saisir le poids en grammes (`742`) ou en kilos (`0,742`). Sur un poste qui n’est pas un Mac, la caisse ne propose que le poids en grammes. Voir [l’architecture](docs/architecture.md#balance-trackpad).
+
+## Mise en ligne
+
+Checkoff se met en ligne sur une VM gratuite (Oracle Cloud Always Free ou crédit DigitalOcean du GitHub Student Pack), avec le même `docker-compose.yml`. La pesée sur trackpad marche aussi en ligne : la caisse lit la balance sur le Mac de la personne connectée, lancée avec `SCALE_ORIGINS=https://<site de la caisse>`. Toutes les étapes sont dans [la mise en ligne](docs/mise-en-ligne.md).
 
 ## Développer et vérifier
 
@@ -40,7 +58,10 @@ pnpm format:check
 pnpm test:services
 pnpm coverage
 NODE_EXTRA_CA_CERTS=/tmp/checkoff-ca.crt pnpm smoke
+NODE_EXTRA_CA_CERTS=/tmp/checkoff-ca.crt pnpm test:concurrency
 ```
+
+`pnpm test:concurrency` charge la stack lancée : des dizaines d’encaissements simultanés sur les deux réplicas API, puis l’arrêt d’une réplique en pleine charge. Il relit ensuite PostgreSQL pour vérifier que stock, ventes et paiements restent cohérents (voir [l’architecture](docs/architecture.md)).
 
 `pnpm test:services` démarre `docker-compose.test.yml` : PostgreSQL, Redis et Mailpit en mémoire, sur des ports dédiés. Les tests d’intégration démarrent les vraies applications Nest sur ces services, chacune avec sa propre base : chaque microservice seul, et l’API avec les vrais services users, articles, stock et payment. Le paquet `@checkoff/testing` regroupe la remise à zéro des bases et un faux service PDF ; `@checkoff/service/testing` démarre un microservice sur un port libre. `pnpm test:services:stop` arrête ces services.
 

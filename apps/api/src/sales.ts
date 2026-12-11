@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import type { BillingDetails, DocumentType, PaymentInput, Sale, User } from '@checkoff/contracts';
-import { calculate, DomainError } from '@checkoff/contracts';
+import { calculate, can, DomainError } from '@checkoff/contracts';
 import type { SaleRow } from '@checkoff/infra';
 import {
   Database,
@@ -236,7 +236,11 @@ export class SalesService {
          WHERE ($1::uuid IS NULL OR s.cashier_id=$1)
            AND ($2::timestamptz IS NULL OR (s.created_at,s.id)<($2,$3::uuid))
          ORDER BY s.created_at DESC, s.id DESC LIMIT 101`,
-        [actor.role === 'admin' ? null : actor.id, cursor?.createdAt ?? null, cursor?.id ?? null],
+        [
+          can(actor.role, 'sales:read_all') ? null : actor.id,
+          cursor?.createdAt ?? null,
+          cursor?.id ?? null,
+        ],
       );
       const items = await saleSummaries(tx, rows.slice(0, 100));
       return { items, nextAfter: rows[100] ? (items[99]?.id ?? null) : null };
@@ -286,8 +290,8 @@ export class SalesService {
       if (totals.totalCents > 1_000_000_000)
         throw new DomainError(400, 'checkout_amount', 'Montant du panier trop élevé.');
       await tx.query(
-        `INSERT INTO sale_lines (sale_id,gencod,name,brand,category,unit_price_cents,vat_rate_bps,quantity)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+        `INSERT INTO sale_lines (sale_id,gencod,name,brand,category,unit_price_cents,vat_rate_bps,quantity,sold_by_weight)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
          ON CONFLICT (sale_id,gencod) DO UPDATE SET quantity=excluded.quantity`,
         [
           saleId,
@@ -298,6 +302,7 @@ export class SalesService {
           product.unitPriceCents,
           product.vatRateBps,
           quantity,
+          product.soldByWeight ?? false,
         ],
       );
       return saleDetails(tx, row);

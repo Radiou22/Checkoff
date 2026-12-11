@@ -1,4 +1,4 @@
-import type { OnModuleInit } from '@nestjs/common';
+import type { OnApplicationBootstrap } from '@nestjs/common';
 import {
   Body,
   Controller,
@@ -21,7 +21,7 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 
-import type { Actor, User } from '@checkoff/contracts';
+import type { Actor, User, UserUpdate } from '@checkoff/contracts';
 import {
   actorHeader,
   actor as actorSchema,
@@ -31,9 +31,10 @@ import {
   userInput,
   username as usernameSchema,
   user as userSchema,
-  userState,
+  userUpdate,
   uuid,
 } from '@checkoff/contracts';
+import type { Queryable } from '@checkoff/infra';
 import { Database, required, revokedSessionsChannel, userColumns } from '@checkoff/infra';
 import { healthController, InternalGuard, Migrations, SharedRedis } from '@checkoff/service';
 
@@ -56,19 +57,96 @@ function invalidSession(): DomainError {
   return new DomainError(401, 'invalid_session', 'Session invalide ou expirée.');
 }
 
+function builtInAccount(reason: string): DomainError {
+  return new DomainError(409, 'built_in_account', `Le compte du patron principal ${reason}.`);
+}
+
+function userExists(): DomainError {
+  return new DomainError(409, 'user_exists', 'Ce nom d’utilisateur est déjà utilisé.');
+}
+
+async function hashPassword(password: string): Promise<{ hash: Buffer; salt: Buffer }> {
+  const salt = randomBytes(16);
+  return { hash: await derive(password, salt, 64), salt };
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === '23505';
+}
+
+/** Un patron qui perd ses droits ne doit pas laisser le magasin sans patron actif. */
+async function ensureAnotherAdmin(tx: Queryable, id: string): Promise<void> {
+  const other = await tx.query(
+    `SELECT 1 FROM accounts
+     WHERE id <> $1 AND active AND role='admin' AND deleted_at IS NULL LIMIT 1`,
+    [id],
+  );
+  if (!other.rowCount)
+    throw new DomainError(409, 'last_admin', 'Au moins un patron doit rester actif.');
+}
+
+async function lockAccount(tx: Queryable, id: string): Promise<User> {
+  const {
+    rows: [account],
+  } = await tx.query<User>(
+    `SELECT ${userColumns} FROM accounts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`,
+    [id],
+  );
+  if (!account) throw new DomainError(404, 'user_not_found', 'Compte inconnu.');
+  return account;
+}
+
+type Secret = Awaited<ReturnType<typeof hashPassword>>;
+
+async function writeAccount(
+  tx: Queryable,
+  id: string,
+  changes: UserUpdate,
+  secret: null | Secret,
+): Promise<User> {
+  const values = [
+    id,
+    changes.username ?? null,
+    changes.role ?? null,
+    changes.active ?? null,
+    secret?.salt ?? null,
+    secret?.hash ?? null,
+  ];
+
+  try {
+    const {
+      rows: [updated],
+    } = await tx.query<User>(
+      `UPDATE accounts SET
+         username = COALESCE($2, username),
+         role = COALESCE($3, role),
+         active = COALESCE($4, active),
+         salt = COALESCE($5, salt),
+         password_hash = COALESCE($6, password_hash)
+       WHERE id=$1 RETURNING ${userColumns}`,
+      values,
+    );
+    if (!updated) throw new Error('Account was not updated.');
+    return updated;
+  } catch (error) {
+    if (isUniqueViolation(error)) throw userExists();
+    throw error;
+  }
+}
+
 class LoginDto extends createZodDto(loginRequest) {}
 class SessionParam extends createZodDto(z.object({ id: uuid })) {}
 class UserCursor extends createZodDto(queryCursor(usernameSchema)) {}
 class UserInputDto extends createZodDto(userInput) {}
 class UserParam extends createZodDto(z.object({ id: uuid })) {}
-class UserStateDto extends createZodDto(userState) {}
+class UserUpdateDto extends createZodDto(userUpdate) {}
 
 /**
  * Comptes, mots de passe (scrypt), sessions et jetons JWT. Seul ce service lit les tables
  * accounts et sessions ; l'API lui délègue la connexion et la vérification de chaque jeton.
  */
 @Injectable()
-export class UsersService implements OnModuleInit {
+export class UsersService implements OnApplicationBootstrap {
   constructor(
     private readonly db: Database,
     private readonly jwt: JwtService,
@@ -76,16 +154,15 @@ export class UsersService implements OnModuleInit {
   ) {}
 
   async create(input: { password: string; role: User['role']; username: string }): Promise<User> {
-    const salt = randomBytes(16);
-    const hash = await derive(input.password, salt, 64);
+    const { hash, salt } = await hashPassword(input.password);
     const {
       rows: [user],
     } = await this.db.pool.query<User>(
       `INSERT INTO accounts (username, role, salt, password_hash) VALUES ($1,$2,$3,$4)
-       ON CONFLICT (username) DO NOTHING RETURNING ${userColumns}`,
+       ON CONFLICT (username) WHERE deleted_at IS NULL DO NOTHING RETURNING ${userColumns}`,
       [input.username, input.role, salt, hash],
     );
-    if (!user) throw new DomainError(409, 'user_exists', 'Ce nom d’utilisateur est déjà utilisé.');
+    if (!user) throw userExists();
     return user;
   }
 
@@ -94,9 +171,21 @@ export class UsersService implements OnModuleInit {
     await this.revoke([sessionId]);
   }
 
+  async find(id: string): Promise<User> {
+    const {
+      rows: [account],
+    } = await this.db.pool.query<User>(
+      `SELECT ${userColumns} FROM accounts WHERE id=$1 AND deleted_at IS NULL`,
+      [id],
+    );
+    if (!account) throw new DomainError(404, 'user_not_found', 'Compte inconnu.');
+    return account;
+  }
+
   async list(after = '') {
     const { rows } = await this.db.pool.query<User>(
-      `SELECT ${userColumns} FROM accounts WHERE username > $1 ORDER BY username LIMIT 101`,
+      `SELECT ${userColumns} FROM accounts
+       WHERE username > $1 AND deleted_at IS NULL ORDER BY username LIMIT 101`,
       [after],
     );
     return {
@@ -125,7 +214,8 @@ export class UsersService implements OnModuleInit {
     const {
       rows: [account],
     } = await this.db.pool.query<Account>(
-      `SELECT ${userColumns}, salt, password_hash AS hash FROM accounts WHERE username = $1`,
+      `SELECT ${userColumns}, salt, password_hash AS hash FROM accounts
+       WHERE username = $1 AND deleted_at IS NULL`,
       [username],
     );
     const hash = await derive(password, account?.salt ?? Buffer.alloc(16), 64);
@@ -155,52 +245,81 @@ export class UsersService implements OnModuleInit {
     return { expiresAt: expires.toISOString(), token, user: userSchema.parse(account) };
   }
 
-  async onModuleInit(): Promise<void> {
+  /**
+   * Compte administrateur principal, créé au premier démarrage depuis l'environnement et marqué
+   * built_in. Une base créée avant ce marqueur le reçoit sur le compte nommé ADMIN_USERNAME.
+   * Exécuté après les migrations, qui ajoutent la colonne au démarrage de chaque service.
+   */
+  async onApplicationBootstrap(): Promise<void> {
     const { rowCount } = await this.db.pool.query(
-      "SELECT id FROM accounts WHERE role = 'admin' LIMIT 1",
+      "SELECT id FROM accounts WHERE role = 'admin' AND deleted_at IS NULL LIMIT 1",
     );
-    if (rowCount) return;
+
+    if (rowCount) {
+      await this.markBuiltIn();
+      return;
+    }
+
     const username = usernameSchema.parse(required('ADMIN_USERNAME'));
     const password = required('ADMIN_PASSWORD', 12);
     if (password.length > 128) throw new Error('ADMIN_PASSWORD dépasse 128 caractères.');
-    const salt = randomBytes(16);
-    const hash = await derive(password, salt, 64);
+
+    const { hash, salt } = await hashPassword(password);
     await this.db.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(520421)');
       await tx.query(
-        `INSERT INTO accounts (username, role, salt, password_hash)
-         SELECT $1, 'admin', $2, $3 WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE role = 'admin')`,
+        `INSERT INTO accounts (username, role, salt, password_hash, built_in)
+         SELECT $1, 'admin', $2, $3, NOT EXISTS (SELECT 1 FROM accounts WHERE built_in)
+         WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE role = 'admin' AND deleted_at IS NULL)`,
         [username, salt, hash],
       );
     });
   }
 
-  async setActive(id: string, active: boolean): Promise<User> {
+  /** Suppression logique : les ventes gardent la référence de leur caissier. */
+  async remove(id: string): Promise<void> {
+    const ended = await this.db.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(520421)');
+      const account = await lockAccount(tx, id);
+      if (account.builtIn) throw builtInAccount('ne peut pas être supprimé');
+      if (account.role === 'admin' && account.active) await ensureAnotherAdmin(tx, id);
+
+      await tx.query('UPDATE accounts SET active=false, deleted_at=now() WHERE id=$1', [id]);
+      return this.endSessions(tx, id);
+    });
+
+    await this.revoke(ended);
+  }
+
+  /**
+   * Modifie les champs fournis. Un changement d'identifiant, de rôle ou de mot de passe, ou une
+   * désactivation, ferme les sessions du compte : l'acteur gardé en cache serait périmé.
+   */
+  async update(id: string, changes: UserUpdate): Promise<User> {
+    // scrypt avant le verrou : les autres écritures de comptes n'attendent pas la fin du calcul.
+    const secret = changes.password ? await hashPassword(changes.password) : null;
     let ended: string[] = [];
     const result = await this.db.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(520421)');
-      const {
-        rows: [account],
-      } = await tx.query<User>(`SELECT ${userColumns} FROM accounts WHERE id=$1 FOR UPDATE`, [id]);
-      if (!account) throw new DomainError(404, 'user_not_found', 'Compte inconnu.');
-      if (!active && account.active && account.role === 'admin') {
-        const other = await tx.query(
-          "SELECT 1 FROM accounts WHERE id <> $1 AND active AND role='admin' LIMIT 1",
-          [id],
-        );
-        if (!other.rowCount)
-          throw new DomainError(409, 'last_admin', 'Au moins un administrateur doit rester actif.');
-      }
-      await tx.query('UPDATE accounts SET active=$2 WHERE id=$1', [id, active]);
-      if (!active) {
-        const { rows } = await tx.query<{ id: string }>(
-          'DELETE FROM sessions WHERE account_id=$1 RETURNING id',
-          [id],
-        );
-        ended = rows.map((row) => row.id);
-      }
-      return { ...account, active };
+      const account = await lockAccount(tx, id);
+      const deactivated = changes.active === false && account.active === true;
+      const demoted =
+        changes.role !== undefined && changes.role !== 'admin' && account.role === 'admin';
+      if (account.builtIn && deactivated) throw builtInAccount('ne peut pas être désactivé');
+      if (account.builtIn && demoted) throw builtInAccount('reste patron');
+      if (account.role === 'admin' && account.active && (deactivated || demoted))
+        await ensureAnotherAdmin(tx, id);
+
+      const updated = await writeAccount(tx, id, changes, secret);
+
+      const renamed = changes.username !== undefined && changes.username !== account.username;
+      const roleChanged = changes.role !== undefined && changes.role !== account.role;
+      if (deactivated || roleChanged || renamed || changes.password)
+        ended = await this.endSessions(tx, id);
+
+      return updated;
     });
+
     await this.revoke(ended);
     return result;
   }
@@ -240,6 +359,29 @@ export class UsersService implements OnModuleInit {
     return actor;
   }
 
+  private async endSessions(tx: Queryable, accountId: string): Promise<string[]> {
+    const { rows } = await tx.query<{ id: string }>(
+      'DELETE FROM sessions WHERE account_id=$1 RETURNING id',
+      [accountId],
+    );
+    return rows.map((row) => row.id);
+  }
+
+  private async markBuiltIn(): Promise<void> {
+    const username = usernameSchema.safeParse(process.env.ADMIN_USERNAME);
+    if (!username.success) return;
+
+    await this.db.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(520421)');
+      await tx.query(
+        `UPDATE accounts SET built_in = true
+         WHERE username=$1 AND role='admin' AND active AND deleted_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM accounts WHERE built_in)`,
+        [username.data],
+      );
+    });
+  }
+
   /**
    * Marqueurs de révocation : écrasent la session en cache, pour la durée du cache, puis annoncent
    * la fin des sessions aux flux temps réel.
@@ -269,6 +411,11 @@ class UsersController {
     return this.users.end(id);
   }
 
+  @Get('users/:id')
+  find(@Param() { id }: UserParam) {
+    return this.users.find(id);
+  }
+
   /**
    * Vérification déléguée par la passerelle (forward_auth de Caddy) : 200 avec l'acteur dans
    * l'en-tête x-checkoff-actor, que Caddy recopie vers l'API ; sinon 401, renvoyée au client.
@@ -295,9 +442,15 @@ class UsersController {
     return this.users.login(input);
   }
 
+  @Delete('users/:id')
+  @HttpCode(204)
+  remove(@Param() { id }: UserParam) {
+    return this.users.remove(id);
+  }
+
   @Patch('users/:id')
-  setActive(@Param() { id }: UserParam, @Body() { active }: UserStateDto) {
-    return this.users.setActive(id, active);
+  update(@Param() { id }: UserParam, @Body() changes: UserUpdateDto) {
+    return this.users.update(id, changes);
   }
 }
 
