@@ -97,6 +97,8 @@ jobs:
         run: |
           docker compose cp gateway:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/checkoff-ca.crt"
           NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/checkoff-ca.crt" pnpm smoke
+      - name: Concurrence et panne d’une réplique
+        run: NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/checkoff-ca.crt" pnpm test:concurrency
       - name: Couverture d’intégration back-end
         run: |
           docker compose stop api job-runner job-runner-reports receipt users articles stock payment
