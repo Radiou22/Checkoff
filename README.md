@@ -43,6 +43,18 @@ dotnet run -c Release --project tools/trackpad-scale
 
 Poser un doigt légèrement sur le trackpad et appuyer sur Entrée, puis poser l’aliment en gardant le doigt et appuyer de nouveau sur Entrée : la caisse ajoute le poids de l’aliment seul. Sans la balance, saisir le poids en grammes (`742`) ou en kilos (`0,742`). Sur un poste qui n’est pas un Mac, la caisse ne propose que le poids en grammes. Voir [l’architecture](docs/architecture.md#balance-trackpad).
 
+### Imprimante de tickets
+
+La caisse imprime le ticket sur une imprimante thermique USB de 80 mm (ESC/POS). Sur le poste de caisse, lancer avec .NET 11 :
+
+```sh
+dotnet run -c Release --project tools/receipt-printer
+```
+
+Sans réglage, c’est une **imprimante virtuelle** : chaque ticket est enregistré dans `tickets/` (fichier `.bin` tel qu’envoyé à l’imprimante et aperçu `.txt`), pour travailler sans le matériel. Avec l’imprimante, `PRINTER_TARGET=cups:NomDeLImprimante` (macOS, Linux) ou `PRINTER_TARGET=/dev/usb/lp0` (Linux). Voir [tools/receipt-printer](tools/receipt-printer/README.md).
+
+Après le paiement, le ticket part aussitôt à l’imprimante ; le bouton **Imprimer le ticket** le réimprime. Si l’imprimante ne répond pas, la vente reste encaissée : le bouton télécharge alors le ticket PDF, en dernier recours, qui peut aussi être envoyé par mail.
+
 ## Mise en ligne
 
 Checkoff se met en ligne sur une VM gratuite (Oracle Cloud Always Free ou crédit DigitalOcean du GitHub Student Pack), avec le même `docker-compose.yml`. La pesée sur trackpad marche aussi en ligne : la caisse lit la balance sur le Mac de la personne connectée, lancée avec `SCALE_ORIGINS=https://<site de la caisse>`. Toutes les étapes sont dans [la mise en ligne](docs/mise-en-ligne.md).
