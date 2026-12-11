@@ -714,7 +714,12 @@ it('pèse un article vendu au poids en deux appuis sur Entrée et l’ajoute au 
 
   void weigh.write(sse({ grams: 38, stable: true, touching: true }));
   await screen.findByText(/1\. Pose un doigt/u);
-  fireEvent.keyDown(globalThis.window, { key: 'Enter' });
+  // La touche Entrée est écoutée dans un effet, branché juste après l'affichage : sur une machine
+  // lente, un appui trop rapide serait perdu. Peser le doigt une deuxième fois ne change rien.
+  await waitFor(() => {
+    fireEvent.keyDown(globalThis.window, { key: 'Enter' });
+    expect(screen.getByText(/2\. Garde le doigt posé/u)).toBeTruthy();
+  });
   void weigh.write(sse({ grams: 780, stable: true, touching: true }));
   await screen.findByText('0,742 kg');
   fireEvent.keyDown(globalThis.window, { key: 'Enter' });
