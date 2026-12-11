@@ -1,4 +1,4 @@
-import type { SubmitEvent } from 'react';
+import type { ReactNode, SubmitEvent } from 'react';
 import { useRef, useState } from 'react';
 
 import type { Article, PriceSuggestion } from '@checkoff/contracts';
@@ -7,23 +7,21 @@ import { articleCreate, articleFields, gencod, gencodVariants } from '@checkoff/
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
 import { useBarcodeScanner } from './barcode-scanner.js';
-import { CameraScanner } from './camera-scanner.js';
-import {
-  CloseButton,
-  displayError,
-  formText,
-  ProductPhoto,
-  tenderedCents,
-  unitPrice,
-} from './components.js';
+import { cameraOutcome, CameraScanner } from './camera-scanner.js';
+import { displayError, formText, ProductPhoto, tenderedCents, unitPrice } from './components.js';
 import { ManagementList } from './management-list.js';
 import { productCode } from './product-code.js';
+import { StepDialog, StepFooter } from './step-dialog.js';
 
 type ProductApi = Pick<
   ReturnType<typeof checkoutApi>,
   'createArticle' | 'deleteArticle' | 'previewArticle' | 'updateArticle'
 >;
-type Editor = 'lookup' | 'manual' | null | { article: Article; draft?: boolean; quantity?: string };
+type Editor =
+  | 'lookup'
+  | 'manual'
+  | null
+  | { article: Article; draft?: boolean; pricing?: PriceSuggestion; quantity?: string };
 
 const textFields = [
   { label: 'Nom', name: 'name' },
@@ -35,16 +33,54 @@ function amount(value: null | number | undefined): string {
   return value == null ? '' : (value / 100).toFixed(2).replace('.', ',');
 }
 
-function ArticleFields({ article, disabled }: Readonly<{ article?: Article; disabled: boolean }>) {
-  const [byWeight, setByWeight] = useState(article?.soldByWeight ?? false);
+interface StepContent {
+  body: ReactNode;
+  description?: ReactNode;
+  title: string;
+}
+
+/** Saisie de la fiche gardée d'une étape à l'autre, telle que tapée. */
+interface ArticleValues {
+  brand: string;
+  category: string;
+  name: string;
+  price: string;
+  soldByWeight: boolean;
+  vat: string;
+}
+
+function valuesOf(article?: Article): ArticleValues {
+  return {
+    brand: article?.brand ?? '',
+    category: article?.category ?? '',
+    name: article?.name ?? '',
+    price: amount(article?.unitPriceCents),
+    soldByWeight: article?.soldByWeight ?? false,
+    vat: amount(article?.vatRateBps),
+  };
+}
+
+function DescriptionFields({
+  disabled,
+  values,
+}: Readonly<{ disabled: boolean; values: ArticleValues }>) {
   return (
     <>
       {textFields.map(({ label, name }) => (
         <label className="field" key={name}>
           {label}
-          <input defaultValue={article?.[name]} disabled={disabled} name={name} required />
+          <input defaultValue={values[name]} disabled={disabled} name={name} required />
         </label>
       ))}
+    </>
+  );
+}
+
+function PriceFields({ disabled, values }: Readonly<{ disabled: boolean; values: ArticleValues }>) {
+  const [byWeight, setByWeight] = useState(values.soldByWeight);
+
+  return (
+    <>
       <label className="check-field">
         <input
           checked={byWeight}
@@ -61,7 +97,7 @@ function ArticleFields({ article, disabled }: Readonly<{ article?: Article; disa
         <label className="field">
           {byWeight ? 'Prix TTC (€/kg)' : 'Prix TTC (€)'}
           <input
-            defaultValue={amount(article?.unitPriceCents)}
+            defaultValue={values.price}
             disabled={disabled}
             inputMode="decimal"
             name="price"
@@ -71,7 +107,7 @@ function ArticleFields({ article, disabled }: Readonly<{ article?: Article; disa
         <label className="field">
           TVA (%)
           <input
-            defaultValue={amount(article?.vatRateBps)}
+            defaultValue={values.vat}
             disabled={disabled}
             inputMode="decimal"
             name="vat"
@@ -139,6 +175,8 @@ export function ArticlesPage({
   onSaved: (article: Article) => void;
 }>) {
   const [editor, setEditor] = useState<Editor>(null);
+  const [step, setStep] = useState(0);
+  const [values, setValues] = useState(valuesOf);
   const [lookupCode, setLookupCode] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -151,32 +189,42 @@ export function ArticlesPage({
   const current = selected?.article;
   /** Ajout par Open Food Facts, de la recherche à l'enregistrement de la fiche préremplie. */
   const lookingUp = editor === 'lookup' || selected?.draft === true;
+  /** Ajout d'un article : une première étape choisit le produit, avant sa fiche et son prix. */
+  const creating = editor !== null && (!current || selected.draft === true);
+  const steps = creating ? ['Produit', 'Fiche', 'Prix'] : ['Fiche', 'Prix'];
+  const descriptionStep = creating ? 1 : 0;
 
-  function open(next: Editor): void {
+  function clearMessages(): void {
     setError('');
     setNotice('');
     setWarning('');
-    setEditor(next);
   }
 
+  function open(next: Editor): void {
+    clearMessages();
+    setEditor(next);
+    setStep(0);
+    setValues(valuesOf(next && typeof next === 'object' ? next.article : undefined));
+  }
+
+  /** `report` reçoit le message d'erreur à la place de la fenêtre (la caméra l'affiche elle-même). */
   async function run(
     nextAction: NonNullable<typeof action>,
-    work: () => Promise<void>,
+    work: () => Promise<unknown>,
+    report: (message: string) => void = setError,
   ): Promise<boolean> {
     if (locked.current) return false;
 
     locked.current = true;
     setAction(nextAction);
-    setError('');
-    setNotice('');
-    setWarning('');
+    clearMessages();
 
     try {
       await work();
       return true;
     } catch (error_) {
       if (error_ instanceof ApiError && error_.status === 401) onExpired();
-      else setError(displayError(error_));
+      else report(displayError(error_));
 
       return false;
     } finally {
@@ -185,25 +233,32 @@ export function ArticlesPage({
     }
   }
 
-  function lookup(code: null | string): Promise<boolean> {
-    return run('lookup', async () => {
-      if (!code) throw new Error('Ce code ne contient pas de GENCOD de 8 à 14 chiffres.');
+  /** Cherche le produit sur Open Food Facts et ouvre sa fiche préremplie ; renvoie son nom. */
+  async function findProduct(code: null | string): Promise<string> {
+    if (!code) throw new Error('Ce code ne contient pas de GENCOD de 8 à 14 chiffres.');
 
-      setLookupCode(code);
-      const [, alternate] = gencodVariants(code);
-      const existing =
-        articles.find((item) => item.gencod === code) ??
-        articles.find((item) => item.gencod === alternate);
-      // On reste sur l'ajout pour scanner aussitôt un autre article.
-      if (existing) {
-        setLookupCode('');
-        throw new Error(`L’article existe déjà dans la base : ${existing.name}.`);
-      }
+    setLookupCode(code);
+    const [, alternate] = gencodVariants(code);
+    const existing =
+      articles.find((item) => item.gencod === code) ??
+      articles.find((item) => item.gencod === alternate);
+    // On reste sur l'ajout pour scanner aussitôt un autre article.
+    if (existing) {
+      setLookupCode('');
+      throw new Error(`L’article existe déjà dans la base : ${existing.name}.`);
+    }
 
-      const preview = await api.previewArticle(code);
-      setEditor({ article: preview.article, draft: true, quantity: preview.quantity ?? undefined });
-      setNotice(pricingNotice(preview.pricing));
+    const preview = await api.previewArticle(code);
+    setEditor({
+      article: preview.article,
+      draft: true,
+      pricing: preview.pricing,
+      quantity: preview.quantity ?? undefined,
     });
+    setValues(valuesOf(preview.article));
+    setStep(1);
+    setNotice(pricingNotice(preview.pricing));
+    return preview.article.name;
   }
 
   /**
@@ -222,15 +277,54 @@ export function ArticlesPage({
       open({ article: existing });
       return;
     }
-    setEditor('lookup');
-    void lookup(code);
+    open('lookup');
+    void run('lookup', () => findProduct(code));
   }
   useBarcodeScanner(scanned, !busy && (editor === null || editor === 'lookup'));
 
-  function submitLookup(event: SubmitEvent<HTMLFormElement>): void {
+  /** Premier pas de l'ajout : recherche Open Food Facts, ou GENCOD de la saisie manuelle. */
+  function submitCode(event: SubmitEvent<HTMLFormElement>): void {
     event.preventDefault();
-    const code = gencod.safeParse(lookupCode.trim());
-    void lookup(code.success ? code.data : null);
+    const code = gencod.safeParse(formText(new FormData(event.currentTarget), 'gencod').trim());
+
+    if (editor === 'lookup') {
+      void run('lookup', () => findProduct(code.success ? code.data : null));
+      return;
+    }
+
+    clearMessages();
+    if (!code.success) {
+      setError('Saisis un GENCOD de 8 à 14 chiffres.');
+      return;
+    }
+
+    setLookupCode(code.data);
+    setStep(1);
+  }
+
+  function saveDescription(event: SubmitEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+
+    clearMessages();
+    setValues({
+      ...values,
+      brand: formText(form, 'brand'),
+      category: formText(form, 'category'),
+      name: formText(form, 'name'),
+    });
+    setStep(descriptionStep + 1);
+  }
+
+  function readPrice(form: HTMLFormElement): ArticleValues {
+    const data = new FormData(form);
+
+    return {
+      ...values,
+      price: formText(data, 'price'),
+      soldByWeight: data.get('soldByWeight') === 'on',
+      vat: formText(data, 'vat'),
+    };
   }
 
   function remove(article: Article): void {
@@ -244,16 +338,17 @@ export function ArticlesPage({
 
   function save(event: SubmitEvent<HTMLFormElement>): void {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const typed = readPrice(event.currentTarget);
+    setValues(typed);
 
     void run('save', async () => {
       const fields = articleFields.safeParse({
-        brand: formText(form, 'brand'),
-        category: formText(form, 'category'),
-        name: formText(form, 'name'),
-        soldByWeight: form.get('soldByWeight') === 'on',
-        unitPriceCents: tenderedCents(formText(form, 'price')),
-        vatRateBps: tenderedCents(formText(form, 'vat')),
+        brand: typed.brand,
+        category: typed.category,
+        name: typed.name,
+        soldByWeight: typed.soldByWeight,
+        unitPriceCents: tenderedCents(typed.price),
+        vatRateBps: tenderedCents(typed.vat),
       });
 
       if (!fields.success)
@@ -283,14 +378,14 @@ export function ArticlesPage({
           },
         });
         onSaved(updated);
-        setEditor({ article: updated, quantity: selected.quantity });
+        setEditor(null);
         setNotice('Fiche article enregistrée.');
         return;
       }
 
       const input = articleCreate.safeParse({
         ...fields.data,
-        gencod: current?.gencod ?? formText(form, 'gencod').trim(),
+        gencod: current?.gencod ?? lookupCode,
         useOpenFoodFacts: selected?.draft ? true : undefined,
       });
       if (!input.success) throw new Error('Saisis un GENCOD de 8 à 14 chiffres.');
@@ -300,9 +395,209 @@ export function ArticlesPage({
       // Retour à l'ajout : la caméra reste dans l'état où on l'a laissée pour enchaîner les articles.
       setLookupCode('');
       setEditor('lookup');
+      setStep(0);
+      setValues(valuesOf());
       setNotice(`Article ${created.name} ajouté à la base.`);
     });
   }
+
+  const pricing = step === descriptionStep + 1 ? selected?.pricing : undefined;
+  const messages = (
+    <>
+      {error && (
+        <p className="management-error" role="alert">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p className="management-notice" role="status">
+          {notice}
+        </p>
+      )}
+      {/* Origine du prix et de la TVA préremplis : rappelée tant que l'étape du prix est affichée. */}
+      {pricing && !notice && (
+        <p className="management-notice" role="note">
+          {pricingNotice(pricing)}
+        </p>
+      )}
+      {warning && (
+        <p className="management-warning" role="status">
+          {warning}
+        </p>
+      )}
+    </>
+  );
+
+  function back(): void {
+    clearMessages();
+    setStep(step - 1);
+  }
+
+  const backButton = (
+    <button disabled={busy} onClick={back} type="button">
+      Retour
+    </button>
+  );
+
+  /** Mode d'ajout et caméra : montés pendant tout l'ajout pour ne pas éteindre la caméra. */
+  const persistent = creating && (
+    <>
+      {step === 0 && (
+        <div aria-label="Mode d’ajout" className="segmented" role="group">
+          <button
+            aria-pressed={editor === 'lookup'}
+            disabled={busy}
+            onClick={() => {
+              open('lookup');
+            }}
+            type="button"
+          >
+            Open Food Facts
+          </button>
+          <button
+            aria-pressed={editor === 'manual'}
+            disabled={busy}
+            onClick={() => {
+              open('manual');
+            }}
+            type="button"
+          >
+            Saisie manuelle
+          </button>
+        </div>
+      )}
+      {lookingUp && (
+        <div className="step-dialog-persistent" hidden={editor !== 'lookup'}>
+          <CameraScanner
+            includeQr
+            onCode={(value) =>
+              cameraOutcome(
+                (work, report) => run('lookup', work, report),
+                () => findProduct(productCode(value)),
+              )
+            }
+            paused={busy || editor !== 'lookup'}
+          />
+        </div>
+      )}
+    </>
+  );
+
+  function codeStep(): StepContent {
+    return {
+      body: (
+        <form
+          className="step-dialog-form"
+          key={editor === 'manual' ? 'manual' : 'lookup'}
+          onSubmit={submitCode}
+        >
+          <label className="field">
+            GENCOD
+            <input
+              defaultValue={editor === 'manual' ? lookupCode : undefined}
+              disabled={busy}
+              inputMode="numeric"
+              maxLength={14}
+              name="gencod"
+              onChange={
+                editor === 'lookup'
+                  ? (event) => {
+                      setLookupCode(event.target.value);
+                    }
+                  : undefined
+              }
+              pattern="[0-9]{8,14}"
+              required
+              value={editor === 'lookup' ? lookupCode : undefined}
+            />
+          </label>
+          <StepFooter>
+            <button aria-busy={action === 'lookup'} className="primary" disabled={busy}>
+              {editor === 'lookup' ? 'Rechercher le produit' : 'Continuer'}
+            </button>
+          </StepFooter>
+        </form>
+      ),
+      description:
+        editor === 'lookup'
+          ? 'Scanne ou saisis le GENCOD : la fiche est préremplie depuis Open Food Facts.'
+          : undefined,
+      title: 'Quel produit ajouter ?',
+    };
+  }
+
+  function descriptionContent(): StepContent {
+    return {
+      body: (
+        <form className="step-dialog-form" onSubmit={saveDescription}>
+          {current && (
+            <div className="article-details">
+              {current.imageUrl && (
+                <figure className="article-photo">
+                  <ProductPhoto article={current} className="article-photo-frame" />
+                  <figcaption className="muted">Photo : Open Food Facts (CC BY-SA)</figcaption>
+                </figure>
+              )}
+              {selected.quantity && <p className="muted">{selected.quantity}</p>}
+              {current.source && (
+                <a
+                  className="article-source"
+                  href={`https://world.openfoodfacts.org/product/${current.gencod}`}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  Fiche Open Food Facts
+                </a>
+              )}
+            </div>
+          )}
+          <DescriptionFields disabled={busy} values={values} />
+          <StepFooter>
+            {current && !selected.draft && (
+              <DeleteButton
+                disabled={busy}
+                onConfirm={() => {
+                  remove(current);
+                }}
+                removing={action === 'remove'}
+              />
+            )}
+            {creating && backButton}
+            <button className="primary" disabled={busy}>
+              Continuer
+            </button>
+          </StepFooter>
+        </form>
+      ),
+      description: `GENCOD ${current?.gencod ?? lookupCode}`,
+      title: current?.name ?? 'Nouvel article',
+    };
+  }
+
+  function priceStep(): StepContent {
+    return {
+      body: (
+        <form className="step-dialog-form" onSubmit={save}>
+          <PriceFields disabled={busy} values={values} />
+          <StepFooter>
+            {backButton}
+            <button aria-busy={action === 'save'} className="primary" disabled={busy}>
+              Enregistrer la fiche
+            </button>
+          </StepFooter>
+        </form>
+      ),
+      description: values.name,
+      title: 'Prix et TVA',
+    };
+  }
+
+  function stepContent(): StepContent {
+    if (creating && step === 0) return codeStep();
+    return step === descriptionStep ? descriptionContent() : priceStep();
+  }
+
+  const content = editor === null ? undefined : stepContent();
 
   return (
     <main className="management" id="articles">
@@ -320,20 +615,23 @@ export function ArticlesPage({
           Ajouter un article
         </button>
       </div>
-      {error && (
-        <p className="management-error" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p className="management-notice" role="status">
-          {notice}
-        </p>
-      )}
-      {warning && (
-        <p className="management-warning" role="status">
-          {warning}
-        </p>
+      {!content && messages}
+      {content && (
+        <StepDialog
+          busy={busy}
+          description={content.description}
+          label={creating ? 'Ajouter un article' : 'Modifier l’article'}
+          messages={messages}
+          onClose={() => {
+            open(null);
+          }}
+          persistent={persistent}
+          step={step}
+          steps={steps}
+          title={content.title}
+        >
+          {content.body}
+        </StepDialog>
       )}
       <div className="management-layout">
         <ManagementList
@@ -351,126 +649,6 @@ export function ArticlesPage({
           photos
           selected={selected?.draft ? undefined : current?.gencod}
         />
-        {editor && (
-          <section
-            aria-label={current && !selected.draft ? 'Modifier l’article' : 'Ajouter un article'}
-            className="panel management-editor"
-          >
-            <div className="management-editor-title">
-              <h2>{current?.name ?? 'Nouvel article'}</h2>
-              <CloseButton
-                disabled={busy}
-                onClose={() => {
-                  open(null);
-                }}
-              />
-            </div>
-            {current ? (
-              <>
-                {current.imageUrl && (
-                  <figure className="article-photo">
-                    <ProductPhoto article={current} className="article-photo-frame" />
-                    <figcaption className="muted">Photo : Open Food Facts (CC BY-SA)</figcaption>
-                  </figure>
-                )}
-                <p className="muted">GENCOD {current.gencod}</p>
-                {selected.quantity && <p className="muted">{selected.quantity}</p>}
-                {current.source && (
-                  <a
-                    className="article-source"
-                    href={`https://world.openfoodfacts.org/product/${current.gencod}`}
-                    rel="noreferrer"
-                    target="_blank"
-                  >
-                    Fiche Open Food Facts
-                  </a>
-                )}
-              </>
-            ) : (
-              <div aria-label="Mode d’ajout" className="segmented" role="group">
-                <button
-                  aria-pressed={editor === 'lookup'}
-                  disabled={busy}
-                  onClick={() => {
-                    open('lookup');
-                  }}
-                  type="button"
-                >
-                  Open Food Facts
-                </button>
-                <button
-                  aria-pressed={editor === 'manual'}
-                  disabled={busy}
-                  onClick={() => {
-                    open('manual');
-                  }}
-                  type="button"
-                >
-                  Saisie manuelle
-                </button>
-              </div>
-            )}
-            {/* Montée pendant tout l'ajout et seulement masquée sur la fiche préremplie : la caméra
-                reste allumée jusqu'au retour à l'ajout suivant. */}
-            {lookingUp && (
-              <div hidden={editor !== 'lookup'}>
-                <CameraScanner
-                  includeQr
-                  onCode={(value) => lookup(productCode(value))}
-                  paused={busy || editor !== 'lookup'}
-                />
-              </div>
-            )}
-            <form
-              className="management-form"
-              key={current?.gencod ?? (typeof editor === 'string' ? editor : undefined)}
-              onSubmit={editor === 'lookup' ? submitLookup : save}
-            >
-              {!current && (
-                <label className="field">
-                  GENCOD
-                  <input
-                    defaultValue={editor === 'manual' ? lookupCode : undefined}
-                    disabled={busy}
-                    inputMode="numeric"
-                    maxLength={14}
-                    name="gencod"
-                    onChange={
-                      editor === 'lookup'
-                        ? (event) => {
-                            setLookupCode(event.target.value);
-                          }
-                        : undefined
-                    }
-                    pattern="[0-9]{8,14}"
-                    required
-                    value={editor === 'lookup' ? lookupCode : undefined}
-                  />
-                </label>
-              )}
-              {editor !== 'lookup' && <ArticleFields article={current} disabled={busy} />}
-              <button
-                aria-busy={action === 'save' || action === 'lookup'}
-                className="primary"
-                disabled={busy}
-              >
-                {editor === 'lookup' ? 'Rechercher le produit' : 'Enregistrer la fiche'}
-              </button>
-            </form>
-            {current && !selected.draft && (
-              <DeleteButton
-                disabled={busy}
-                // Préfixe distinct de la clé du formulaire : deux frères de même clé font dupliquer
-                // le formulaire par React à chaque enregistrement.
-                key={`delete:${current.gencod}`}
-                onConfirm={() => {
-                  remove(current);
-                }}
-                removing={action === 'remove'}
-              />
-            )}
-          </section>
-        )}
       </div>
     </main>
   );

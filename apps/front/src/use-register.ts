@@ -24,6 +24,8 @@ import {
 
 import type { checkoutApi } from './api.js';
 import { ApiError, downloadPdf } from './api.js';
+import type { ScanOutcome } from './camera-scanner.js';
+import { cameraOutcome } from './camera-scanner.js';
 import {
   displayError,
   displayPrice,
@@ -67,6 +69,9 @@ export function printNotice(job: PrintJob, printers: readonly Printer[]): string
 }
 
 export type Panel = 'history' | 'loyalty' | 'payment' | null;
+
+/** Parcours guidé ouvert dans une fenêtre modale à étapes. */
+export type Dialog = 'card' | DocumentType | null;
 
 export type RegisterAction =
   | 'attachCard'
@@ -124,7 +129,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
   const [method, setMethod] = useState<PaymentInput['method']>('cash');
   const [panel, setPanel] = useState<Panel>(null);
   const [recent, setRecent] = useState<SaleSummary[]>([]);
-  const [showInvoice, setShowInvoice] = useState(false);
+  const [dialog, setDialog] = useState<Dialog>(null);
   const [deliveries, setDeliveries] = useState<Partial<Record<DocumentType, Delivery>>>({});
   const [action, setAction] = useState<null | RegisterAction>(null);
   const [notice, setNotice] = useState('');
@@ -191,7 +196,12 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       setError(delivery.lastError ?? 'Le justificatif n’a pas pu être envoyé.');
   });
 
-  async function run(nextAction: RegisterAction, work: () => Promise<void>): Promise<boolean> {
+  /** `report` reçoit le message d'erreur à la place de la page (la caméra l'affiche elle-même). */
+  async function run(
+    nextAction: RegisterAction,
+    work: () => Promise<unknown>,
+    report: (message: string) => void = setError,
+  ): Promise<boolean> {
     if (locked.current) return false;
     locked.current = true;
     setAction(nextAction);
@@ -202,7 +212,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       return true;
     } catch (error_) {
       if (error_ instanceof ApiError && error_.status === 401) exit();
-      else setError(displayError(error_));
+      else report(displayError(error_));
 
       return false;
     } finally {
@@ -276,10 +286,11 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     if (focusEntry) entryRef.current?.focus();
   }
 
-  async function addByCode(code: string, fromCamera = false): Promise<void> {
+  /** Ajoute l'article ou associe la carte lus, et renvoie ce qui a été pris en compte. */
+  async function addByCode(code: string, fromCamera = false): Promise<string> {
     if (loyaltyBarcode.safeParse(code).success) {
       await linkCard(code, !fromCamera);
-      return;
+      return 'Carte de fidélité associée';
     }
     if (!gencod.safeParse(code).success) {
       throw new Error('Saisis un code-barres d’article ou de carte de fidélité.');
@@ -294,6 +305,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     }
 
     await add(article, !fromCamera);
+    return article.soldByWeight ? `À peser : ${article.name}` : `Ajouté : ${article.name}`;
   }
 
   async function reload(id: string): Promise<void> {
@@ -315,6 +327,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     }
     setSale(result);
     setPanel(null);
+    setDialog('ticket');
     setNotice(
       result.payment?.changeCents
         ? 'Monnaie à rendre : ' + displayPrice(result.payment.changeCents)
@@ -337,7 +350,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     setPanel(null);
     setAmount('');
     setScan('');
-    setShowInvoice(false);
+    setDialog(null);
     setDeliveries({});
     setPrintJob(null);
     followed.current = {};
@@ -357,6 +370,12 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     amount,
     attachCard: (code: string): void => {
       void run('attachCard', () => linkCard(code, true));
+    },
+    attachCreatedCard: (): void => {
+      void run('attachCard', async () => {
+        await linkCard(createdCardCode, true);
+        setDialog(null);
+      });
     },
     available,
     busy,
@@ -382,6 +401,9 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       setStationPrinter(id);
       storePrinter(id);
     },
+    closeDialog: (): void => {
+      setDialog(null);
+    },
     closeRegister: (): void => {
       void run('closeRegister', async () => {
         await api.closeRegister();
@@ -405,9 +427,10 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
         entryRef.current?.focus();
       });
     },
-    download: (type: DocumentType): void => {
-      if (!sale) return;
-      void run(`download:${type}`, async () => {
+    dialog,
+    download: (type: DocumentType): Promise<boolean> => {
+      if (!sale) return Promise.resolve(false);
+      return run(`download:${type}`, async () => {
         downloadPdf(await api.pdf(sale.id, type), `${type}-${sale.id}.pdf`);
       });
     },
@@ -416,12 +439,12 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
         downloadPdf(await api.cardPdf(createdCardCode), `carte-fidelite-${createdCardCode}.pdf`);
       });
     },
-    email: (type: DocumentType): void => {
-      if (!sale) return;
+    email: (type: DocumentType): Promise<boolean> => {
+      if (!sale) return Promise.resolve(false);
       const waiting = deliveries[type]?.status === 'pending';
       // Une nouvelle demande oublie les annonces de la précédente.
       if (!waiting) followed.current[type] = null;
-      void run(`email:${type}`, async () => {
+      return run(`email:${type}`, async () => {
         const request = waiting
           ? api.status(sale.id, type)
           : api.queue(sale.id, type, sale.loyaltyCustomer?.email);
@@ -452,7 +475,6 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       void run('issue', async () => {
         await api.issue(sale.id, body);
         setSale({ ...sale, invoiceIssued: true });
-        setShowInvoice(false);
         setNotice('Facture émise.');
       });
     },
@@ -472,6 +494,13 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     },
     notice,
 
+    openDialog: (next: Exclude<Dialog, null>): void => {
+      if (next === 'card') setCreatedCardCode('');
+      setError('');
+      setNotice('');
+      setDialog(next);
+    },
+
     openSale: (id: string): void => {
       void run(`sale:${id}`, async () => {
         chooseSale(await api.find(id));
@@ -490,13 +519,13 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
      * Ticket proposé au client (loi AGEC) : envoyé à l'imprimante du poste à la demande. Le
      * suivi arrive par le temps réel ; le ticket PDF reste le dernier recours.
      */
-    print: (): void => {
-      if (!sale) return;
+    print: (): Promise<boolean> => {
+      if (!sale) return Promise.resolve(false);
       if (!stationPrinter) {
         setError('Choisis l’imprimante de ce poste.');
-        return;
+        return Promise.resolve(false);
       }
-      void run('print', async () => {
+      return run('print', async () => {
         const job = await api.printTicket(sale.id, stationPrinter);
         setPrintJob(job);
         setNotice(printNotice(job, printers));
@@ -509,17 +538,25 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       if (!sale || !pending) return;
       void run('resume', () => finalize(sale, pending));
     },
+
     sale,
+
     scan,
-    scanFromCamera: (code: string): Promise<boolean> => {
-      return run('camera', () => addByCode(code, true));
+
+    scanFromCamera: (code: string): Promise<ScanOutcome> => {
+      return cameraOutcome(
+        (work, report) => run('camera', work, report),
+        () => addByCode(code, true),
+      );
     },
+
     /** Douchette, hors du champ de saisie : même ajout qu'un code tapé puis validé. */
     scanFromScanner: (code: string): void => {
       void run('scan', () => addByCode(productCode(code) ?? code));
     },
 
     selected,
+
     setEntry: (value: string): void => {
       (cashMode ? setAmount : setScan)(value.slice(0, cashMode ? 14 : loyaltyBarcodeLength));
     },
@@ -527,8 +564,6 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     setMethod,
 
     setPanel,
-
-    showBillingForm: showInvoice && !invoiceIssued,
 
     startPayment: (): void => {
       setPanel('payment');
@@ -548,10 +583,6 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
         setRecent(recentSales.items);
         setPanel('history');
       });
-    },
-
-    toggleInvoice: (): void => {
-      setShowInvoice(!showInvoice);
     },
 
     togglePanel: (next: Exclude<Panel, null>): void => {

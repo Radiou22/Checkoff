@@ -28,7 +28,11 @@
   --banner-danger: #f6a3ad;
   --banner-warning: #f5c76b;
   --loading: #ccccd3;
-  --radius: 0.875rem;
+  /*
+   * Rayon de tout ce qui peut se loger dans le coin d'un conteneur : boutons, champs, bandeaux,
+   * photos. Les conteneurs en déduisent le leur (retrait réel + ce rayon) : arcs concentriques.
+   */
+  --control-radius: 0.5rem;
   --panel-padding: clamp(1rem, 1.5vw, 1.5rem);
   --page-gutter: clamp(1rem, 3vw, 2.5rem);
 }
@@ -84,7 +88,7 @@ input::file-selector-button {
   color: var(--accent-ink);
   background-color: var(--control);
   border: 0;
-  border-radius: 0.65rem;
+  border-radius: var(--control-radius);
   padding: 0.55rem 0.9rem;
   font-weight: 650;
   cursor: pointer;
@@ -127,7 +131,7 @@ input,
 textarea {
   padding: 0.65rem 0.85rem;
   border: 1px solid var(--field-border);
-  border-radius: 0.55rem;
+  border-radius: var(--control-radius);
   color: var(--ink);
   background: var(--surface);
   caret-color: var(--accent-ink);
@@ -136,7 +140,7 @@ textarea {
 
 input[type='file'] {
   --file-padding: 0.25rem;
-  --file-radius: 0.75rem;
+  --file-radius: var(--control-radius);
 
   padding: var(--file-padding);
   border-radius: var(--file-radius);
@@ -190,7 +194,7 @@ ul {
 }
 .app-nav a {
   padding: 0.65rem 0.9rem;
-  border-radius: 0.55rem;
+  border-radius: var(--control-radius);
   color: var(--accent-ink);
   font-weight: 650;
   text-decoration: none;
@@ -221,7 +225,8 @@ ul {
 .panel {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  /* Retrait réel : la marge plus la bordure de 1 px. */
+  border-radius: calc(var(--panel-padding) + 1px + var(--control-radius));
   padding: var(--panel-padding);
   min-width: 0;
 }
@@ -335,10 +340,13 @@ ul {
   background: transparent;
 }
 
+/*
+ * Carrée, en haut de la carte : sa hauteur suit sa largeur quelle que soit la longueur du nom, et
+ * son coin supérieur garde le même retrait sur les deux axes.
+ */
 .article-visual {
   width: 6rem;
-  max-height: 6rem;
-  border-radius: 0;
+  border-radius: var(--control-radius);
   font-size: 2rem;
 }
 
@@ -359,9 +367,10 @@ ul {
 .article-card {
   display: grid;
   grid-template-columns: minmax(0, 6rem) minmax(0, 1fr);
-  align-items: center;
+  align-items: start;
   gap: 1rem;
-  min-height: 8.5rem;
+  /* Photo et marges exactement : le coin inférieur de la photo reste concentrique à la carte. */
+  min-height: calc(6rem + 2 * var(--panel-padding) + 2px);
 }
 
 .article-card h2 {
@@ -402,8 +411,8 @@ ul {
   align-items: center;
   width: 2rem;
   height: 1.15rem;
-  padding: 0 0.17rem;
-  border-radius: 1rem;
+  padding: 0 0.175rem;
+  border-radius: 0.575rem;
   background: var(--muted);
   transition: background-color 150ms ease;
 }
@@ -423,7 +432,7 @@ ul {
   width: 100%;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  border-radius: 0.65rem;
+  border-radius: var(--control-radius);
   background: #222;
 }
 .camera-preview video {
@@ -447,6 +456,48 @@ ul {
 }
 .camera-preview[data-square='true'] .camera-guide {
   inset: 10%;
+}
+/* Confirmation d'un code accepté, posée en bas de l'image sans masquer le cadre de visée. */
+.camera-toast-region {
+  position: absolute;
+  inset: auto 0.75rem 0.75rem;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.camera-toast {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  padding: 0.5rem 0.9rem 0.5rem 0.7rem;
+  border-radius: 999px;
+  color: #fff;
+  background: rgb(24 24 27 / 86%);
+  font-size: 0.875rem;
+  font-weight: 600;
+  animation: camera-toast 1.8s ease-out forwards;
+}
+.camera-toast-icon {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--banner-success);
+}
+@keyframes camera-toast {
+  from {
+    opacity: 0;
+    transform: translateY(0.4rem);
+  }
+  12%,
+  85% {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+  }
 }
 .keypad {
   display: grid;
@@ -541,7 +592,7 @@ ul {
   align-items: center;
 }
 .command-bar {
-  padding: 1rem;
+  --panel-padding: 1rem;
 }
 .command-end {
   justify-content: flex-end;
@@ -550,7 +601,7 @@ ul {
 }
 .customer-badge {
   --badge-padding: 0.5rem;
-  --badge-radius: 0.65rem;
+  --badge-radius: var(--control-radius);
 
   display: inline-flex;
   align-items: center;
@@ -598,7 +649,7 @@ ul {
 }
 /* Messages de réussite, d'erreur et d'avertissement de toutes les pages, en bandeau. */
 :is(.message, .management-notice, .management-warning, .management-error, .camera-error) {
-  border-radius: 0.65rem;
+  border-radius: var(--control-radius);
   padding: 0.7rem 1rem;
   background: var(--banner-success);
   color: var(--banner-ink);
@@ -616,7 +667,7 @@ ul {
   gap: 1rem;
   width: min(92vw, 27rem);
   margin: 7vh auto;
-  padding: 1.6rem;
+  --panel-padding: 1.6rem;
 }
 .login h1 {
   font-size: 1.55rem;
@@ -685,12 +736,12 @@ ul {
   flex: none;
   display: grid;
   place-items: center;
-  /* Carré de la hauteur minimale des boutons : le survol dessine un cercle. */
+  /* Carré de la hauteur minimale des boutons. */
   width: 2.75rem;
   height: 2.75rem;
   aspect-ratio: 1;
   padding: 0;
-  border-radius: 50%;
+  border-radius: var(--control-radius);
   background: transparent;
   color: var(--danger);
 }
@@ -894,7 +945,7 @@ ul {
 
 .segmented {
   --segment-padding: 0.25rem;
-  --segment-radius: 0.875rem;
+  --segment-radius: var(--control-radius);
 
   display: inline-flex;
   flex-wrap: wrap;
@@ -977,7 +1028,7 @@ button[aria-busy='true'] {
   justify-items: center;
   gap: 0.25rem;
   padding: 1rem;
-  border-radius: 0.65rem;
+  border-radius: var(--control-radius);
   background: var(--surface-subtle);
   text-align: center;
 }
@@ -1010,6 +1061,255 @@ button[aria-busy='true'] {
   flex-wrap: wrap;
   gap: 0.5rem 0.75rem;
   align-items: center;
+}
+
+/* Fenêtres modales à étapes, sur le modèle de l'assistant de configuration de macOS. */
+.step-dialog-overlay {
+  position: fixed;
+  overscroll-behavior: contain;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  overflow: auto;
+  /* Fond assombri : la page reste lisible derrière, mais en retrait. */
+  background: rgb(0 0 0 / 38%);
+  animation: step-dialog-fade 200ms ease-out;
+}
+.step-dialog {
+  --dialog-padding: 1.25rem;
+  /* Retrait réel (marge et bordure de 1 px) plus le rayon des contrôles logés dans les coins. */
+  --dialog-radius: calc(var(--dialog-padding) + 1px + var(--control-radius));
+
+  display: flex;
+  flex-direction: column;
+  width: min(36rem, 100%);
+  /* Hauteur stable d'une étape à l'autre : les actions restent en bas à droite. */
+  min-height: min(26rem, calc(100dvh - 2rem));
+  padding: var(--dialog-padding);
+  border: 1px solid var(--border);
+  border-radius: var(--dialog-radius);
+  background: var(--surface);
+  box-shadow:
+    0 30px 80px rgb(0 0 0 / 22%),
+    0 4px 16px rgb(0 0 0 / 10%);
+  animation: step-dialog-in 200ms ease-out;
+}
+.step-dialog:focus {
+  outline: none;
+}
+@media (prefers-color-scheme: dark) {
+  /* Un cran plus clair que les panneaux de la page : la fenêtre s'en détache par la luminosité. */
+  .step-dialog {
+    background: var(--surface-subtle);
+    box-shadow:
+      0 30px 80px rgb(0 0 0 / 55%),
+      0 4px 16px rgb(0 0 0 / 35%);
+  }
+  .step-dialog-overlay {
+    background: rgb(0 0 0 / 58%);
+  }
+}
+.step-dialog-header {
+  display: flex;
+  justify-content: flex-end;
+  min-height: 2.75rem;
+}
+.step-dialog-steps {
+  display: flex;
+  justify-content: center;
+  gap: 0.4rem;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* Un petit rond par étape ; l'étape en cours s'allonge en pastille. */
+.step-dialog-steps li {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 0.25rem;
+  background: var(--field-border);
+  transition:
+    width 200ms ease,
+    background-color 200ms ease;
+}
+.step-dialog-steps [data-state='done'] {
+  background: var(--accent-ink);
+}
+.step-dialog-steps [aria-current='step'] {
+  width: 0.875rem;
+  background: var(--accent);
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.step-dialog-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+.step-dialog-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+:is(.step-dialog-heading > :not(.step-dialog-steps), .step-dialog-content) {
+  animation: step-dialog-step 180ms ease-out;
+}
+.step-dialog-heading {
+  display: grid;
+  gap: 0.9rem;
+  text-align: center;
+}
+.step-dialog-heading h2 {
+  margin: 0;
+  font-size: 1.5rem;
+  letter-spacing: -0.02em;
+}
+.step-dialog-heading p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.step-dialog-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1rem;
+}
+:is(
+  .step-dialog-body > :is(.message, .management-notice, .management-warning, .management-error),
+  .step-dialog-body > :is(.step-dialog-persistent, .segmented),
+  .step-dialog-form > :is(.field, .check-field, .management-field-pair, .article-details),
+  .step-dialog-choices,
+  .step-dialog-summary
+) {
+  align-self: center;
+  width: min(100%, 24rem);
+}
+.step-dialog-choices {
+  display: grid;
+  gap: 0.75rem;
+}
+.step-dialog-choice {
+  display: grid;
+  gap: 0.15rem;
+  justify-items: start;
+  padding: 1rem 1.25rem;
+  border-radius: var(--control-radius);
+  text-align: start;
+}
+.step-dialog-choice span {
+  font-weight: 400;
+}
+.step-dialog-choice:disabled strong {
+  color: var(--muted);
+}
+.step-dialog-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  justify-content: flex-end;
+  margin-top: auto;
+  padding-top: 0.75rem;
+}
+
+@keyframes step-dialog-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes step-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.5rem) scale(0.98);
+  }
+}
+@keyframes step-dialog-step {
+  from {
+    opacity: 0;
+    transform: translateX(0.75rem);
+  }
+}
+/* Alerte : plus étroite qu'une fenêtre à étapes, icône d'erreur au-dessus du titre. */
+.alert-dialog {
+  width: min(28rem, 100%);
+  min-height: 0;
+}
+.alert-dialog-icon {
+  justify-self: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  color: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .camera-toast,
+  .step-dialog,
+  .step-dialog-heading > *,
+  .step-dialog-content,
+  .step-dialog-overlay,
+  .step-dialog-steps li {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* Avant et après une modification : quantité actuelle, nouvelle quantité et écart. */
+.step-dialog-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+.step-dialog-summary div {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--control-radius);
+  background: var(--control);
+  text-align: center;
+}
+.step-dialog-summary dt {
+  color: var(--muted);
+}
+.step-dialog-summary dd {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.step-dialog-persistent {
+  display: grid;
+  gap: 1rem;
+}
+.article-details {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: center;
+  text-align: center;
+}
+.article-details p {
+  margin: 0;
+}
+
+/* Page figée sous une fenêtre modale ; la gouttière évite le décalage de la barre de défilement. */
+html.dialog-open {
+  overflow: hidden;
+}
+html.dialog-open.dialog-scrollbar {
+  scrollbar-gutter: stable;
+}
+.step-dialog-body > .segmented button {
+  flex: 1;
 }
 
 .printer-list {

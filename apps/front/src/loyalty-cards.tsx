@@ -1,11 +1,12 @@
 import type { SubmitEvent } from 'react';
 import { useEffect, useRef, useState } from 'react';
 
-import type { LoyaltyCard } from '@checkoff/contracts';
+import type { LoyaltyCard, LoyaltyInput } from '@checkoff/contracts';
 import { loyaltyBarcode, loyaltyInput } from '@checkoff/contracts';
 
 import type { checkoutApi } from './api.js';
 import { ApiError, downloadPdf } from './api.js';
+import { CardDialog } from './card-dialog.js';
 import { CloseButton, displayError, LoyaltyFields, readLoyaltyFields } from './components.js';
 import { Messages } from './register-panels.js';
 
@@ -14,7 +15,9 @@ type CardsApi = Pick<
   'cardPdf' | 'cards' | 'createCard' | 'deleteCard' | 'updateCard'
 >;
 type Action = 'create' | 'delete' | 'download' | 'save';
-type Editor = 'create' | null | { code: string };
+type Editor = null | { code: string };
+
+const invalidCard = 'Renseigne un prénom, un nom et un e-mail valides.';
 
 function fullName(card: LoyaltyCard): string {
   return [card.firstName, card.lastName].filter(Boolean).join(' ');
@@ -27,6 +30,8 @@ export function LoyaltyCardsPage({
   const [cards, setCards] = useState<LoyaltyCard[]>([]);
   const [search, setSearch] = useState('');
   const [editor, setEditor] = useState<Editor>(null);
+  const [creating, setCreating] = useState(false);
+  const [createdCode, setCreatedCode] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [loading, setLoading] = useState(true);
   const [action, setAction] = useState<Action | null>(null);
@@ -34,11 +39,8 @@ export function LoyaltyCardsPage({
   const [notice, setNotice] = useState('');
   const locked = useRef(false);
 
-  const selectedCode = editor === 'create' ? undefined : editor?.code;
+  const selectedCode = editor?.code;
   const selected = cards.find(({ code }) => code === selectedCode);
-  const creating = editor === 'create';
-  const editorTitle = creating ? 'Nouvelle carte' : 'Modifier la carte';
-  const editorOpen = creating || selected !== undefined;
   const searchTerm = search.trim().toLowerCase();
   const visible = cards.filter((card) =>
     [fullName(card), card.email, card.code].some((value) =>
@@ -75,6 +77,36 @@ export function LoyaltyCardsPage({
     setNotice('');
   }
 
+  function openCreation(): void {
+    setCreating(true);
+    setCreatedCode('');
+    setError('');
+    setNotice('');
+  }
+
+  /** Une fois la carte créée, la fenêtre se ferme sur sa fiche. */
+  function closeCreation(): void {
+    setCreating(false);
+    if (createdCode) openEditor({ code: createdCode });
+  }
+
+  function create(input: LoyaltyInput): void {
+    const parsed = loyaltyInput.safeParse(input);
+    if (!parsed.success) {
+      setError(invalidCard);
+      return;
+    }
+
+    void run('create', async () => {
+      const { code } = await api.createCard(parsed.data);
+      const card = { ...parsed.data, billingAddress: parsed.data.billingAddress || null, code };
+
+      setCards([...cards, card].toSorted((left, right) => left.code.localeCompare(right.code)));
+      setSearch('');
+      setCreatedCode(code);
+    });
+  }
+
   async function run(nextAction: Action, work: () => Promise<void>): Promise<void> {
     if (locked.current) return;
 
@@ -99,19 +131,7 @@ export function LoyaltyCardsPage({
     const input = loyaltyInput.safeParse(readLoyaltyFields(new FormData(event.currentTarget)));
     if (!input.success) {
       setNotice('');
-      setError('Renseigne un prénom, un nom et un e-mail valides.');
-      return;
-    }
-
-    if (creating) {
-      void run('create', async () => {
-        const { code } = await api.createCard(input.data);
-        const card = { ...input.data, billingAddress: input.data.billingAddress || null, code };
-        setCards([...cards, card].toSorted((left, right) => left.code.localeCompare(right.code)));
-        setSearch('');
-        openEditor({ code });
-        setNotice('Carte de fidélité créée.');
-      });
+      setError(invalidCard);
       return;
     }
 
@@ -124,11 +144,9 @@ export function LoyaltyCardsPage({
     });
   }
 
-  function download(): void {
-    if (!selected) return;
-
+  function download(code: string): void {
     void run('download', async () => {
-      downloadPdf(await api.cardPdf(selected.code), `carte-fidelite-${selected.code}.pdf`);
+      downloadPdf(await api.cardPdf(code), `carte-fidelite-${code}.pdf`);
     });
   }
 
@@ -150,15 +168,27 @@ export function LoyaltyCardsPage({
         <button
           className="primary"
           disabled={loading || action !== null}
-          onClick={() => {
-            openEditor('create');
-          }}
+          onClick={openCreation}
           type="button"
         >
           Ajouter une carte
         </button>
       </div>
-      <Messages error={error} notice={notice} />
+      {!creating && <Messages error={error} notice={notice} />}
+      {creating && (
+        <CardDialog
+          busy={action !== null}
+          code={createdCode}
+          creating={action === 'create'}
+          downloading={action === 'download'}
+          messages={<Messages error={error} notice={notice} />}
+          onClose={closeCreation}
+          onCreate={create}
+          onDownload={() => {
+            download(createdCode);
+          }}
+        />
+      )}
       <div className="management-layout">
         <section aria-label="Liste des cartes de fidélité" className="panel management-list">
           <label className="field">
@@ -196,10 +226,10 @@ export function LoyaltyCardsPage({
             </ul>
           )}
         </section>
-        {editorOpen && (
+        {selected && (
           <section aria-labelledby="loyalty-editor-title" className="panel management-editor">
             <div className="management-editor-title">
-              <h2 id="loyalty-editor-title">{editorTitle}</h2>
+              <h2 id="loyalty-editor-title">Modifier la carte</h2>
               <CloseButton
                 disabled={action !== null}
                 onClose={() => {
@@ -207,71 +237,63 @@ export function LoyaltyCardsPage({
                 }}
               />
             </div>
-            {selected && <p className="muted">Code {selected.code}</p>}
-            <form
-              className="management-form"
-              key={selected ? `card:${selected.code}` : 'create'}
-              onSubmit={save}
-            >
+            <p className="muted">Code {selected.code}</p>
+            <form className="management-form" key={selected.code} onSubmit={save}>
               <LoyaltyFields card={selected} disabled={action !== null} />
-              <button
-                aria-busy={action === 'create' || action === 'save'}
-                className="primary"
-                disabled={action !== null}
-              >
-                {creating ? 'Créer la carte' : 'Enregistrer'}
+              <button aria-busy={action === 'save'} className="primary" disabled={action !== null}>
+                Enregistrer
               </button>
             </form>
-            {selected && (
-              <div className="actions">
-                {selected.firstName &&
-                  selected.lastName &&
-                  loyaltyBarcode.safeParse(selected.code).success && (
-                    <button
-                      aria-busy={action === 'download'}
-                      disabled={action !== null}
-                      onClick={download}
-                      type="button"
-                    >
-                      Télécharger la carte
-                    </button>
-                  )}
-                {confirming ? (
-                  <>
-                    <p>Les ventes associées seront dissociées de cette carte.</p>
-                    <button
-                      aria-busy={action === 'delete'}
-                      className="danger"
-                      disabled={action !== null}
-                      onClick={remove}
-                      type="button"
-                    >
-                      Confirmer la suppression
-                    </button>
-                    <button
-                      disabled={action !== null}
-                      onClick={() => {
-                        setConfirming(false);
-                      }}
-                      type="button"
-                    >
-                      Annuler
-                    </button>
-                  </>
-                ) : (
+            <div className="actions">
+              {selected.firstName &&
+                selected.lastName &&
+                loyaltyBarcode.safeParse(selected.code).success && (
                   <button
-                    className="danger"
+                    aria-busy={action === 'download'}
                     disabled={action !== null}
                     onClick={() => {
-                      setConfirming(true);
+                      download(selected.code);
                     }}
                     type="button"
                   >
-                    Supprimer la carte
+                    Télécharger la carte
                   </button>
                 )}
-              </div>
-            )}
+              {confirming ? (
+                <>
+                  <p>Les ventes associées seront dissociées de cette carte.</p>
+                  <button
+                    aria-busy={action === 'delete'}
+                    className="danger"
+                    disabled={action !== null}
+                    onClick={remove}
+                    type="button"
+                  >
+                    Confirmer la suppression
+                  </button>
+                  <button
+                    disabled={action !== null}
+                    onClick={() => {
+                      setConfirming(false);
+                    }}
+                    type="button"
+                  >
+                    Annuler
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="danger"
+                  disabled={action !== null}
+                  onClick={() => {
+                    setConfirming(true);
+                  }}
+                  type="button"
+                >
+                  Supprimer la carte
+                </button>
+              )}
+            </div>
           </section>
         )}
       </div>

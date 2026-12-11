@@ -31,19 +31,25 @@ it('recharge la quantité après une vente concurrente et l’utilise au nouvel 
   render(<StockPage api={api} live={createLive()} onExpired={vi.fn()} />);
 
   fireEvent.click(await screen.findByRole('button', { name: /Pommes Pink Lady/u }));
-  const save = screen.getByRole('button', { name: 'Enregistrer le stock' });
   fireEvent.change(screen.getByLabelText('Quantité en stock'), { target: { value: '12' } });
-  fireEvent.click(save);
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
+  expect(screen.getAllByRole('definition').map(({ textContent }) => textContent)).toEqual([
+    '5',
+    '12',
+    '+7',
+  ]);
+  fireEvent.click(screen.getByRole('button', { name: 'Enregistrer le stock' }));
 
+  // Conflit : la confirmation montre aussitôt le stock relu et l'écart recalculé.
   expect((await screen.findByRole('alert')).textContent).toContain('stock a changé');
   expect(api.setStock).toHaveBeenLastCalledWith(article.gencod, 12, 5);
-  const updatedInput = screen.getByLabelText<HTMLInputElement>('Quantité en stock');
-  expect(updatedInput.value).toBe('4');
+  const summary = screen.getAllByRole('definition').map(({ textContent }) => textContent);
+  expect(summary).toEqual(['4', '12', '+8']);
 
-  fireEvent.change(updatedInput, { target: { value: '12' } });
   fireEvent.click(screen.getByRole('button', { name: 'Enregistrer le stock' }));
   expect((await screen.findByRole('status')).textContent).toBe('Stock enregistré.');
   expect(api.setStock).toHaveBeenLastCalledWith(article.gencod, 12, 4);
+  expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByRole('button', { name: /Pommes Pink Lady.*12/u })).toBeTruthy();
 });
 
@@ -125,6 +131,7 @@ it('sélectionne la quantité à l’ouverture d’un article pour la remplacer 
     const input = screen.getByLabelText<HTMLInputElement>('Quantité en stock');
     expect(select.mock.contexts.at(-1)).toBe(input);
     expect(document.activeElement).toBe(input);
+    fireEvent.click(screen.getByRole('button', { name: 'Fermer' }));
   }
   expect(select).toHaveBeenCalledTimes(2);
 });

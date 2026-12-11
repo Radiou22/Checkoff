@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import type { Delivery, PaymentInput, PricedArticle, Sale } from '@checkoff/contracts';
@@ -59,6 +59,18 @@ function signIn() {
 /** Caractères tapés un à un par la douchette. */
 function characters(text: string): string[] {
   return [...new Intl.Segmenter().segment(text)].map(({ segment }) => segment);
+}
+
+/** Lien GS1 lu sur un QR code par une douchette 2D, tapé très vite puis validé par Entrée. */
+function scanGs1Link(start: number): void {
+  for (const [index, key] of [
+    ...characters('https://id.gs1.org/01/03760123456789'),
+    'Enter',
+  ].entries()) {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
+    Object.defineProperty(event, 'timeStamp', { value: start + index * 5 });
+    document.body.dispatchEvent(event);
+  }
 }
 
 afterEach(() => {
@@ -217,11 +229,15 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   });
 
   fireEvent.click(screen.getByRole('button', { name: 'Fidélité' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Créer une carte' }));
   fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: 'Camille' } });
   fireEvent.change(screen.getByLabelText('Nom'), { target: { value: 'Martin' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
   fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'client@example.test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
   expect(await screen.findByRole('button', { name: 'Télécharger la carte' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Terminer' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
 
   function scanCard() {
     fireEvent.change(scanner, { target: { value: '98012345678901234567' } });
@@ -253,23 +269,28 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   fireEvent.click(screen.getByRole('button', { name: 'Entrée' }));
   expect((await screen.findByRole('status')).textContent).toMatch(/Monnaie à rendre.*0,60/u);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Envoyer le ticket' }));
+  // Le ticket est proposé dès la vente encaissée.
+  const ticket = screen.getByRole('dialog', { name: 'Ticket de caisse' });
+  expect(within(ticket).getByText(/Monnaie à rendre/u)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /Envoyer le ticket par e-mail/u }));
   fireEvent.click(await screen.findByRole('button', { name: 'Vérifier l’envoi du ticket' }));
   expect((await screen.findByRole('status')).textContent).toBe('Justificatif envoyé.');
+  fireEvent.click(screen.getByRole('button', { name: 'Terminer' }));
 
   fireEvent.click(screen.getByRole('button', { name: 'Préparer la facture' }));
   expect(screen.queryByRole('button', { name: 'Envoyer la facture' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Télécharger la facture' })).toBeNull();
   const billingName = screen.getByLabelText<HTMLInputElement>('Nom du client');
   expect(billingName.value).toBe('Camille Martin');
+  fireEvent.change(billingName, { target: { value: 'Client Test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
   expect(screen.getByLabelText<HTMLInputElement>('Adresse postale de facturation').value).toBe(
     '12 rue des Lilas, 75011 Paris',
   );
-  fireEvent.change(billingName, { target: { value: 'Client Test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Émettre la facture' }));
   expect((await screen.findByRole('status')).textContent).toBe('Facture émise.');
   expect(calls).toContain('PUT ' + checkout + '/invoice');
-  expect(screen.getByText(/client@example.test/u)).toBeTruthy();
+  expect(screen.getByText('Adresse d’envoi : client@example.test')).toBeTruthy();
   expect(calls).not.toContain('POST ' + checkout + '/documents/invoice/email');
 
   // L'envoi de la facture est confirmé par le flux temps réel, sans nouvelle vérification.
@@ -306,14 +327,16 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   expect(screen.queryByRole('button', { name: 'Vérifier l’envoi de la facture' })).toBeNull();
   expect(screen.getByRole('status').textContent).toBe('Justificatif envoyé.');
   expect(calls).not.toContain('GET ' + checkout + '/documents/invoice/email');
+  fireEvent.click(screen.getByRole('button', { name: 'Terminer' }));
 
   fireEvent.click(screen.getByRole('button', { name: 'Ventes récentes' }));
   fireEvent.click(await screen.findByRole('button', { name: /Encaissée/u }));
   await waitFor(() => {
     expect(screen.queryByRole('region', { name: 'Ventes récentes' })).toBeNull();
   });
-  expect(screen.getByRole('button', { name: 'Télécharger la facture' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Préparer la facture' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Voir la facture' }));
+  expect(screen.getByRole('button', { name: 'Télécharger la facture' })).toBeTruthy();
 });
 
 it('fige la vente après une coupure pendant l’encaissement et la reprend à l’identique', async () => {
@@ -405,13 +428,16 @@ it('fige la vente après une coupure pendant l’encaissement et la reprend à l
   // Loi AGEC : le ticket est proposé, rien ne part à l'imprimante sans la demande du client.
   expect(printRequests).toEqual([]);
   // Seule imprimante du magasin : c'est celle du poste, sans choix à faire.
-  fireEvent.click(await screen.findByRole('button', { name: 'Imprimer le ticket' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Remettre le ticket' }));
+  expect(screen.queryByLabelText('Imprimante de ce poste')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /^Imprimer le ticket/u }));
   await waitFor(() => {
     expect(screen.getByRole('status').textContent).toBe('Ticket envoyé à l’imprimante Caisse 1.');
   });
   expect(printRequests).toEqual([{ printerId }]);
+  expect(screen.getByRole('heading', { name: 'Impression en cours' })).toBeDefined();
   // Le ticket PDF reste le dernier recours.
-  expect(screen.getByRole('button', { name: /Télécharger le ticket/ })).toBeDefined();
+  expect(screen.getByRole('button', { name: 'Télécharger le PDF' })).toBeDefined();
 });
 
 it('reprend un panier ouvert et clôture la session', async () => {
@@ -494,6 +520,7 @@ it('ajoute le code caméra une seule fois tant qu’il reste visible et libère 
 
   await act(() => vi.advanceTimersByTimeAsync(1800));
   expect(request.mock.calls.filter(([path]) => path === lineUrl)).toHaveLength(1);
+  expect(screen.getByText('Ajouté : ' + product.name).closest('[aria-live=polite]')).toBeTruthy();
 
   readBarcode.mockReturnValue(null);
   await act(() => vi.advanceTimersByTimeAsync(1000));
@@ -504,6 +531,55 @@ it('ajoute le code caméra une seule fois tant qu’il reste visible et libère 
   fireEvent.click(screen.getByRole('button', { name: /Encaisser 4,80/u }));
   expect(track.stop).toHaveBeenCalledOnce();
   expect(screen.queryByRole('switch', { name: 'Caméra' })).toBeNull();
+});
+
+it('affiche dans une alerte le refus d’un code lu par la caméra', async () => {
+  const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
+    if (path === '/api/auth/login') return Response.json(session(), { status: 201 });
+    if (path === '/api/articles' || (path === '/api/checkouts' && init?.method === 'GET')) {
+      return Response.json({ items: [], nextAfter: null });
+    }
+    if (path === '/api/articles/scan') {
+      return Response.json(
+        {
+          error: {
+            code: 'article_not_found',
+            message: 'Ce GENCOD est absent de la base articles.',
+          },
+        },
+        { status: 404 },
+      );
+    }
+    throw new Error('Unexpected request: ' + path);
+  });
+
+  readBarcode.mockReturnValue(item.gencod);
+  vi.stubGlobal('fetch', request);
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      getUserMedia: vi.fn(async () => ({ getTracks: () => [], getVideoTracks: () => [] })),
+    },
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  render(<App />);
+  signIn();
+
+  const camera = await screen.findByRole('switch', { name: 'Caméra' });
+  vi.useFakeTimers({ toFake: ['clearInterval', 'performance', 'setInterval'] });
+  camera.focus();
+  fireEvent.click(camera);
+  await screen.findByText(/Place un seul code-barres/u);
+  await act(() => vi.advanceTimersByTimeAsync(180));
+
+  const alert = screen.getByRole('alertdialog', { name: 'Code refusé' });
+  expect(alert.textContent).toContain('Ce GENCOD est absent de la base articles.');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(document.documentElement.classList.contains('dialog-open')).toBe(true);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Reprendre le scan' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(document.documentElement.classList.contains('dialog-open')).toBe(false);
+  expect(document.activeElement).toBe(camera);
 });
 
 it('refuse un GENCOD absent sans créer de fiche ni de panier', async () => {
@@ -547,6 +623,11 @@ it('ajoute un article lu à la douchette même quand le champ de saisie n’a pa
     if (path === '/api/articles' || (path === '/api/checkouts' && init?.method === 'GET')) {
       return Response.json({ items: [], nextAfter: null });
     }
+    // L'appairage reste en cours : seule compte la fenêtre ouverte par-dessus la caisse.
+    if (path === '/api/displays')
+      return new Promise<Response>(() => {
+        // Jamais résolue : la fenêtre attend son QR code.
+      });
     if (path === '/api/articles/scan') {
       scanned.push(JSON.parse(init?.body as string));
       return Response.json(
@@ -566,20 +647,19 @@ it('ajoute un article lu à la douchette même quand le champ de saisie n’a pa
   signIn();
   await screen.findByLabelText('Saisie du code-barres');
 
-  // Lien GS1 lu sur un QR code par une douchette 2D, tapé très vite puis validé par Entrée.
-  for (const [index, key] of [
-    ...characters('https://id.gs1.org/01/03760123456789'),
-    'Enter',
-  ].entries()) {
-    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
-    Object.defineProperty(event, 'timeStamp', { value: 1000 + index * 5 });
-    document.body.dispatchEvent(event);
-  }
+  scanGs1Link(1000);
 
   expect((await screen.findByRole('alert')).textContent).toBe(
     'Ce GENCOD est absent de la base articles.',
   );
   expect(scanned).toEqual([{ gencod: item.gencod }]);
+
+  // Pendant l'appairage de l'afficheur client, un scan n'ajoute rien à la vente cachée derrière.
+  fireEvent.click(screen.getByRole('button', { name: 'Afficheur client' }));
+  await screen.findByRole('dialog');
+  scanGs1Link(5000);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(scanned).toHaveLength(1);
 });
 
 it('permet à un administrateur de gérer les cartes depuis la liste', async () => {
@@ -665,6 +745,7 @@ it('permet à un administrateur de gérer les cartes depuis la liste', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Ajouter une carte' }));
   fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: newCard.firstName } });
   fireEvent.change(screen.getByLabelText('Nom'), { target: { value: newCard.lastName } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
   fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ALEX@example.test' } });
   fireEvent.change(screen.getByLabelText('Adresse de facturation (facultative)'), {
     target: { value: newCard.billingAddress },
@@ -672,6 +753,9 @@ it('permet à un administrateur de gérer les cartes depuis la liste', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
   expect(await screen.findByRole('button', { name: /Alex Dubois/u })).toBeTruthy();
   expect(screen.getByText('Code ' + newCard.code)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Terminer' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Modifier la carte' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Télécharger la carte' })).toBeTruthy();
 });
 

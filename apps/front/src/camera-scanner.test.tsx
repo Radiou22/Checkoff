@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import type { ScanOutcome } from './camera-scanner.js';
 import { CameraScanner } from './camera-scanner.js';
 
 afterEach(() => {
@@ -20,7 +21,7 @@ it('signale un accès caméra refusé et coupe une autorisation reçue après d�
     .mockRejectedValueOnce(new DOMException('Refus', 'NotAllowedError'))
     .mockReturnValueOnce(pending);
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
-  const onCode = vi.fn<() => Promise<boolean>>();
+  const onCode = vi.fn<() => Promise<ScanOutcome>>();
   render(<CameraScanner onCode={onCode} paused={false} />);
 
   const camera = screen.getByRole('switch', { name: 'Caméra' });

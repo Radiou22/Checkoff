@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { Delivery, SaleSummary } from '@checkoff/contracts';
+import type { SaleSummary } from '@checkoff/contracts';
 
 import {
   DocumentsPanel,
@@ -13,15 +13,6 @@ import {
 } from './register-panels.js';
 
 afterEach(cleanup);
-
-const delivery: Delivery = {
-  attempts: 1,
-  id: '4f211367-807d-4f47-8b1d-40c174af441e',
-  lastError: null,
-  sentAt: null,
-  status: 'pending',
-  workerInstance: null,
-};
 
 it('affiche l’erreur et le message de la caisse', () => {
   render(<Messages error="Article inconnu." notice="Vente encaissée." />);
@@ -55,50 +46,19 @@ it('transmet le mode de paiement choisi, la validation et le retour', () => {
   expect(onBack).toHaveBeenCalledOnce();
 });
 
-it('crée une carte à partir du nom et de l’e-mail, puis propose son téléchargement', () => {
+it('associe une carte existante ou ouvre la création d’une carte', () => {
   const onAttach = vi.fn();
   const onCreate = vi.fn();
-  const onDownload = vi.fn();
-  const { rerender } = render(
-    <LoyaltyPanel
-      action={null}
-      busy={false}
-      createdCode=""
-      onAttach={onAttach}
-      onCreate={onCreate}
-      onDownload={onDownload}
-    />,
-  );
+  render(<LoyaltyPanel action={null} busy={false} onAttach={onAttach} onCreate={onCreate} />);
 
-  fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: 'Camille' } });
-  fireEvent.change(screen.getByLabelText('Nom'), { target: { value: 'Martin' } });
-  fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'client@example.com' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
-  expect(onCreate).toHaveBeenCalledWith({
-    billingAddress: '',
-    email: 'client@example.com',
-    firstName: 'Camille',
-    lastName: 'Martin',
-  });
-
-  rerender(
-    <LoyaltyPanel
-      action={null}
-      busy={false}
-      createdCode="98012345678901234567"
-      onAttach={onAttach}
-      onCreate={onCreate}
-      onDownload={onDownload}
-    />,
-  );
-  expect(screen.getByText('Code de la carte 98012345678901234567')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Télécharger la carte' }));
-  expect(onDownload).toHaveBeenCalledOnce();
   fireEvent.change(screen.getByLabelText('Code d’une carte existante'), {
     target: { value: 'CARTE-1' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Associer la carte' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Créer une carte' }));
+
   expect(onAttach).toHaveBeenCalledWith('CARTE-1');
+  expect(onCreate).toHaveBeenCalledOnce();
 });
 
 it('liste les ventes récentes et ouvre celle choisie', () => {
@@ -118,36 +78,15 @@ it('liste les ventes récentes et ouvre celle choisie', () => {
   expect(screen.getByText('Aucune vente enregistrée.')).toBeTruthy();
 });
 
-it('propose les justificatifs et suit l’envoi en attente', () => {
-  const onDownload = vi.fn();
-  const onEmail = vi.fn();
-  const onToggleInvoice = vi.fn();
-  render(
-    <DocumentsPanel
-      busy={false}
-      deliveries={{ invoice: { ...delivery, status: 'sent' }, ticket: delivery }}
-      hasCard
-      invoiceIssued
-      onChoosePrinter={vi.fn()}
-      onDownload={onDownload}
-      onEmail={onEmail}
-      onPrint={vi.fn()}
-      onToggleInvoice={onToggleInvoice}
-      printers={[]}
-      printJob={null}
-      showBillingForm={false}
-      stationPrinter=""
-    />,
-  );
+it('ouvre la remise du ticket et la préparation de la facture', () => {
+  const onOpen = vi.fn();
+  const props = { busy: false, onOpen };
+  const { rerender } = render(<DocumentsPanel {...props} invoiceIssued={false} />);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Télécharger le ticket' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Télécharger la facture' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Vérifier l’envoi du ticket' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Remettre le ticket' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Préparer la facture' }));
+  expect(onOpen.mock.calls).toEqual([['ticket'], ['invoice']]);
 
-  expect(onDownload.mock.calls).toEqual([['ticket'], ['invoice']]);
-  expect(screen.queryByRole('button', { name: 'Préparer la facture' })).toBeNull();
-  expect(onEmail).toHaveBeenCalledWith('ticket');
-  expect(
-    screen.getByRole<HTMLButtonElement>('button', { name: 'Envoyer la facture' }).disabled,
-  ).toBe(true);
+  rerender(<DocumentsPanel {...props} invoiceIssued />);
+  expect(screen.getByRole('button', { name: 'Voir la facture' })).toBeTruthy();
 });

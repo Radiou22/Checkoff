@@ -4,8 +4,10 @@ import type { Article, Sale } from '@checkoff/contracts';
 
 import { useBarcodeScanner } from './barcode-scanner.js';
 import { CameraScanner } from './camera-scanner.js';
-import { ArticleCard, Basket, BillingForm, Catalog, displayPrice, Keypad } from './components.js';
+import { CardDialog } from './card-dialog.js';
+import { ArticleCard, Basket, Catalog, displayPrice, Keypad } from './components.js';
 import { DisplayPairingDialog } from './display-pairing.js';
+import { InvoiceDialog, TicketDialog } from './document-dialogs.js';
 import type { Live } from './live.js';
 import {
   DocumentsPanel,
@@ -39,26 +41,29 @@ export function Register({
 }>) {
   const entryRef = useRef<HTMLInputElement>(null);
   const register = useRegister({ api, entryRef, exit, initialSale, live, onArticle });
-  const { action, busy, cashMode, frozen, paid, panel, pending, sale } = register;
+  const { action, busy, cashMode, dialog, frozen, paid, panel, pending, sale } = register;
   const paying = panel === 'payment';
   const { weighing } = register;
   // Le trackpad ne sert de balance que sur un Mac : relevé une fois, à l'ouverture de la caisse.
   const [trackpad] = useState(isMac);
-  // Douchette hors du champ de saisie : mêmes conditions que la caméra.
-  useBarcodeScanner(register.scanFromScanner, active && !frozen && !paying && !weighing);
+  /** Pop-up d'appairage d'un téléphone en afficheur client. */
+  const [pairing, setPairing] = useState(false);
+  // Douchette hors du champ de saisie : mêmes conditions que la caméra, et aucune fenêtre ouverte.
+  useBarcodeScanner(
+    register.scanFromScanner,
+    active && !frozen && !paying && !weighing && dialog === null && !pairing,
+  );
   const scale = useScale(api, active && weighing !== null && trackpad);
   const customer = sale?.loyaltyCustomer;
   const customerName =
     customer?.firstName && customer.lastName
       ? `${customer.firstName} ${customer.lastName}`
       : sale?.loyaltyCode;
+  const messages = <Messages error={register.error} notice={register.notice} />;
   const billingDefaults = {
     address: customer?.billingAddress ?? '',
     name: [customer?.firstName, customer?.lastName].filter(Boolean).join(' '),
   };
-
-  /** Pop-up d'appairage d'un téléphone en afficheur client. */
-  const [pairing, setPairing] = useState(false);
 
   return (
     <main className="register" hidden={!active}>
@@ -135,38 +140,75 @@ export function Register({
           sale={sale}
         />
       </div>
-      <Messages error={register.error} notice={register.notice} />
+      {dialog === null && messages}
       {pending && <PendingNotice pending={pending} />}
       {paid && (
         <section aria-label="Justificatifs" className="panel subpanel">
           <h2>Justificatifs</h2>
           {customer && <p>Adresse d’envoi du client&nbsp;: {customer.email}</p>}
           <DocumentsPanel
-            action={action}
             busy={busy}
-            deliveries={register.deliveries}
-            hasCard={Boolean(sale?.loyaltyCode)}
             invoiceIssued={register.invoiceIssued}
-            onChoosePrinter={register.choosePrinter}
-            onDownload={register.download}
-            onEmail={register.email}
-            onPrint={register.print}
-            onToggleInvoice={register.toggleInvoice}
-            printers={register.printers}
-            printJob={register.printJob}
-            showBillingForm={register.showBillingForm}
-            stationPrinter={register.stationPrinter}
+            onOpen={register.openDialog}
           />
-          {register.showBillingForm && (
-            <BillingForm
-              busy={action === 'issue'}
-              defaults={billingDefaults}
-              disabled={busy}
-              key={sale?.loyaltyCode ?? 'no-card'}
-              submit={register.issue}
-            />
-          )}
         </section>
+      )}
+      {dialog === 'ticket' && (
+        <TicketDialog
+          busy={busy}
+          delivery={register.deliveries.ticket}
+          downloading={action === 'download:ticket'}
+          email={customer?.email}
+          messages={messages}
+          onClose={register.closeDialog}
+          onDownload={() => register.download('ticket')}
+          onEmail={() => register.email('ticket')}
+          printing={{
+            onChoose: register.choosePrinter,
+            onPrint: register.print,
+            printers: register.printers,
+            printing: action === 'print',
+            printJob: register.printJob,
+            stationPrinter: register.stationPrinter,
+          }}
+          sending={action === 'email:ticket'}
+          totalCents={sale?.totals.totalCents ?? 0}
+        />
+      )}
+      {dialog === 'invoice' && (
+        <InvoiceDialog
+          busy={busy}
+          defaults={billingDefaults}
+          delivery={register.deliveries.invoice}
+          downloading={action === 'download:invoice'}
+          email={customer?.email}
+          issued={register.invoiceIssued}
+          issuing={action === 'issue'}
+          messages={messages}
+          onClose={register.closeDialog}
+          onDownload={() => {
+            void register.download('invoice');
+          }}
+          onEmail={() => {
+            void register.email('invoice');
+          }}
+          onIssue={register.issue}
+          sending={action === 'email:invoice'}
+        />
+      )}
+      {dialog === 'card' && (
+        <CardDialog
+          attaching={action === 'attachCard'}
+          busy={busy}
+          code={register.createdCardCode}
+          creating={action === 'createCard'}
+          downloading={action === 'downloadCard'}
+          messages={messages}
+          onAttach={frozen ? undefined : register.attachCreatedCard}
+          onClose={register.closeDialog}
+          onCreate={register.createCard}
+          onDownload={register.downloadCard}
+        />
       )}
       {paying && (
         <PaymentPanel
@@ -184,10 +226,10 @@ export function Register({
         <LoyaltyPanel
           action={action}
           busy={busy}
-          createdCode={register.createdCardCode}
           onAttach={register.attachCard}
-          onCreate={register.createCard}
-          onDownload={register.downloadCard}
+          onCreate={() => {
+            register.openDialog('card');
+          }}
         />
       )}
       {panel === 'history' && (
