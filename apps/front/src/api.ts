@@ -23,6 +23,9 @@ import {
   loyaltyCard,
   loyaltyResult,
   page,
+  printerCreated,
+  printers,
+  printJob,
   registerClosed,
   sale,
   saleSummary,
@@ -196,41 +199,6 @@ export async function readScale(
 }
 
 /**
- * Imprimante de tickets du poste de caisse (tools/receipt-printer), jointe en direct sur ce poste
- * comme la balance : l'impression marche aussi quand Checkoff est servi en ligne. Le service
- * local n'accepte que les sites de caisse autorisés et ne reçoit jamais le jeton de session.
- */
-export const printerUrl = 'http://127.0.0.1:5898/printer/print';
-
-export async function sendToPrinter(ticket: Blob, token: string): Promise<void> {
-  const unavailable = 'Imprimante de tickets injoignable sur ce poste.';
-  const post = (url: string, authorization?: string) =>
-    fetch(url, {
-      body: ticket,
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        ...(authorization && { Authorization: 'Bearer ' + authorization }),
-      },
-      method: 'POST',
-      signal: AbortSignal.timeout(8000),
-    });
-  let result: Response;
-  try {
-    result = await post(printerUrl);
-  } catch (error) {
-    // Safari refuse qu'une page HTTPS joigne http://127.0.0.1. En local seulement, la caisse et
-    // l'imprimante sont sur le même poste : la passerelle relaie alors le ticket.
-    const local = ['127.0.0.1', 'localhost'].includes(globalThis.location.hostname);
-    if (!(error instanceof TypeError) || !local) throw new Error(unavailable);
-    result = await post('/printer/print', token).catch(() => {
-      throw new Error(unavailable);
-    });
-  }
-  if (result.status === 502) throw new Error('L’imprimante n’a pas pu imprimer le ticket.');
-  if (!result.ok) throw new Error(unavailable);
-}
-
-/**
  * Flux SSE des évènements temps réel. Lu avec fetch plutôt qu'EventSource : le jeton part dans
  * l'en-tête Authorization, jamais dans l'URL (journaux, historique). Se termine avec le flux.
  */
@@ -267,6 +235,7 @@ export function checkoutApi(token: string) {
     createAccount: (input: UserInput) => json(user, '/users', 'POST', input),
     createArticle: (input: ArticleCreate) => json(article, '/articles', 'POST', input),
     createCard: (input: LoyaltyInput) => json(loyaltyResult, '/loyalty-cards', 'POST', input),
+    createPrinter: (name: string) => json(printerCreated, '/printers', 'POST', { name }),
     deleteAccount: async (id: string) => {
       await response(account(id), 'DELETE');
     },
@@ -296,16 +265,18 @@ export function checkoutApi(token: string) {
     },
     previewArticle: (gencod: string) =>
       json(articlePreview, `/articles/${encodeURIComponent(gencod)}/preview`),
-    /** Ticket ESC/POS de la vente, envoyé à l'imprimante thermique du poste. */
-    print: async (id: string) => {
-      const ticket = await response(checkout(id) + '/documents/ticket/escpos', 'GET');
-      await sendToPrinter(await ticket.blob(), token);
-    },
+    printers: () => json(printers, '/printers'),
+    /** Ticket de la vente envoyé à l'imprimante choisie ; les suivants sont des duplicatas. */
+    printTicket: (id: string, printerId: string) =>
+      json(printJob, checkout(id) + '/print', 'POST', { printerId }),
     queue: (id: string, type: DocumentType, recipientEmail?: string) =>
       json(delivery, document(id, type) + '/email', 'POST', { recipientEmail }),
     recent: () => json(page(saleSummary), '/checkouts'),
     removeLine: (id: string, code: string) =>
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
+    revokePrinter: async (id: string) => {
+      await response('/printers/' + encodeURIComponent(id), 'DELETE');
+    },
     scale: (onReading: (reading: ScaleReading) => void, signal: AbortSignal) =>
       readScale(onReading, signal, token),
     scanArticle: (gencod: string) => json(article, '/articles/scan', 'POST', { gencod }),

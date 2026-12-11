@@ -5,6 +5,8 @@ import type {
   DocumentType,
   LoyaltyInput,
   PaymentInput,
+  Printer,
+  PrintJob,
   SaleSummary,
 } from '@checkoff/contracts';
 
@@ -224,28 +226,69 @@ export function DocumentsPanel({
   deliveries,
   hasCard,
   invoiceIssued,
+  onChoosePrinter,
   onDownload,
   onEmail,
   onPrint,
   onToggleInvoice,
+  printers,
+  printJob,
   showBillingForm,
+  stationPrinter,
 }: Readonly<{
   action?: null | RegisterAction;
   busy: boolean;
   deliveries: Deliveries;
   hasCard: boolean;
   invoiceIssued: boolean;
+  onChoosePrinter: (id: string) => void;
   onDownload: (type: DocumentType) => void;
   onEmail: (type: DocumentType) => void;
   onPrint: () => void;
   onToggleInvoice: () => void;
+  printers: readonly Printer[];
+  printJob: null | PrintJob;
   showBillingForm: boolean;
+  stationPrinter: string;
 }>) {
+  const station = printers.find((item) => item.id === stationPrinter);
+  const waiting = printJob?.state === 'pending' || printJob?.state === 'sent';
   return (
     <div className="actions">
-      <button aria-busy={action === 'print'} disabled={busy} onClick={onPrint}>
-        Imprimer le ticket
-      </button>
+      {printers.length > 0 && (
+        <>
+          {/* Un poste, une imprimante : le choix reste dans ce navigateur. */}
+          {(printers.length > 1 || !station) && (
+            <label className="field">
+              Imprimante de ce poste
+              <select
+                disabled={busy}
+                onChange={(event) => {
+                  onChoosePrinter(event.target.value);
+                }}
+                value={station?.id ?? ''}
+              >
+                <option disabled value="">
+                  Choisir…
+                </option>
+                {printers.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                    {item.online ? '' : ' (hors ligne)'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button
+            aria-busy={action === 'print' || waiting}
+            disabled={busy || !station || waiting}
+            onClick={onPrint}
+          >
+            {printJob ? 'Réimprimer (duplicata)' : 'Imprimer le ticket'}
+          </button>
+        </>
+      )}
       <button
         aria-busy={action === 'download:ticket'}
         disabled={busy}
