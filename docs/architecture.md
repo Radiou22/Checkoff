@@ -29,7 +29,7 @@ flowchart LR
 
 L’API est la seule application exposée par Caddy. Elle porte le panier, les totaux et la TVA, la coordination de l’encaissement, le règlement en espèces et Swagger.
 
-L’authentification se fait à la passerelle. Pour chaque route `/api/*` sauf la connexion, Caddy fait vérifier le jeton Bearer par le service users (`forward_auth`). Un refus `401` est renvoyé tel quel au client. Sinon, Caddy transmet à l’API l’acteur (en-tête `x-checkoff-actor`) avec le secret interne. Caddy retire d’abord ces deux en-têtes de la requête du client, qui ne peut donc pas les forger. L’API n’accepte l’acteur qu’accompagné du secret, puis applique le rôle des routes d’administration. Elle appelle les microservices en HTTP sur le réseau Docker, avec l’en-tête `x-checkoff-internal` qui porte `INTERNAL_TOKEN`. Chaque microservice refuse un appel sans ce secret et n’expose sans jeton que `GET /health`. Les mails restent asynchrones : l’API inscrit la demande, le job runner la publie dans BullMQ et demande l’envoi au service receipt, qui rend le PDF et l’envoie par SMTP.
+L’authentification se fait à la passerelle. Pour chaque route `/api/*` sauf la connexion, Caddy fait vérifier le jeton Bearer par le service users (`forward_auth`). Un refus `401` est renvoyé tel quel au client. Sinon, Caddy transmet à l’API l’acteur (en-tête `x-checkoff-actor`) avec le secret interne. Caddy retire d’abord ces deux en-têtes de la requête du client, qui ne peut donc pas les forger. L’API n’accepte l’acteur qu’accompagné du secret, puis vérifie que le rôle de l’acteur a la permission demandée par la route (voir [Rôles et permissions](#rôles-et-permissions)). Elle appelle les microservices en HTTP sur le réseau Docker, avec l’en-tête `x-checkoff-internal` qui porte `INTERNAL_TOKEN`. Chaque microservice refuse un appel sans ce secret et n’expose sans jeton que `GET /health`. Les mails restent asynchrones : l’API inscrit la demande, le job runner la publie dans BullMQ et demande l’envoi au service receipt, qui rend le PDF et l’envoie par SMTP.
 
 | Application       | Responsabilité                                                                                                                                          | Tables possédées                                                                                  |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -45,6 +45,27 @@ L’authentification se fait à la passerelle. Pour chaque route `/api/*` sauf l
 Toutes les applications partagent la base PostgreSQL principale ; chacune n’y lit et n’écrit que ses tables. Au démarrage, chaque service applique les migrations manquantes sous le même verrou consultatif : une seule instance les exécute, même quand tous les réplicas démarrent ensemble.
 
 Les contrats Zod et les calculs en centimes sont dans `packages/contracts`. Les outils des tests d’intégration sont dans `packages/testing`. Les transactions PostgreSQL et les contrats de travail du runner sont dans `packages/infra`. Le socle commun des microservices (garde interne, client HTTP, enveloppe d’erreur, `/health`, migrations) est dans `packages/service`. Les configurations TypeScript strictes et ESLint flat sont partagées dans `packages/tsconfig` et `packages/eslint`.
+
+## Rôles et permissions
+
+Chaque compte a l’un des huit rôles du magasin. Le contrat partagé `rolePermissions` (`@checkoff/contracts`) donne à chaque rôle une liste de permissions. L’API, avec `@Requires(...)` sur les routes, et le front, pour les pages affichées, lisent la même table. Une route refusée répond `403 permission_required`.
+
+| Permission        | Ouvre                                                               | Patron | Gérant | Chef de caisse | Caissier | Chef de rayon | Gestionnaire des stocks | Accueil | Comptable |
+| ----------------- | ------------------------------------------------------------------- | :----: | :----: | :------------: | :------: | :-----------: | :---------------------: | :-----: | :-------: |
+| `sales:sell`      | Caisse : vente, pesée, paiement, facture, clôture de sa caisse      |   ✅   |   ✅   |       ✅       |    ✅    |               |                         |         |           |
+| `sales:read_all`  | Ventes de toutes les caisses, tickets et factures (page **Ventes**) |   ✅   |   ✅   |       ✅       |          |               |                         |   ✅    |    ✅     |
+| `reports:read`    | Rapports de clôture (`/api/reports/closing`)                        |   ✅   |   ✅   |       ✅       |          |               |                         |         |    ✅     |
+| `articles:write`  | Base articles : création, modification, import, suppression         |   ✅   |   ✅   |                |          |      ✅       |                         |         |           |
+| `stock:write`     | Correction du stock                                                 |   ✅   |   ✅   |                |          |      ✅       |           ✅            |         |           |
+| `loyalty:create`  | Création d’une carte de fidélité et de son PDF                      |   ✅   |   ✅   |       ✅       |    ✅    |               |                         |   ✅    |           |
+| `loyalty:manage`  | Page **Cartes de fidélité** : recherche, modification, suppression  |   ✅   |   ✅   |       ✅       |          |               |                         |   ✅    |           |
+| `accounts:manage` | Page **Comptes**                                                    |   ✅   |   ✅   |                |          |               |                         |         |           |
+| `store:write`     | Fiche magasin (page **Paramètres**)                                 |   ✅   |        |                |          |               |                         |         |           |
+
+- **Consultation.** Tout compte connecté lit le catalogue et le stock.
+- **Ventes visibles.** Sans `sales:read_all`, un compte ne voit que ses propres ventes et le suivi de leurs envois.
+- **Hiérarchie des comptes.** Le patron (`admin`) gère tous les comptes. Le gérant gère ceux des employés, mais pas ceux du patron ni des gérants : il ne peut ni les modifier ni attribuer ces deux rôles (`403 role_not_assignable`). Personne ne désactive son propre compte ni ne change son rôle. Le compte du patron principal (`built_in`) reste patron et actif, et au moins un patron actif reste toujours dans le magasin.
+- **Front.** Chaque rôle ne voit que ses pages, et la première est son accueil : la caisse pour un vendeur, **Ventes** pour l’accueil et le comptable, **Base articles** pour le chef de rayon, **Stock** pour le gestionnaire des stocks. Un vendeur termine sa session en clôturant sa caisse ; les autres rôles ont un bouton **Se déconnecter**.
 
 ## Données et concurrence
 
@@ -97,10 +118,10 @@ Chaque caisse a aussi son propre rapport. Le bouton « Clôturer la caisse » ap
 
 `GET /api/events` ouvre un flux Server-Sent Events (`text/event-stream`), protégé comme les autres routes par le jeton Bearer vérifié à la passerelle. Le front le lit avec `fetch` plutôt qu’`EventSource`, pour garder le jeton dans l’en-tête `Authorization` et non dans l’URL. Un seul flux est ouvert par session et partagé par les écrans.
 
-| Évènement  | Publié par                                                                               | Reçu par                                       | Effet dans la caisse                                                                                    |
-| ---------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `delivery` | Le job runner, après l’enregistrement de l’envoi, de l’échec ou d’une nouvelle tentative | Le caissier de la vente et les administrateurs | Le ticket ou la facture passe à « envoyé » (ou affiche l’erreur) sans cliquer sur « Vérifier l’envoi ». |
-| `stock`    | Le service stock, après une correction ou la sortie des articles d’une vente             | Toutes les sessions                            | La page Stock affiche la nouvelle quantité ; le formulaire ouvert repart de cette valeur.               |
+| Évènement  | Publié par                                                                               | Reçu par                                                          | Effet dans la caisse                                                                                    |
+| ---------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `delivery` | Le job runner, après l’enregistrement de l’envoi, de l’échec ou d’une nouvelle tentative | Le caissier de la vente et les rôles qui voient toutes les ventes | Le ticket ou la facture passe à « envoyé » (ou affiche l’erreur) sans cliquer sur « Vérifier l’envoi ». |
+| `stock`    | Le service stock, après une correction ou la sortie des articles d’une vente             | Toutes les sessions                                               | La page Stock affiche la nouvelle quantité ; le formulaire ouvert repart de cette valeur.               |
 
 Les services publient sur le canal Redis `checkoff:events` après la validation de leur transaction, pour qu’aucun client ne voie un état annulé. Chaque réplica de l’API garde une connexion Redis abonnée et relaie chaque message, validé par le contrat Zod `publishedEvent`, aux flux ouverts chez lui : un client reçoit tous les évènements quel que soit le réplica qui l’a servi. Une publication qui échoue (Redis indisponible) n’annule ni l’envoi ni le mouvement de stock : l’état reste lisible par `GET`, et la caisse garde le bouton « Vérifier l’envoi ».
 
@@ -111,7 +132,8 @@ L’API envoie un commentaire toutes les 25 secondes (`EVENTS_HEARTBEAT_MS`) pou
 Un article vendu au poids ouvre le panneau **Pesée** à la caisse. Le poids vient de la balance trackpad (`tools/trackpad-scale`), un petit service C# (.NET 11, ASP.NET) lancé sur le Mac de la caisse, à côté de Docker. Il lit la pression du trackpad Force Touch par le framework privé `MultitouchSupport` de macOS, avec la disposition de données d’OpenMultitouchSupport (licence MIT), et la diffuse en grammes, comme le fait le projet TrackWeight.
 
 - **Flux.** `GET /scale/events` est un flux Server-Sent Events : poids moyen sur les 20 dernières mesures, stabilité et présence d’un doigt, cinq fois par seconde. Le service n’écoute que sur `127.0.0.1:5899`.
-- **Passerelle.** Caddy relaie `/scale/*` vers `host.docker.internal:5899` (`CHECKOFF_SCALE_UPSTREAM`) après la même vérification du jeton que pour l’API : la caisse lit la balance sur sa propre origine HTTPS, sans contenu mixte ni CORS, et une session fermée ne la lit plus.
+- **Lecture directe.** Le navigateur de la caisse lit `http://127.0.0.1:5899/scale/events` sur son propre poste, sans passer par la passerelle : la pesée marche aussi quand Checkoff est servi en ligne, et c’est le trackpad de la personne connectée qui est lu. Le jeton de session n’est jamais envoyé à la balance. Elle n’accepte que les sites de caisse listés dans `SCALE_ORIGINS` (CORS, et `Access-Control-Allow-Private-Network` pour l’accès d’un site public à l’adresse locale) ; les autres reçoivent 403.
+- **Poste sans Mac.** À l’ouverture de la caisse, le front regarde si le poste est un Mac (agent utilisateur macOS sans écran tactile, ce qui exclut l’iPad). Sinon, il ne tente pas de lire la balance et ne propose que la saisie du poids en grammes.
 - **Pesée en deux temps.** Le trackpad ne mesure rien sans un doigt posé. Le premier appui sur Entrée pèse le doigt seul, le second le doigt et l’aliment : la caisse retient la différence. Il n’y a ni tare ni étalonnage à gérer.
 - **Sans balance.** Si le service n’est pas lancé, la caisse l’indique, retente toutes les 3 secondes et propose la saisie du poids à la main.
 

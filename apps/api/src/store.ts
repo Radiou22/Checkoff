@@ -9,7 +9,7 @@ import { DomainError, storeLogoMaxBytes } from '@checkoff/contracts';
 import type { Queryable, SellerSnapshot } from '@checkoff/infra';
 import { Database } from '@checkoff/infra';
 
-import { Admin } from './auth.js';
+import { Requires } from './auth.js';
 import { ErrorDto, StoreProfileDto, StoreUpdateDto } from './dtos.js';
 
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -105,11 +105,11 @@ export class StoreService implements OnModuleInit {
   }
 }
 
-@Admin()
 @ApiBearerAuth()
 @ApiForbiddenResponse({ type: ErrorDto })
 @ApiTags('Magasin')
 @Controller('api/store')
+@Requires('store:write')
 export class StoreController {
   constructor(private readonly store: StoreService) {}
 

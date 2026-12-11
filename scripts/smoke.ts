@@ -136,7 +136,7 @@ const product = {
 };
 assert.equal(
   errorEnvelope.parse(await data('/api/articles', 'POST', product, 403, cashierToken)).error.code,
-  'admin_required',
+  'permission_required',
 );
 await data('/api/articles', 'POST', product, 201);
 assert.equal(article.parse(await data('/api/articles/' + gencod)).unitPriceCents, 1199);

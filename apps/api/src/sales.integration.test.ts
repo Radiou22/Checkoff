@@ -173,11 +173,11 @@ describe('panier', () => {
       api.request(cardPath, { body: { ...identity, email }, method: 'PATCH', token });
 
     expect(await errorCode(await api.request('/api/loyalty-cards', { token: cashier }))).toBe(
-      'admin_required',
+      'permission_required',
     );
-    expect(await errorCode(await patch(cashier))).toBe('admin_required');
+    expect(await errorCode(await patch(cashier))).toBe('permission_required');
     const forbidden = await api.request(cardPath, { method: 'DELETE', token: cashier });
-    expect(await errorCode(forbidden)).toBe('admin_required');
+    expect(await errorCode(forbidden)).toBe('permission_required');
 
     await cardCode('adresse-prise@example.test');
     expect(await errorCode(await patch(admin, 'ADRESSE-PRISE@example.test'))).toBe(

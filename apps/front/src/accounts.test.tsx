@@ -61,11 +61,12 @@ function serve(initial: User[]) {
   return calls;
 }
 
-function renderPage(currentUserId = owner.id) {
+function renderPage(currentUserId = owner.id, currentRole: User['role'] = 'admin') {
   const onExpired = vi.fn();
   render(
     <AccountsPage
       api={checkoutApi('test-token')}
+      currentRole={currentRole}
       currentUserId={currentUserId}
       onExpired={onExpired}
     />,
@@ -78,7 +79,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('crée un caissier puis le passe administrateur sans renvoyer les champs inchangés', async () => {
+it('crée un caissier puis le passe chef de caisse sans renvoyer les champs inchangés', async () => {
   const calls = serve([owner]);
   renderPage();
 
@@ -103,19 +104,21 @@ it('crée un caissier puis le passe administrateur sans renvoyer les champs inch
     'Aucune modification à enregistrer.',
   );
 
-  const role = screen.getByRole('group', { name: 'Rôle' });
-  fireEvent.click(within(role).getByRole('button', { name: 'Administrateur' }));
+  const role = screen.getByLabelText<HTMLSelectElement>('Rôle');
+  expect([...role.options].map((option) => option.text)).toHaveLength(8);
+  fireEvent.change(role, { target: { value: 'head_cashier' } });
+  expect(screen.getByText(/voit les ventes de toutes les caisses/u)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
 
   await waitFor(() => {
     expect(calls.at(-1)).toEqual({
-      body: { role: 'admin' },
+      body: { role: 'head_cashier' },
       method: 'PATCH',
       path: `/api/users/${cashier.id}`,
     });
   });
   const list = screen.getByRole('region', { name: 'Liste des comptes' });
-  expect(await within(list).findByText('Administrateur')).toBeTruthy();
+  expect(await within(list).findByText('Chef de caisse')).toBeTruthy();
 });
 
 it('protège le compte principal et supprime un autre compte après confirmation', async () => {
@@ -123,10 +126,9 @@ it('protège le compte principal et supprime un autre compte après confirmation
   renderPage();
 
   fireEvent.click(await screen.findByRole('button', { name: /^admin/u }));
-  expect(screen.getByText(/Compte administrateur principal/u)).toBeTruthy();
+  expect(screen.getByText(/Compte du patron principal/u)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Supprimer le compte' })).toBeNull();
-  const role = screen.getByRole('group', { name: 'Rôle' });
-  expect(within(role).getByRole('button', { name: 'Caissier' })).toHaveProperty('disabled', true);
+  expect(screen.getByLabelText('Rôle')).toHaveProperty('disabled', true);
 
   fireEvent.click(screen.getByRole('button', { name: /^caisse\.un/u }));
   fireEvent.click(screen.getByRole('button', { name: 'Supprimer le compte' }));
@@ -154,4 +156,28 @@ it('déconnecte l’administrateur qui change son propre mot de passe', async ()
   await waitFor(() => {
     expect(onExpired).toHaveBeenCalledWith('Tes identifiants ont changé : reconnecte-toi.');
   });
+});
+
+it('laisse le gérant gérer les employés mais pas le patron', async () => {
+  const manager: User = {
+    ...cashier,
+    id: '7d1f5ad6-2f4c-4b39-9d6f-2d1a1b9a0c03',
+    role: 'manager',
+    username: 'gerant',
+  };
+  serve([owner, manager, cashier]);
+  renderPage(manager.id, 'manager');
+
+  fireEvent.click(await screen.findByRole('button', { name: /^admin/u }));
+  expect(screen.getByText(/seul le patron peut le modifier/u)).toBeTruthy();
+  expect(screen.getByLabelText('Nom d’utilisateur')).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'Enregistrer' })).toHaveProperty('disabled', true);
+  expect(screen.queryByRole('button', { name: 'Supprimer le compte' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: /^caisse\.un/u }));
+  const role = screen.getByLabelText<HTMLSelectElement>('Rôle');
+  expect(role.disabled).toBe(false);
+  expect([...role.options].map((option) => option.value)).not.toContain('admin');
+  expect([...role.options].map((option) => option.value)).not.toContain('manager');
+  expect(screen.getByRole('button', { name: 'Supprimer le compte' })).toBeTruthy();
 });

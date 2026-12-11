@@ -29,6 +29,10 @@ Dans la caisse, active **Caméra**, autorise son accès et place le code-barres 
 
 Pour scanner un autre exemplaire du même article, retire le code-barres du cadre environ une seconde avant de le présenter à nouveau. Sur un autre appareil du réseau, le navigateur doit faire confiance au certificat HTTPS de la caisse pour accéder à sa caméra.
 
+### Rôles du magasin
+
+Dans **Comptes**, le patron (le compte `ADMIN_USERNAME`) attribue à chaque compte l’un des huit rôles : patron, gérant, chef de caisse, caissier, chef de rayon, gestionnaire des stocks, accueil ou comptable. Chaque rôle ne voit que ses pages. Le gérant gère les comptes des employés. Voir [Rôles et permissions](docs/architecture.md#rôles-et-permissions).
+
 ### Vente au poids et balance trackpad
 
 Dans **Base articles**, cocher **Vendu au poids** : le prix saisi est au kilo et le stock est en grammes. À la caisse, choisir ou scanner l’article ouvre le panneau **Pesée** à la place du pavé numérique. Sur un Mac à trackpad Force Touch, lancer la balance avec .NET 11 :
@@ -37,7 +41,11 @@ Dans **Base articles**, cocher **Vendu au poids** : le prix saisi est au kilo et
 dotnet run -c Release --project tools/trackpad-scale
 ```
 
-Poser un doigt légèrement sur le trackpad et appuyer sur Entrée, puis poser l’aliment en gardant le doigt et appuyer de nouveau sur Entrée : la caisse ajoute le poids de l’aliment seul. Sans la balance, saisir le poids en grammes (`742`) ou en kilos (`0,742`). Voir [l’architecture](docs/architecture.md#balance-trackpad).
+Poser un doigt légèrement sur le trackpad et appuyer sur Entrée, puis poser l’aliment en gardant le doigt et appuyer de nouveau sur Entrée : la caisse ajoute le poids de l’aliment seul. Sans la balance, saisir le poids en grammes (`742`) ou en kilos (`0,742`). Sur un poste qui n’est pas un Mac, la caisse ne propose que le poids en grammes. Voir [l’architecture](docs/architecture.md#balance-trackpad).
+
+## Mise en ligne
+
+Grégory David n’a pas mis son VPS à disposition du projet. Checkoff se met donc en ligne sur une VM gratuite (Oracle Cloud Always Free ou crédit DigitalOcean du GitHub Student Pack), avec le même `docker-compose.yml`, ou se montre par un Cloudflare Tunnel depuis un Mac de l’équipe. La pesée sur trackpad marche aussi en ligne : la caisse lit la balance sur le Mac de la personne connectée, lancée avec `SCALE_ORIGINS=https://<site de la caisse>`. Toutes les étapes sont dans [la mise en ligne](docs/mise-en-ligne.md).
 
 ## Développer et vérifier
 

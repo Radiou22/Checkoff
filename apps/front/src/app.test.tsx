@@ -701,8 +701,9 @@ it('pèse un article vendu au poids en deux appuis sur Entrée et l’ajoute au 
         items: [{ available: 5000, gencod: apples.gencod, onHand: 5000, reserved: 0 }],
         nextAfter: null,
       });
-    if (path === '/scale/events') {
-      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer checkout-jwt');
+    if (path === 'http://127.0.0.1:5899/scale/events') {
+      // Balance lue sur le Mac de la caisse : le jeton de session n'y part jamais.
+      expect(new Headers(init?.headers).get('authorization')).toBeNull();
       return new Response(scale.readable, { headers: { 'content-type': 'text/event-stream' } });
     }
     if (path === `/api/checkouts/${saleId}/lines/${apples.gencod}`) {
@@ -717,6 +718,9 @@ it('pèse un article vendu au poids en deux appuis sur Entrée et l’ajoute au 
     throw new Error('Unexpected request: ' + method + ' ' + path);
   });
   vi.stubGlobal('fetch', request);
+  vi.spyOn(globalThis.navigator, 'userAgent', 'get').mockReturnValue(
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+  );
   render(<App />);
   signIn();
 
