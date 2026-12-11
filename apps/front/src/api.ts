@@ -2,12 +2,12 @@ import type { z } from 'zod';
 
 import type {
   ArticleCreate,
+  ArticlePatch,
   BillingDetails,
   DocumentType,
   LiveEvent,
   LoyaltyInput,
   PaymentInput,
-  PricedArticle,
   ScaleReading,
   StoreUpdate,
   UserInput,
@@ -275,7 +275,7 @@ export function checkoutApi(token: string) {
     stock: (gencod: string) => json(stock, '/stock/' + encodeURIComponent(gencod)),
     store: () => json(storeProfile, '/store'),
     updateAccount: (id: string, changes: UserUpdate) => json(user, account(id), 'PATCH', changes),
-    updateArticle: (gencod: string, input: Partial<Omit<PricedArticle, 'gencod'>>) =>
+    updateArticle: (gencod: string, input: ArticlePatch) =>
       json(article, '/articles/' + encodeURIComponent(gencod), 'PATCH', input),
     updateCard: (code: string, input: LoyaltyInput) =>
       json(loyaltyCard, card(code), 'PATCH', input),

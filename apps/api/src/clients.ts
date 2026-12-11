@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
-import type { ArticleCreate, PricedArticle, User, UserUpdate } from '@checkoff/contracts';
+import type { ArticleCreate, ArticlePatch, User, UserUpdate } from '@checkoff/contracts';
 import {
   article,
   articlePreview,
@@ -95,7 +95,7 @@ export class ArticlesClient {
     });
   }
 
-  update(gencod: string, patch: Partial<Omit<PricedArticle, 'gencod'>>) {
+  update(gencod: string, patch: ArticlePatch) {
     return this.client.call(article, `/internal/articles/${gencod}`, {
       body: patch,
       method: 'PATCH',

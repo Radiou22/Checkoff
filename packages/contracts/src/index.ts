@@ -150,7 +150,24 @@ export const articleCreate = pricedArticle.extend({
   useOpenFoodFacts: z.literal(true).optional(),
 });
 
-export const articlePatch = articleFields.partial();
+/** Fiche telle que l'écran l'a affichée : une modification faite entre-temps est refusée (409). */
+export const articleSnapshot = z.strictObject({
+  brand: name,
+  category: name,
+  name,
+  soldByWeight: z.boolean(),
+  unitPriceCents: articleFields.shape.unitPriceCents.nullable(),
+  vatRateBps: articleFields.shape.vatRateBps.nullable(),
+});
+
+/**
+ * Modification d'une fiche. `expected` reprend la fiche affichée lors de la saisie : si quelqu'un
+ * l'a modifiée entre-temps, rien n'est enregistré (409 article_changed). Sans `expected`, la
+ * modification s'applique telle quelle (clients qui ne gardent pas la fiche, scripts).
+ */
+export const articlePatch = articleFields
+  .partial()
+  .extend({ expected: articleSnapshot.optional() });
 
 export const importArticle = z.strictObject({ gencod });
 
@@ -498,6 +515,10 @@ export type PaymentInput = z.infer<typeof paymentInput>;
 export type PublishedEvent = z.infer<typeof publishedEvent>;
 
 export type PricedArticle = z.infer<typeof pricedArticle>;
+
+export type ArticlePatch = z.infer<typeof articlePatch>;
+
+export type ArticleSnapshot = z.infer<typeof articleSnapshot>;
 
 export type Receipt = z.infer<typeof receipt>;
 

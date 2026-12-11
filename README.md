@@ -58,7 +58,10 @@ pnpm format:check
 pnpm test:services
 pnpm coverage
 NODE_EXTRA_CA_CERTS=/tmp/checkoff-ca.crt pnpm smoke
+NODE_EXTRA_CA_CERTS=/tmp/checkoff-ca.crt pnpm test:concurrency
 ```
+
+`pnpm test:concurrency` charge la stack lancée : des dizaines d’encaissements simultanés sur les deux réplicas API, puis l’arrêt d’une réplique en pleine charge. Il relit ensuite PostgreSQL pour vérifier que stock, ventes et paiements restent cohérents (voir [l’architecture](docs/architecture.md)).
 
 `pnpm test:services` démarre `docker-compose.test.yml` : PostgreSQL, Redis et Mailpit en mémoire, sur des ports dédiés. Les tests d’intégration démarrent les vraies applications Nest sur ces services, chacune avec sa propre base : chaque microservice seul, et l’API avec les vrais services users, articles, stock et payment. Le paquet `@checkoff/testing` regroupe la remise à zéro des bases et un faux service PDF ; `@checkoff/service/testing` démarre un microservice sur un port libre. `pnpm test:services:stop` arrête ces services.
 

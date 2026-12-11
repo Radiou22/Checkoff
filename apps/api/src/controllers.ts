@@ -334,7 +334,12 @@ export class CatalogController {
     return this.stocks.find(gencod);
   }
 
+  @ApiConflictResponse({ type: ErrorDto })
   @ApiOkResponse({ type: ArticleDto })
+  @ApiOperation({
+    description:
+      'expected reprend la fiche affichée lors de la saisie. Si quelqu’un l’a modifiée entre-temps, la requête est refusée avec 409 article_changed et rien n’est enregistré.',
+  })
   @Patch('articles/:gencod')
   @Requires('articles:write')
   update(@Param() { gencod }: GencodParam, @Body() patch: ArticlePatchDto) {

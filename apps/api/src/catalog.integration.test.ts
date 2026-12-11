@@ -76,6 +76,41 @@ describe('catalogue', () => {
     expect(await errorCode(missing)).toBe('article_not_found');
   });
 
+  it('garde une seule des deux modifications simultanées de la même fiche, sur deux instances', async () => {
+    const shown = {
+      brand: 'Fromagerie',
+      category: 'Produits frais',
+      name: 'Comté',
+      soldByWeight: false,
+      unitPriceCents: 620,
+      vatRateBps: 550,
+    };
+    const edit = (unitPriceCents: number) =>
+      api.request('/api/articles/00012345', {
+        body: { expected: shown, unitPriceCents },
+        method: 'PATCH',
+        token: admin,
+      });
+
+    const results = await Promise.all([edit(700), edit(800)]);
+    const statuses = results.map((response) => response.status).toSorted((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+    const refused = results.find((response) => response.status === 409);
+    expect(await errorCode(refused ?? new Response())).toBe('article_changed');
+    const winner = results.find((response) => response.status === 200);
+    const { unitPriceCents } = (await winner?.json()) as { unitPriceCents: number };
+    const stored = await api.request('/api/articles/00012345', { token: admin });
+    expect(await stored.json()).toMatchObject({ unitPriceCents });
+
+    // Une saisie qui repart de la fiche à jour passe.
+    const retried = await api.request('/api/articles/00012345', {
+      body: { expected: { ...shown, unitPriceCents }, unitPriceCents: 650 },
+      method: 'PATCH',
+      token: admin,
+    });
+    expect(await retried.json()).toMatchObject({ unitPriceCents: 650 });
+  });
+
   it('sérialise deux créations concurrentes avec les formes UPC-A et EAN-13 du même article', async () => {
     const product = {
       brand: 'Maison',
