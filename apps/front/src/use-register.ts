@@ -37,6 +37,9 @@ export type Api = ReturnType<typeof checkoutApi>;
 
 export type Panel = 'history' | 'loyalty' | 'payment' | null;
 
+/** Parcours guidé ouvert dans une fenêtre modale à étapes. */
+export type Dialog = 'card' | DocumentType | null;
+
 export type RegisterAction =
   | 'attachCard'
   | 'camera'
@@ -92,7 +95,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
   const [method, setMethod] = useState<PaymentInput['method']>('cash');
   const [panel, setPanel] = useState<Panel>(null);
   const [recent, setRecent] = useState<SaleSummary[]>([]);
-  const [showInvoice, setShowInvoice] = useState(false);
+  const [dialog, setDialog] = useState<Dialog>(null);
   const [deliveries, setDeliveries] = useState<Partial<Record<DocumentType, Delivery>>>({});
   const [action, setAction] = useState<null | RegisterAction>(null);
   const [notice, setNotice] = useState('');
@@ -250,6 +253,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     }
     setSale(result);
     setPanel(null);
+    setDialog('ticket');
     setNotice(
       result.payment?.changeCents
         ? 'Monnaie à rendre : ' + displayPrice(result.payment.changeCents)
@@ -272,7 +276,7 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     setPanel(null);
     setAmount('');
     setScan('');
-    setShowInvoice(false);
+    setDialog(null);
     setDeliveries({});
     followed.current = {};
   }
@@ -291,6 +295,12 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     amount,
     attachCard: (code: string): void => {
       void run('attachCard', () => linkCard(code, true));
+    },
+    attachCreatedCard: (): void => {
+      void run('attachCard', async () => {
+        await linkCard(createdCardCode, true);
+        setDialog(null);
+      });
     },
     available,
     busy,
@@ -311,6 +321,9 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
     },
     choose: (article: Article): void => {
       void run(`article:${article.gencod}`, () => add(article));
+    },
+    closeDialog: (): void => {
+      setDialog(null);
     },
     closeRegister: (): void => {
       void run('closeRegister', async () => {
@@ -335,9 +348,10 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
         entryRef.current?.focus();
       });
     },
-    download: (type: DocumentType): void => {
-      if (!sale) return;
-      void run(`download:${type}`, async () => {
+    dialog,
+    download: (type: DocumentType): Promise<boolean> => {
+      if (!sale) return Promise.resolve(false);
+      return run(`download:${type}`, async () => {
         downloadPdf(await api.pdf(sale.id, type), `${type}-${sale.id}.pdf`);
       });
     },
@@ -346,12 +360,12 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
         downloadPdf(await api.cardPdf(createdCardCode), `carte-fidelite-${createdCardCode}.pdf`);
       });
     },
-    email: (type: DocumentType): void => {
-      if (!sale) return;
+    email: (type: DocumentType): Promise<boolean> => {
+      if (!sale) return Promise.resolve(false);
       const waiting = deliveries[type]?.status === 'pending';
       // Une nouvelle demande oublie les annonces de la précédente.
       if (!waiting) followed.current[type] = null;
-      void run(`email:${type}`, async () => {
+      return run(`email:${type}`, async () => {
         const request = waiting
           ? api.status(sale.id, type)
           : api.queue(sale.id, type, sale.loyaltyCustomer?.email);
@@ -382,7 +396,6 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       void run('issue', async () => {
         await api.issue(sale.id, body);
         setSale({ ...sale, invoiceIssued: true });
-        setShowInvoice(false);
         setNotice('Facture émise.');
       });
     },
@@ -401,6 +414,13 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
       });
     },
     notice,
+
+    openDialog: (next: Exclude<Dialog, null>): void => {
+      if (next === 'card') setCreatedCardCode('');
+      setError('');
+      setNotice('');
+      setDialog(next);
+    },
 
     openSale: (id: string): void => {
       void run(`sale:${id}`, async () => {
@@ -441,8 +461,6 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
 
     setPanel,
 
-    showBillingForm: showInvoice && !invoiceIssued,
-
     startPayment: (): void => {
       setPanel('payment');
       entryRef.current?.focus();
@@ -459,10 +477,6 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
         setRecent(recentSales.items);
         setPanel('history');
       });
-    },
-
-    toggleInvoice: (): void => {
-      setShowInvoice(!showInvoice);
     },
 
     togglePanel: (next: Exclude<Panel, null>): void => {

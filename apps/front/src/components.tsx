@@ -1,14 +1,7 @@
 import type { SubmitEvent } from 'react';
 import { useState } from 'react';
 
-import type {
-  Article,
-  BillingDetails,
-  LoyaltyCard,
-  LoyaltyInput,
-  PricedArticle,
-  Sale,
-} from '@checkoff/contracts';
+import type { Article, LoyaltyInput, PricedArticle, Sale } from '@checkoff/contracts';
 
 import type { RegisterAction } from './use-register.js';
 
@@ -402,10 +395,14 @@ export function readLoyaltyFields(data: FormData): LoyaltyInput {
   };
 }
 
-export function LoyaltyFields({
+type LoyaltyValues = Partial<
+  Record<'billingAddress' | 'email' | 'firstName' | 'lastName', null | string>
+>;
+
+export function IdentityFields({
   card,
   disabled,
-}: Readonly<{ card?: LoyaltyCard; disabled: boolean }>) {
+}: Readonly<{ card?: LoyaltyValues; disabled: boolean }>) {
   return (
     <>
       <label className="field">
@@ -428,6 +425,16 @@ export function LoyaltyFields({
           required
         />
       </label>
+    </>
+  );
+}
+
+export function ContactFields({
+  card,
+  disabled,
+}: Readonly<{ card?: LoyaltyValues; disabled: boolean }>) {
+  return (
+    <>
       <label className="field">
         E-mail
         <input
@@ -452,38 +459,14 @@ export function LoyaltyFields({
   );
 }
 
-/** Les valeurs proposées viennent de la carte de fidélité ; le caissier peut les corriger. */
-export function BillingForm({
-  busy,
-  defaults,
+export function LoyaltyFields({
+  card,
   disabled,
-  submit,
-}: Readonly<{
-  busy?: boolean;
-  defaults?: Partial<BillingDetails>;
-  disabled: boolean;
-  submit: (input: BillingDetails) => void;
-}>) {
+}: Readonly<{ card?: LoyaltyValues; disabled: boolean }>) {
   return (
-    <form
-      className="inline-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        submit({ address: formText(form, 'address'), name: formText(form, 'name') });
-      }}
-    >
-      <label className="field">
-        Nom du client
-        <input defaultValue={defaults?.name ?? ''} maxLength={120} name="name" required />
-      </label>
-      <label className="field">
-        Adresse postale de facturation
-        <input defaultValue={defaults?.address ?? ''} maxLength={240} name="address" required />
-      </label>
-      <button aria-busy={busy} disabled={disabled}>
-        Émettre la facture
-      </button>
-    </form>
+    <>
+      <IdentityFields card={card} disabled={disabled} />
+      <ContactFields card={card} disabled={disabled} />
+    </>
   );
 }

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import type { Delivery, PaymentInput, PricedArticle, Sale } from '@checkoff/contracts';
@@ -212,11 +212,15 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   });
 
   fireEvent.click(screen.getByRole('button', { name: 'Fidélité' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Créer une carte' }));
   fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: 'Camille' } });
   fireEvent.change(screen.getByLabelText('Nom'), { target: { value: 'Martin' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
   fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'client@example.test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
   expect(await screen.findByRole('button', { name: 'Télécharger la carte' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Terminer' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
 
   function scanCard() {
     fireEvent.change(scanner, { target: { value: '98012345678901234567' } });
@@ -248,23 +252,28 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   fireEvent.click(screen.getByRole('button', { name: 'Entrée' }));
   expect((await screen.findByRole('status')).textContent).toMatch(/Monnaie à rendre.*0,60/u);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Envoyer le ticket' }));
+  // Le ticket est proposé dès la vente encaissée.
+  const ticket = screen.getByRole('dialog', { name: 'Ticket de caisse' });
+  expect(within(ticket).getByText(/Monnaie à rendre/u)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /Envoyer le ticket par e-mail/u }));
   fireEvent.click(await screen.findByRole('button', { name: 'Vérifier l’envoi du ticket' }));
   expect((await screen.findByRole('status')).textContent).toBe('Justificatif envoyé.');
+  fireEvent.click(screen.getByRole('button', { name: 'Terminer' }));
 
   fireEvent.click(screen.getByRole('button', { name: 'Préparer la facture' }));
   expect(screen.queryByRole('button', { name: 'Envoyer la facture' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Télécharger la facture' })).toBeNull();
   const billingName = screen.getByLabelText<HTMLInputElement>('Nom du client');
   expect(billingName.value).toBe('Camille Martin');
+  fireEvent.change(billingName, { target: { value: 'Client Test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
   expect(screen.getByLabelText<HTMLInputElement>('Adresse postale de facturation').value).toBe(
     '12 rue des Lilas, 75011 Paris',
   );
-  fireEvent.change(billingName, { target: { value: 'Client Test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Émettre la facture' }));
   expect((await screen.findByRole('status')).textContent).toBe('Facture émise.');
   expect(calls).toContain('PUT ' + checkout + '/invoice');
-  expect(screen.getByText(/client@example.test/u)).toBeTruthy();
+  expect(screen.getByText('Adresse d’envoi : client@example.test')).toBeTruthy();
   expect(calls).not.toContain('POST ' + checkout + '/documents/invoice/email');
 
   // L'envoi de la facture est confirmé par le flux temps réel, sans nouvelle vérification.
@@ -301,14 +310,16 @@ it('encaisse un article scanné et suit la file du ticket après une erreur de p
   expect(screen.queryByRole('button', { name: 'Vérifier l’envoi de la facture' })).toBeNull();
   expect(screen.getByRole('status').textContent).toBe('Justificatif envoyé.');
   expect(calls).not.toContain('GET ' + checkout + '/documents/invoice/email');
+  fireEvent.click(screen.getByRole('button', { name: 'Terminer' }));
 
   fireEvent.click(screen.getByRole('button', { name: 'Ventes récentes' }));
   fireEvent.click(await screen.findByRole('button', { name: /Encaissée/u }));
   await waitFor(() => {
     expect(screen.queryByRole('region', { name: 'Ventes récentes' })).toBeNull();
   });
-  expect(screen.getByRole('button', { name: 'Télécharger la facture' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Préparer la facture' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Voir la facture' }));
+  expect(screen.getByRole('button', { name: 'Télécharger la facture' })).toBeTruthy();
 });
 
 it('fige la vente après une coupure pendant l’encaissement et la reprend à l’identique', async () => {
@@ -586,6 +597,7 @@ it('permet à un administrateur de gérer les cartes depuis la liste', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Ajouter une carte' }));
   fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: newCard.firstName } });
   fireEvent.change(screen.getByLabelText('Nom'), { target: { value: newCard.lastName } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
   fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'ALEX@example.test' } });
   fireEvent.change(screen.getByLabelText('Adresse de facturation (facultative)'), {
     target: { value: newCard.billingAddress },
@@ -593,6 +605,9 @@ it('permet à un administrateur de gérer les cartes depuis la liste', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Créer la carte' }));
   expect(await screen.findByRole('button', { name: /Alex Dubois/u })).toBeTruthy();
   expect(screen.getByText('Code ' + newCard.code)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Terminer' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Modifier la carte' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Télécharger la carte' })).toBeTruthy();
 });
 

@@ -1,18 +1,9 @@
-import type { SubmitEvent } from 'react';
+import type { DocumentType, PaymentInput, SaleSummary } from '@checkoff/contracts';
 
-import type {
-  Delivery,
-  DocumentType,
-  LoyaltyInput,
-  PaymentInput,
-  SaleSummary,
-} from '@checkoff/contracts';
-
-import { displayPrice, formText, LoyaltyFields, readLoyaltyFields } from './components.js';
+import { displayPrice, formText } from './components.js';
 import type { RegisterAction } from './use-register.js';
 
 type Method = PaymentInput['method'];
-type Deliveries = Partial<Record<DocumentType, Delivery>>;
 
 export function Messages({ error, notice }: Readonly<{ error: string; notice: string }>) {
   return (
@@ -95,40 +86,18 @@ export function PaymentPanel({
 export function LoyaltyPanel({
   action,
   busy,
-  createdCode,
   onAttach,
   onCreate,
-  onDownload,
 }: Readonly<{
   action: null | RegisterAction;
   busy: boolean;
-  createdCode: string;
   onAttach: (code: string) => void;
-  onCreate: (input: LoyaltyInput) => void;
-  onDownload: () => void;
+  /** Ouvre la création guidée d'une carte. */
+  onCreate: () => void;
 }>) {
-  function submit(event: SubmitEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    onCreate(readLoyaltyFields(new FormData(event.currentTarget)));
-  }
-
   return (
     <section aria-label="Carte de fidélité" className="panel subpanel loyalty-panel">
       <h2>Carte de fidélité</h2>
-      <form className="actions inline-form" key={createdCode} onSubmit={submit}>
-        <LoyaltyFields disabled={busy} />
-        <button aria-busy={action === 'createCard'} className="primary" disabled={busy}>
-          Créer la carte
-        </button>
-      </form>
-      {createdCode && (
-        <div className="actions">
-          <span>Code de la carte {createdCode}</span>
-          <button aria-busy={action === 'downloadCard'} disabled={busy} onClick={onDownload}>
-            Télécharger la carte
-          </button>
-        </div>
-      )}
       <form
         className="actions inline-form"
         onSubmit={(event) => {
@@ -142,6 +111,9 @@ export function LoyaltyPanel({
         </label>
         <button aria-busy={action === 'attachCard'} disabled={busy}>
           Associer la carte
+        </button>
+        <button className="primary" disabled={busy} onClick={onCreate} type="button">
+          Créer une carte
         </button>
       </form>
     </section>
@@ -184,106 +156,33 @@ export function HistoryPanel({
   );
 }
 
-const sendLabels: Record<DocumentType, { check: string; send: string }> = {
-  invoice: { check: 'Vérifier l’envoi de la facture', send: 'Envoyer la facture' },
-  ticket: { check: 'Vérifier l’envoi du ticket', send: 'Envoyer le ticket' },
-};
-
-/** Bouton d'envoi par mail : relit le suivi tant que l'envoi est en attente. */
-function SendButton({
-  busy,
-  delivery,
-  hasCard,
-  onEmail,
-  sending,
-  type,
-}: Readonly<{
-  busy: boolean;
-  delivery: Delivery | undefined;
-  hasCard: boolean;
-  onEmail: (type: DocumentType) => void;
-  sending: boolean;
-  type: DocumentType;
-}>) {
-  return (
-    <button
-      aria-busy={sending}
-      disabled={busy || !hasCard || delivery?.status === 'sent'}
-      onClick={() => {
-        onEmail(type);
-      }}
-    >
-      {delivery?.status === 'pending' ? sendLabels[type].check : sendLabels[type].send}
-    </button>
-  );
-}
-
 export function DocumentsPanel({
-  action,
   busy,
-  deliveries,
-  hasCard,
   invoiceIssued,
-  onDownload,
-  onEmail,
-  onToggleInvoice,
-  showBillingForm,
+  onOpen,
 }: Readonly<{
-  action?: null | RegisterAction;
   busy: boolean;
-  deliveries: Deliveries;
-  hasCard: boolean;
   invoiceIssued: boolean;
-  onDownload: (type: DocumentType) => void;
-  onEmail: (type: DocumentType) => void;
-  onToggleInvoice: () => void;
-  showBillingForm: boolean;
+  onOpen: (type: DocumentType) => void;
 }>) {
   return (
     <div className="actions">
       <button
-        aria-busy={action === 'download:ticket'}
         disabled={busy}
         onClick={() => {
-          onDownload('ticket');
+          onOpen('ticket');
         }}
       >
-        Télécharger le ticket
+        Remettre le ticket
       </button>
-      {!invoiceIssued && (
-        <button aria-expanded={showBillingForm} disabled={busy} onClick={onToggleInvoice}>
-          Préparer la facture
-        </button>
-      )}
-      <SendButton
-        busy={busy}
-        delivery={deliveries.ticket}
-        hasCard={hasCard}
-        onEmail={onEmail}
-        sending={action === 'email:ticket'}
-        type="ticket"
-      />
-      {invoiceIssued && (
-        <>
-          <button
-            aria-busy={action === 'download:invoice'}
-            disabled={busy}
-            onClick={() => {
-              onDownload('invoice');
-            }}
-          >
-            Télécharger la facture
-          </button>
-          <SendButton
-            busy={busy}
-            delivery={deliveries.invoice}
-            hasCard={hasCard}
-            onEmail={onEmail}
-            sending={action === 'email:invoice'}
-            type="invoice"
-          />
-        </>
-      )}
+      <button
+        disabled={busy}
+        onClick={() => {
+          onOpen('invoice');
+        }}
+      >
+        {invoiceIssued ? 'Voir la facture' : 'Préparer la facture'}
+      </button>
     </div>
   );
 }

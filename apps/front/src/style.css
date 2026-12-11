@@ -1011,3 +1011,173 @@ button[aria-busy='true'] {
   gap: 0.5rem 0.75rem;
   align-items: center;
 }
+
+/* Fenêtres modales à étapes, sur le modèle de l'assistant de configuration de macOS. */
+.step-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  overflow: auto;
+  background: transparent;
+}
+.step-dialog {
+  --dialog-radius: 1.25rem;
+
+  display: flex;
+  flex-direction: column;
+  width: min(36rem, 100%);
+  /* Hauteur stable d'une étape à l'autre : les actions restent en bas à droite. */
+  min-height: min(26rem, calc(100dvh - 2rem));
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--dialog-radius);
+  background: var(--surface);
+  box-shadow:
+    0 30px 80px rgb(0 0 0 / 22%),
+    0 4px 16px rgb(0 0 0 / 10%);
+  animation: step-dialog-in 200ms ease-out;
+}
+.step-dialog:focus {
+  outline: none;
+}
+@media (prefers-color-scheme: dark) {
+  /* Un cran plus clair que les panneaux de la page : la fenêtre s'en détache par la luminosité. */
+  .step-dialog {
+    background: var(--surface-subtle);
+    box-shadow:
+      0 30px 80px rgb(0 0 0 / 55%),
+      0 4px 16px rgb(0 0 0 / 35%);
+  }
+  .step-dialog-number {
+    background: var(--control);
+  }
+  .step-dialog-steps [data-state='done'] .step-dialog-number {
+    background: var(--control-active);
+  }
+}
+.step-dialog-header {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.75rem;
+}
+.step-dialog-header .editor-close {
+  margin: -0.5rem -0.5rem 0 auto;
+}
+.step-dialog-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-weight: 650;
+}
+.step-dialog-steps li {
+  display: inline-flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+.step-dialog-number {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 50%;
+  background: var(--surface-subtle);
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+.step-dialog-steps [data-state='done'] .step-dialog-number {
+  color: var(--accent-ink);
+  background: var(--control);
+}
+.step-dialog-steps [aria-current='step'] {
+  color: var(--ink);
+}
+.step-dialog-steps [aria-current='step'] .step-dialog-number {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+.step-dialog-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding-top: 1.5rem;
+  animation: step-dialog-step 180ms ease-out;
+}
+.step-dialog-heading {
+  text-align: center;
+}
+.step-dialog-heading h2 {
+  margin: 0;
+  font-size: 1.5rem;
+  letter-spacing: -0.02em;
+}
+.step-dialog-heading p {
+  margin: 0.4rem 0 0;
+  overflow-wrap: anywhere;
+}
+.step-dialog-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1rem;
+}
+:is(.step-dialog-body > .message, .step-dialog-form > .field, .step-dialog-choices) {
+  align-self: center;
+  width: min(100%, 24rem);
+}
+.step-dialog-choices {
+  display: grid;
+  gap: 0.75rem;
+}
+.step-dialog-choice {
+  display: grid;
+  gap: 0.15rem;
+  justify-items: start;
+  padding: 1rem 1.25rem;
+  border-radius: 0.9rem;
+  text-align: start;
+}
+.step-dialog-choice span {
+  font-weight: 400;
+}
+.step-dialog-choice:disabled strong {
+  color: var(--muted);
+}
+.step-dialog-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  justify-content: flex-end;
+  margin-top: auto;
+  padding-top: 0.75rem;
+}
+
+@keyframes step-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.5rem) scale(0.98);
+  }
+}
+@keyframes step-dialog-step {
+  from {
+    opacity: 0;
+    transform: translateX(0.75rem);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .step-dialog,
+  .step-dialog-body {
+    animation: none;
+  }
+}
