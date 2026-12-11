@@ -39,6 +39,12 @@ export class Migrations implements OnModuleInit {
     await this.db.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(520422)');
       await tx.query('CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY)');
+      // L'adresse de facturation s'appelait 016-loyalty-billing-address avant de céder 016 aux
+      // rôles. Renommer la ligne garde un historique exact, sans rendre le script SQL rejouable.
+      await tx.query(
+        `UPDATE schema_migrations SET name='017-loyalty-billing-address'
+         WHERE name='016-loyalty-billing-address'`,
+      );
 
       for (const migration of migrations) {
         const applied = await tx.query('SELECT 1 FROM schema_migrations WHERE name=$1', [
