@@ -34,6 +34,32 @@ jobs:
               exit 1
             fi
           done
+      # Le code et la documentation ne nomment pas les membres de l'équipe. Seules les lignes
+      # ajoutées par la PR sont lues ; la liste des membres et les comptes rendus de sprint, qui
+      # identifient l'équipe, en sont exclus. Les motifs (ERE, sans casse) sont dans le fichier listé.
+      - name: Références nominatives
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PATTERNS: .github/forbidden-references.txt
+        run: |
+          added=$(
+            git diff --unified=0 --no-color "$BASE...$HEAD" -- . \
+              ":(exclude)$PATTERNS" ':(exclude)docs/organisation.md' ':(exclude)docs/rapports' \
+              | awk '/^\+\+\+ /{ file = substr($0, 7); next } /^\+/{ print file ": " substr($0, 2) }'
+          )
+
+          # grep rend 1 sans correspondance et 2 sur une erreur (fichier de motifs illisible).
+          status=0
+          matches=$(grep -iE -f "$PATTERNS" <<< "$added") || status=$?
+          if [ "$status" -gt 1 ]; then
+            exit "$status"
+          fi
+          if [ "$status" -eq 0 ]; then
+            printf 'Référence nominative interdite :\n%s\n' "$matches" >&2
+            exit 1
+          fi
       - run: npm install --global pnpm@12.15.0
       - run: pnpm install --frozen-lockfile
       # Le lint typé lit les déclarations compilées des paquets du monorepo : build d'abord.
