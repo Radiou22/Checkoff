@@ -177,18 +177,22 @@ async function stream<T>(
  */
 export const scaleUrl = 'http://127.0.0.1:5899/scale/events';
 
-export function readScale(
+export async function readScale(
   onReading: (reading: ScaleReading) => void,
   signal: AbortSignal,
+  token: null | string = null,
 ): Promise<void> {
-  return stream(
-    null,
-    scaleUrl,
-    scaleReading,
-    onReading,
-    signal,
-    'La balance trackpad n’est pas lancée sur ce Mac.',
-  );
+  const unavailable = 'La balance trackpad n’est pas lancée sur ce Mac.';
+  try {
+    await stream(null, scaleUrl, scaleReading, onReading, signal, unavailable);
+  } catch (error) {
+    // Safari refuse qu'une page HTTPS lise http://127.0.0.1. En local seulement, la caisse et la
+    // balance sont sur le même Mac : la passerelle relaie alors la balance. En ligne, ce relais
+    // lirait le trackpad du serveur et non celui de la caisse : il n'est jamais utilisé.
+    const local = ['127.0.0.1', 'localhost'].includes(globalThis.location.hostname);
+    if (!(error instanceof TypeError) || !local || !token || signal.aborted) throw error;
+    await stream(token, '/scale/events', scaleReading, onReading, signal, unavailable);
+  }
 }
 
 /**
@@ -262,7 +266,8 @@ export function checkoutApi(token: string) {
     recent: () => json(page(saleSummary), '/checkouts'),
     removeLine: (id: string, code: string) =>
       json(sale, checkout(id) + '/lines/' + encodeURIComponent(code), 'DELETE'),
-    scale: readScale,
+    scale: (onReading: (reading: ScaleReading) => void, signal: AbortSignal) =>
+      readScale(onReading, signal, token),
     scanArticle: (gencod: string) => json(article, '/articles/scan', 'POST', { gencod }),
     setStock: (gencod: string, onHand: number, expectedOnHand: number) =>
       json(stock, '/stock/' + encodeURIComponent(gencod), 'PUT', { expectedOnHand, onHand }),

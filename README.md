@@ -45,7 +45,7 @@ Poser un doigt légèrement sur le trackpad et appuyer sur Entrée, puis poser l
 
 ## Mise en ligne
 
-Grégory David n’a pas mis son VPS à disposition du projet. Checkoff se met donc en ligne sur une VM gratuite (Oracle Cloud Always Free ou crédit DigitalOcean du GitHub Student Pack), avec le même `docker-compose.yml`, ou se montre par un Cloudflare Tunnel depuis un Mac de l’équipe. La pesée sur trackpad marche aussi en ligne : la caisse lit la balance sur le Mac de la personne connectée, lancée avec `SCALE_ORIGINS=https://<site de la caisse>`. Toutes les étapes sont dans [la mise en ligne](docs/mise-en-ligne.md).
+Checkoff se met en ligne sur une VM gratuite (Oracle Cloud Always Free ou crédit DigitalOcean du GitHub Student Pack), avec le même `docker-compose.yml`. La pesée sur trackpad marche aussi en ligne : la caisse lit la balance sur le Mac de la personne connectée, lancée avec `SCALE_ORIGINS=https://<site de la caisse>`. Toutes les étapes sont dans [la mise en ligne](docs/mise-en-ligne.md).
 
 ## Développer et vérifier
 
