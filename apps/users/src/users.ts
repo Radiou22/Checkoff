@@ -21,10 +21,12 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 
-import type { Actor, User, UserUpdate } from '@checkoff/contracts';
+import type { Actor, DisplayIdentity, User, UserUpdate } from '@checkoff/contracts';
 import {
   actorHeader,
   actor as actorSchema,
+  displayHeader,
+  displayTokenPrefix,
   DomainError,
   loginRequest,
   queryCursor,
@@ -359,6 +361,21 @@ export class UsersService implements OnApplicationBootstrap {
     return actor;
   }
 
+  /** Afficheur client dont le jeton est valide, ni expiré ni révoqué, d'un compte actif. */
+  async verifyDisplay(token: string): Promise<DisplayIdentity> {
+    const {
+      rows: [display],
+    } = await this.db.pool.query<DisplayIdentity>(
+      `SELECT d.id, d.cashier_id AS "cashierId" FROM customer_displays d
+       JOIN accounts a ON a.id = d.cashier_id
+       WHERE d.token_hash=$1 AND d.revoked_at IS NULL AND d.expires_at > now() AND a.active`,
+      [createHash('sha256').update(token).digest()],
+    );
+    if (!display)
+      throw new DomainError(401, 'invalid_display_token', 'Afficheur expiré ou dissocié.');
+    return display;
+  }
+
   private async endSessions(tx: Queryable, accountId: string): Promise<string[]> {
     const { rows } = await tx.query<{ id: string }>(
       'DELETE FROM sessions WHERE account_id=$1 RETURNING id',
@@ -423,10 +440,21 @@ class UsersController {
   @Get('forward-auth')
   async forwardAuth(
     @Headers('authorization') authorization: string | undefined,
+    @Headers('x-forwarded-uri') uri: string | undefined,
     @Res({ passthrough: true }) response: { setHeader(name: string, value: string): void },
   ) {
     const token = /^Bearer ([\w.-]+)$/i.exec(authorization ?? '')?.[1];
     if (!token) throw new DomainError(401, 'auth_required', 'Authentification requise.');
+    // Jeton d'afficheur client (téléphone appairé) : il passe dans son propre en-tête, jamais
+    // comme un acteur. L'API ne lui ouvre que les routes /api/display.
+    if (token.startsWith(displayTokenPrefix)) {
+      // Ni l'API de caisse, ni la balance : seulement l'écran du client.
+      if (!/^\/api\/display(?:[/?]|$)/u.test(uri ?? ''))
+        throw new DomainError(401, 'auth_required', 'Authentification requise.');
+      const display = await this.users.verifyDisplay(token);
+      response.setHeader(displayHeader, Buffer.from(JSON.stringify(display)).toString('base64url'));
+      return display;
+    }
     const actor = await this.users.verify(token);
     response.setHeader(actorHeader, Buffer.from(JSON.stringify(actor)).toString('base64url'));
     return actor;

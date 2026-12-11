@@ -408,7 +408,48 @@ export const delivery = z.object({
  * Évènements temps réel du flux `GET /api/events` (Server-Sent Events) : suivi d'un envoi de
  * justificatif et stock d'un article. Ils sont relayés par Redis pub/sub entre les réplicas.
  */
+/** Préfixe des jetons d'afficheur client, pour les distinguer des sessions à la passerelle. */
+export const displayTokenPrefix = 'ckd_';
+
+/** En-tête posé par la passerelle pour un jeton d'afficheur client, à la place de l'acteur. */
+export const displayHeader = 'x-checkoff-display';
+
+/** Afficheur client reconnu par la passerelle : il suit la caisse de ce caissier. */
+export const displayIdentity = z.object({ cashierId: uuid, id: uuid });
+
+/** Appairage d'un téléphone : le jeton n'est rendu qu'une fois, dans le QR code. */
+export const displayPairing = z.object({ expiresAt: date, id: uuid, token: z.string() });
+
+/**
+ * Ce que voit le client sur son téléphone : les articles et le total, rien d'autre (ni carte de
+ * fidélité, ni coordonnées, ni référence de paiement).
+ */
+export const displayView = z.object({
+  sale: z
+    .object({
+      changeCents: cents.nullable(),
+      id: uuid,
+      itemCount: z.int(),
+      lines: z.array(
+        z.object({
+          gencod,
+          name,
+          quantity: z.int(),
+          soldByWeight: z.boolean(),
+          totalCents: cents,
+          unitPriceCents: cents,
+        }),
+      ),
+      paidAt: date.nullable(),
+      status: z.enum(['open', 'paid']),
+      totalCents: cents,
+    })
+    .nullable(),
+  store: z.string(),
+});
+
 export const liveEvent = z.discriminatedUnion('type', [
+  z.object({ connected: z.boolean(), displayId: uuid, type: z.literal('display') }),
   z.object({ delivery, documentType, saleId: uuid, type: z.literal('delivery') }),
   z.object({ stock, type: z.literal('stock') }),
 ]);
@@ -503,6 +544,12 @@ export type ClosingReportEmail = z.infer<typeof closingReportEmail>;
 export type Delivery = z.infer<typeof delivery>;
 
 export type DocumentType = z.infer<typeof documentType>;
+
+export type DisplayIdentity = z.infer<typeof displayIdentity>;
+
+export type DisplayPairing = z.infer<typeof displayPairing>;
+
+export type DisplayView = z.infer<typeof displayView>;
 
 export type Invoice = z.infer<typeof invoice>;
 

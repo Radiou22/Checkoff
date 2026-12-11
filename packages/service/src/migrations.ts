@@ -22,6 +22,7 @@ export const migrations = [
   '015-account-management',
   '016-store-roles',
   '017-loyalty-billing-address',
+  '019-customer-displays',
 ];
 
 /**

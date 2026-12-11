@@ -20,6 +20,7 @@ import {
   SalesController,
   UsersController,
 } from './controllers.js';
+import { DisplayController, DisplaysController, DisplayService } from './display.js';
 import { EventsController, LiveEvents } from './events.js';
 import { LoyaltyService } from './loyalty.js';
 import { ReportsService } from './reports.js';
@@ -78,6 +79,8 @@ class OperationalController {
     AuthController,
     UsersController,
     CatalogController,
+    DisplayController,
+    DisplaysController,
     EventsController,
     LoyaltyController,
     RegistersController,
@@ -94,6 +97,7 @@ class OperationalController {
     StockClient,
     UsersClient,
     LiveEvents,
+    DisplayService,
     LoyaltyService,
     ReportsService,
     SalesService,

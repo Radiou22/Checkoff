@@ -3,7 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { AddressInfo } from 'node:net';
 
 import { ArticlesModule } from '@checkoff/articles';
-import { actorHeader } from '@checkoff/contracts';
+import { actorHeader, displayHeader } from '@checkoff/contracts';
 import { PaymentModule } from '@checkoff/payment';
 import { internalHeader } from '@checkoff/service';
 import type { TestService as Service } from '@checkoff/service/testing';
@@ -75,10 +75,18 @@ export async function startApi(name: string, redisIndex: number): Promise<TestAp
     const authorization = token ? `Bearer ${token}` : '';
     if (path.startsWith('/api/') && path !== '/api/auth/login') {
       const check = await fetch(`${usersUrl}/internal/forward-auth`, {
-        headers: { authorization, [internalHeader]: testEnvironment.INTERNAL_TOKEN },
+        headers: {
+          authorization,
+          [internalHeader]: testEnvironment.INTERNAL_TOKEN,
+          'x-forwarded-uri': path,
+        },
       });
       if (!check.ok) return check;
-      headers.set(actorHeader, check.headers.get(actorHeader) ?? '');
+      // Un jeton d'afficheur donne un afficheur, une session un acteur : jamais les deux.
+      for (const header of [actorHeader, displayHeader]) {
+        const value = check.headers.get(header);
+        if (value) headers.set(header, value);
+      }
     }
     if (authorization) headers.set('authorization', authorization);
     if (body !== undefined) headers.set('content-type', 'application/json');

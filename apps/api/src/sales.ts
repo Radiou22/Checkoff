@@ -17,6 +17,7 @@ import {
 } from '@checkoff/infra';
 
 import { ArticlesClient, PaymentClient, StockClient } from './clients.js';
+import { DisplayService } from './display.js';
 import { findCard } from './loyalty.js';
 import { StoreService } from './store.js';
 
@@ -74,19 +75,22 @@ export class SalesService {
     private readonly articles: ArticlesClient,
     private readonly payments: PaymentClient,
     private readonly stock: StockClient,
+    private readonly displays: DisplayService,
   ) {}
 
   async create(actor: User): Promise<Sale> {
-    return this.db.transaction(async (tx) => {
-      const {
-        rows: [row],
-      } = await tx.query<{ id: string }>(
-        'INSERT INTO sales (cashier_id) VALUES ($1) RETURNING id',
-        [actor.id],
-      );
-      if (!row) throw new Error('Sale was not created.');
-      return saleDetails(tx, await readSale(tx, row.id, actor));
-    });
+    return this.shown(
+      await this.db.transaction(async (tx) => {
+        const {
+          rows: [row],
+        } = await tx.query<{ id: string }>(
+          'INSERT INTO sales (cashier_id) VALUES ($1) RETURNING id',
+          [actor.id],
+        );
+        if (!row) throw new Error('Sale was not created.');
+        return saleDetails(tx, await readSale(tx, row.id, actor));
+      }),
+    );
   }
 
   async delivery(id: string, type: DocumentType, actor: User) {
@@ -157,7 +161,7 @@ export class SalesService {
       );
     });
     try {
-      return await this.complete(id, input, actor);
+      return await this.shown(await this.complete(id, input, actor));
     } catch (error) {
       if (error instanceof DomainError && settledWithoutEffect.has(error.code)) {
         // Stock insuffisant, au premier essai comme au rejeu : un débit carte a pu être accepté
@@ -207,24 +211,26 @@ export class SalesService {
   }
 
   async linkCard(id: string, code: null | string, actor: User): Promise<Sale> {
-    return this.db.transaction(async (tx) => {
-      const row = await readSale(tx, id, actor, true);
-      open(row);
-      if (code && row.loyaltyId) {
-        throw new DomainError(
-          409,
-          'loyalty_card_already_linked',
-          'Une carte de fidélité est déjà associée à cette vente.',
-        );
-      }
+    return this.shown(
+      await this.db.transaction(async (tx) => {
+        const row = await readSale(tx, id, actor, true);
+        open(row);
+        if (code && row.loyaltyId) {
+          throw new DomainError(
+            409,
+            'loyalty_card_already_linked',
+            'Une carte de fidélité est déjà associée à cette vente.',
+          );
+        }
 
-      const card = code ? await findCard(tx, code) : undefined;
-      if (code && !card)
-        throw new DomainError(404, 'loyalty_card_not_found', 'Carte de fidélité inconnue.');
+        const card = code ? await findCard(tx, code) : undefined;
+        if (code && !card)
+          throw new DomainError(404, 'loyalty_card_not_found', 'Carte de fidélité inconnue.');
 
-      await tx.query('UPDATE sales SET loyalty_id=$2 WHERE id=$1', [id, card?.id ?? null]);
-      return saleDetails(tx, await readSale(tx, id, actor));
-    });
+        await tx.query('UPDATE sales SET loyalty_id=$2 WHERE id=$1', [id, card?.id ?? null]);
+        return saleDetails(tx, await readSale(tx, id, actor));
+      }),
+    );
   }
 
   async list(actor: User, after?: string) {
@@ -254,59 +260,63 @@ export class SalesService {
   }
 
   async removeLine(id: string, gencod: string, actor: User): Promise<Sale> {
-    return this.db.transaction(async (tx) => {
-      const row = await readSale(tx, id, actor, true);
-      open(row);
-      await tx.query('DELETE FROM sale_lines WHERE sale_id=$1 AND gencod=$2', [id, gencod]);
-      return saleDetails(tx, row);
-    });
+    return this.shown(
+      await this.db.transaction(async (tx) => {
+        const row = await readSale(tx, id, actor, true);
+        open(row);
+        await tx.query('DELETE FROM sale_lines WHERE sale_id=$1 AND gencod=$2', [id, gencod]);
+        return saleDetails(tx, row);
+      }),
+    );
   }
 
   async setLine(saleId: string, gencod: string, quantity: number, actor: User): Promise<Sale> {
-    return this.db.transaction(async (tx) => {
-      const row = await readSale(tx, saleId, actor, true);
-      open(row);
-      const lines = await readSaleLines(tx, row.id);
-      const existing = lines.find((line) => line.gencod === gencod);
-      if (!existing && lines.length >= 100)
-        throw new DomainError(400, 'too_many_lines', 'Maximum de 100 lignes.');
-      const product = existing ?? (await this.articles.find(gencod));
-      if (product.unitPriceCents === null || product.vatRateBps === null) {
-        throw new DomainError(
-          409,
-          'article_pricing_required',
-          'Renseigne le prix et la TVA de cet article avant de le vendre.',
-        );
-      }
-      const { totals } = calculate([
-        ...lines.filter((line) => line.gencod !== gencod),
-        {
-          ...product,
-          quantity,
-          unitPriceCents: product.unitPriceCents,
-          vatRateBps: product.vatRateBps,
-        },
-      ]);
-      if (totals.totalCents > 1_000_000_000)
-        throw new DomainError(400, 'checkout_amount', 'Montant du panier trop élevé.');
-      await tx.query(
-        `INSERT INTO sale_lines (sale_id,gencod,name,brand,category,unit_price_cents,vat_rate_bps,quantity,sold_by_weight)
+    return this.shown(
+      await this.db.transaction(async (tx) => {
+        const row = await readSale(tx, saleId, actor, true);
+        open(row);
+        const lines = await readSaleLines(tx, row.id);
+        const existing = lines.find((line) => line.gencod === gencod);
+        if (!existing && lines.length >= 100)
+          throw new DomainError(400, 'too_many_lines', 'Maximum de 100 lignes.');
+        const product = existing ?? (await this.articles.find(gencod));
+        if (product.unitPriceCents === null || product.vatRateBps === null) {
+          throw new DomainError(
+            409,
+            'article_pricing_required',
+            'Renseigne le prix et la TVA de cet article avant de le vendre.',
+          );
+        }
+        const { totals } = calculate([
+          ...lines.filter((line) => line.gencod !== gencod),
+          {
+            ...product,
+            quantity,
+            unitPriceCents: product.unitPriceCents,
+            vatRateBps: product.vatRateBps,
+          },
+        ]);
+        if (totals.totalCents > 1_000_000_000)
+          throw new DomainError(400, 'checkout_amount', 'Montant du panier trop élevé.');
+        await tx.query(
+          `INSERT INTO sale_lines (sale_id,gencod,name,brand,category,unit_price_cents,vat_rate_bps,quantity,sold_by_weight)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
          ON CONFLICT (sale_id,gencod) DO UPDATE SET quantity=excluded.quantity`,
-        [
-          saleId,
-          gencod,
-          product.name,
-          product.brand,
-          product.category,
-          product.unitPriceCents,
-          product.vatRateBps,
-          quantity,
-          product.soldByWeight ?? false,
-        ],
-      );
-      return saleDetails(tx, row);
-    });
+          [
+            saleId,
+            gencod,
+            product.name,
+            product.brand,
+            product.category,
+            product.unitPriceCents,
+            product.vatRateBps,
+            quantity,
+            product.soldByWeight ?? false,
+          ],
+        );
+        return saleDetails(tx, row);
+      }),
+    );
   }
 
   /** Encaissement proprement dit, sur la vente verrouillée et son panier figé. */
@@ -367,5 +377,11 @@ export class SalesService {
     } = await this.payments.pay(saleId, amountCents, input.tenderedCents);
     if (!accepted) throw declined();
     return payment;
+  }
+
+  /** Vente modifiée : l'afficheur client de la caisse se met à jour. */
+  private async shown(sale: Sale): Promise<Sale> {
+    await this.displays.changed(sale.cashierId);
+    return sale;
   }
 }
