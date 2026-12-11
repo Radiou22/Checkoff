@@ -88,13 +88,23 @@ export const documentType = z.enum(['ticket', 'invoice']);
 const date = z.iso.datetime();
 const email = z.email().max(254);
 
-export const login = z.strictObject({ password: z.string().min(1).max(128), username });
+/**
+ * Connexion : tout identifiant ou mot de passe saisi est accepté ici, même vide ou mal formé.
+ * Le service users répond alors `401 invalid_credentials`, le même refus qu'un mauvais mot de
+ * passe : l'erreur ne dépend pas du format saisi et n'indique pas quels comptes peuvent exister.
+ * Seuls un corps illisible, un champ manquant ou une saisie démesurée donnent `400 invalid_input`.
+ */
+export const login = z.strictObject({
+  password: z.string().max(1024),
+  username: z.string().trim().toLowerCase().max(256),
+});
 
 const password = z.string().min(12).max(128);
 
-export const userInput = login.extend({
+export const userInput = z.strictObject({
   password,
   role: role.default('cashier'),
+  username,
 });
 
 /** Modification d'un compte : seuls les champs fournis changent, au moins un est requis. */
