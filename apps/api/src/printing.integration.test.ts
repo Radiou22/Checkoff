@@ -190,7 +190,7 @@ it('marque DUPLICATA un ticket déjà téléchargé et abandonne les tickets tro
   const db = new Database();
   try {
     await db.pool.query(
-      'UPDATE print_jobs SET created_at = now() - interval \'11 minutes\' WHERE id = $1',
+      "UPDATE print_jobs SET created_at = now() - interval '11 minutes' WHERE id = $1",
       [job.id],
     );
   } finally {
