@@ -416,13 +416,16 @@ it('fige la vente après une coupure pendant l’encaissement et la reprend à l
   // Loi AGEC : le ticket est proposé, rien ne part à l'imprimante sans la demande du client.
   expect(printRequests).toEqual([]);
   // Seule imprimante du magasin : c'est celle du poste, sans choix à faire.
-  fireEvent.click(await screen.findByRole('button', { name: 'Imprimer le ticket' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Remettre le ticket' }));
+  expect(screen.queryByLabelText('Imprimante de ce poste')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /^Imprimer le ticket/u }));
   await waitFor(() => {
     expect(screen.getByRole('status').textContent).toBe('Ticket envoyé à l’imprimante Caisse 1.');
   });
   expect(printRequests).toEqual([{ printerId }]);
-  // Le ticket PDF reste le dernier recours, dans la fenêtre de remise du ticket.
-  expect(screen.getByRole('button', { name: 'Remettre le ticket' })).toBeDefined();
+  expect(screen.getByRole('heading', { name: 'Impression en cours' })).toBeDefined();
+  // Le ticket PDF reste le dernier recours.
+  expect(screen.getByRole('button', { name: 'Télécharger le PDF' })).toBeDefined();
 });
 
 it('reprend un panier ouvert et clôture la session', async () => {

@@ -148,15 +148,9 @@ export function Register({
           <h2>Justificatifs</h2>
           {customer && <p>Adresse d’envoi du client&nbsp;: {customer.email}</p>}
           <DocumentsPanel
-            action={action}
             busy={busy}
             invoiceIssued={register.invoiceIssued}
-            onChoosePrinter={register.choosePrinter}
             onOpen={register.openDialog}
-            onPrint={register.print}
-            printers={register.printers}
-            printJob={register.printJob}
-            stationPrinter={register.stationPrinter}
           />
         </section>
       )}
@@ -170,6 +164,14 @@ export function Register({
           onClose={register.closeDialog}
           onDownload={() => register.download('ticket')}
           onEmail={() => register.email('ticket')}
+          printing={{
+            onChoose: register.choosePrinter,
+            onPrint: register.print,
+            printers: register.printers,
+            printing: action === 'print',
+            printJob: register.printJob,
+            stationPrinter: register.stationPrinter,
+          }}
           sending={action === 'email:ticket'}
           totalCents={sale?.totals.totalCents ?? 0}
         />

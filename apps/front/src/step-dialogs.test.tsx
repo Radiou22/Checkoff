@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { Delivery } from '@checkoff/contracts';
+import type { Delivery, Printer, PrintJob } from '@checkoff/contracts';
 
 import { CardDialog } from './card-dialog.js';
 import { InvoiceDialog, TicketDialog } from './document-dialogs.js';
@@ -130,6 +130,79 @@ it('imprime le ticket ou l’envoie, puis passe à l’étape suivante si l’ac
   fireEvent.click(screen.getByRole('button', { name: /Imprimer le ticket/u }));
   expect(await screen.findByText('Ticket prêt à imprimer')).toBeTruthy();
   expect(currentStep()).toBe('Ticket');
+});
+
+it('imprime le ticket sur l’imprimante choisie pour ce poste, puis suit l’impression', async () => {
+  const printers: Printer[] = [
+    {
+      id: '00000000-0000-4000-8000-0000000000e1',
+      lastSeenAt: null,
+      name: 'Caisse 1',
+      online: true,
+    },
+    {
+      id: '00000000-0000-4000-8000-0000000000e2',
+      lastSeenAt: null,
+      name: 'Caisse 2',
+      online: false,
+    },
+  ];
+  const job: PrintJob = {
+    createdAt: '2026-12-11T10:00:00.000Z',
+    error: null,
+    finishedAt: null,
+    id: '00000000-0000-4000-8000-0000000000f1',
+    kind: 'ticket',
+    printerId: '00000000-0000-4000-8000-0000000000e2',
+    saleId: '00000000-0000-4000-8000-0000000000a1',
+    state: 'pending',
+  };
+  const onChoose = vi.fn();
+  const onPrint = vi.fn(() => Promise.resolve(true));
+  const props = {
+    busy: false,
+    delivery: undefined,
+    downloading: false,
+    email: undefined,
+    onClose: vi.fn(),
+    onDownload: vi.fn(() => Promise.resolve(true)),
+    onEmail: vi.fn(() => Promise.resolve(true)),
+    sending: false,
+    totalCents: 240,
+  };
+  const printing = { onChoose, onPrint, printers, printing: false, printJob: null };
+  const { rerender } = render(
+    <TicketDialog {...props} printing={{ ...printing, stationPrinter: '' }} />,
+  );
+
+  const print = () =>
+    screen.getByRole<HTMLButtonElement>('button', { name: /^Imprimer le ticket/u });
+  expect(print().disabled).toBe(true);
+  expect(screen.getByRole('button', { name: /^Télécharger le ticket/u })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Imprimante de ce poste'), {
+    target: { value: printers[1]?.id },
+  });
+  expect(onChoose).toHaveBeenCalledWith(printers[1]?.id);
+
+  rerender(<TicketDialog {...props} printing={{ ...printing, stationPrinter: job.printerId }} />);
+  expect(print().textContent).toContain('Caisse 2 (hors ligne)');
+  fireEvent.click(print());
+  expect(await screen.findByRole('heading', { name: 'Impression en cours' })).toBeTruthy();
+  expect(onPrint).toHaveBeenCalledOnce();
+
+  rerender(
+    <TicketDialog
+      {...props}
+      printing={{
+        ...printing,
+        printJob: { ...job, state: 'failed' },
+        stationPrinter: job.printerId,
+      }}
+    />,
+  );
+  expect(screen.getByRole('heading', { name: 'Échec de l’impression' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Réimprimer (duplicata)' }));
+  expect(onPrint).toHaveBeenCalledTimes(2);
 });
 
 it('émet la facture en deux étapes puis propose son téléchargement et son envoi', () => {

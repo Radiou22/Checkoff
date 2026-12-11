@@ -80,15 +80,7 @@ it('liste les ventes récentes et ouvre celle choisie', () => {
 
 it('ouvre la remise du ticket et la préparation de la facture', () => {
   const onOpen = vi.fn();
-  const props = {
-    busy: false,
-    onChoosePrinter: vi.fn(),
-    onOpen,
-    onPrint: vi.fn(),
-    printers: [],
-    printJob: null,
-    stationPrinter: '',
-  };
+  const props = { busy: false, onOpen };
   const { rerender } = render(<DocumentsPanel {...props} invoiceIssued={false} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Remettre le ticket' }));

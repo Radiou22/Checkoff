@@ -519,13 +519,13 @@ export function useRegister({ api, entryRef, exit, initialSale, live, onArticle 
      * Ticket proposé au client (loi AGEC) : envoyé à l'imprimante du poste à la demande. Le
      * suivi arrive par le temps réel ; le ticket PDF reste le dernier recours.
      */
-    print: (): void => {
-      if (!sale) return;
+    print: (): Promise<boolean> => {
+      if (!sale) return Promise.resolve(false);
       if (!stationPrinter) {
         setError('Choisis l’imprimante de ce poste.');
-        return;
+        return Promise.resolve(false);
       }
-      void run('print', async () => {
+      return run('print', async () => {
         const job = await api.printTicket(sale.id, stationPrinter);
         setPrintJob(job);
         setNotice(printNotice(job, printers));

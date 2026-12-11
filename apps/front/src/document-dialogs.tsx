@@ -1,7 +1,13 @@
 import type { ReactNode, SubmitEvent } from 'react';
 import { useState } from 'react';
 
-import type { BillingDetails, Delivery, DocumentType } from '@checkoff/contracts';
+import type {
+  BillingDetails,
+  Delivery,
+  DocumentType,
+  Printer,
+  PrintJob,
+} from '@checkoff/contracts';
 
 import { displayPrice, formText } from './components.js';
 import { StepDialog, StepFooter } from './step-dialog.js';
@@ -47,11 +53,68 @@ function SendButton({
   );
 }
 
-type Handoff = 'email' | 'print';
+type Handoff = 'email' | 'pdf' | 'printer';
+
+/** Imprimante du poste : la remise du ticket la propose dès qu'une imprimante est déclarée. */
+export interface TicketPrinting {
+  onChoose: (id: string) => void;
+  onPrint: () => Promise<boolean>;
+  printers: readonly Printer[];
+  printing: boolean;
+  printJob: null | PrintJob;
+  stationPrinter: string;
+}
+
+const printTitles: Record<PrintJob['state'], string> = {
+  failed: 'Échec de l’impression',
+  pending: 'Impression en cours',
+  printed: 'Ticket imprimé',
+  sent: 'Impression en cours',
+};
+
+function printerName(printer: Printer): string {
+  return printer.online ? printer.name : `${printer.name} (hors ligne)`;
+}
+
+/** Un poste, une imprimante : le choix reste dans ce navigateur. */
+function PrinterSelect({
+  busy,
+  onChoose,
+  printers,
+  station,
+}: Readonly<{
+  busy: boolean;
+  onChoose: (id: string) => void;
+  printers: readonly Printer[];
+  station: Printer | undefined;
+}>) {
+  return (
+    <label className="field">
+      Imprimante de ce poste
+      <select
+        disabled={busy}
+        onChange={(event) => {
+          onChoose(event.target.value);
+        }}
+        value={station?.id ?? ''}
+      >
+        <option disabled value="">
+          Choisir…
+        </option>
+        {printers.map((item) => (
+          <option key={item.id} value={item.id}>
+            {printerName(item)}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
 
 /**
- * Remise du ticket en deux étapes : le choix entre l'impression et l'envoi par e-mail, puis son
- * résultat. Le choix lance aussitôt l'action ; la fenêtre n'avance que si elle a abouti.
+ * Remise du ticket en deux étapes : le choix entre l'imprimante du poste, le PDF et l'envoi par
+ * e-mail, puis son résultat. Le choix lance aussitôt l'action ; la fenêtre n'avance que si elle a
+ * abouti. Sans imprimante déclarée, le PDF tient lieu d'impression.
  */
 export function TicketDialog({
   busy,
@@ -62,6 +125,7 @@ export function TicketDialog({
   onClose,
   onDownload,
   onEmail,
+  printing,
   sending,
   totalCents,
 }: Readonly<{
@@ -74,11 +138,16 @@ export function TicketDialog({
   onClose: () => void;
   onDownload: () => Promise<boolean>;
   onEmail: () => Promise<boolean>;
+  printing?: TicketPrinting;
   sending: boolean;
   totalCents: number;
 }>) {
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   const hasCard = email !== undefined;
+  const printers = printing?.printers ?? [];
+  const station = printers.find((item) => item.id === printing?.stationPrinter);
+  const job = printing?.printJob ?? null;
+  const waiting = job?.state === 'pending' || job?.state === 'sent';
 
   function download(): void {
     void onDownload();
@@ -88,9 +157,18 @@ export function TicketDialog({
     void onEmail();
   }
 
+  function reprint(): void {
+    void printing?.onPrint();
+  }
+
+  const actions: Record<Handoff, () => Promise<boolean>> = {
+    email: onEmail,
+    pdf: onDownload,
+    printer: () => printing?.onPrint() ?? Promise.resolve(false),
+  };
+
   async function choose(next: Handoff): Promise<void> {
-    const done = next === 'print' ? await onDownload() : await onEmail();
-    if (done) setHandoff(next);
+    if (await actions[next]()) setHandoff(next);
   }
 
   const shared = {
@@ -110,17 +188,54 @@ export function TicketDialog({
         title="Comment remettre le ticket ?"
       >
         <div className="step-dialog-choices">
+          {printing && printers.length > 0 && (
+            <>
+              {(printers.length > 1 || !station) && (
+                <PrinterSelect
+                  busy={busy}
+                  onChoose={printing.onChoose}
+                  printers={printers}
+                  station={station}
+                />
+              )}
+              <button
+                aria-busy={printing.printing || waiting}
+                className="step-dialog-choice"
+                disabled={busy || !station || waiting}
+                onClick={() => {
+                  void choose('printer');
+                }}
+                type="button"
+              >
+                <strong>{job ? 'Réimprimer le ticket (duplicata)' : 'Imprimer le ticket'}</strong>
+                <span className="muted">
+                  {station
+                    ? `Sur l’imprimante ${printerName(station)}.`
+                    : 'Choisis d’abord l’imprimante de ce poste.'}
+                </span>
+              </button>
+            </>
+          )}
           <button
             aria-busy={downloading}
             className="step-dialog-choice"
             disabled={busy}
             onClick={() => {
-              void choose('print');
+              void choose('pdf');
             }}
             type="button"
           >
-            <strong>Imprimer le ticket</strong>
-            <span className="muted">Télécharge le PDF à imprimer.</span>
+            {printers.length > 0 ? (
+              <>
+                <strong>Télécharger le ticket</strong>
+                <span className="muted">PDF à imprimer ailleurs ou à garder.</span>
+              </>
+            ) : (
+              <>
+                <strong>Imprimer le ticket</strong>
+                <span className="muted">Télécharge le PDF à imprimer.</span>
+              </>
+            )}
           </button>
           <button
             aria-busy={sending}
@@ -146,7 +261,35 @@ export function TicketDialog({
     );
   }
 
-  if (handoff === 'print') {
+  if (handoff === 'printer') {
+    return (
+      <StepDialog
+        {...shared}
+        description={station ? `Imprimante ${printerName(station)}.` : undefined}
+        step={1}
+        title={printTitles[job?.state ?? 'pending']}
+      >
+        <StepFooter>
+          <button aria-busy={downloading} disabled={busy} onClick={download} type="button">
+            Télécharger le PDF
+          </button>
+          <button
+            aria-busy={printing?.printing === true || waiting}
+            disabled={busy || waiting}
+            onClick={reprint}
+            type="button"
+          >
+            Réimprimer (duplicata)
+          </button>
+          <button className="primary" disabled={busy} onClick={onClose} type="button">
+            Terminer
+          </button>
+        </StepFooter>
+      </StepDialog>
+    );
+  }
+
+  if (handoff === 'pdf') {
     return (
       <StepDialog
         {...shared}
