@@ -49,7 +49,7 @@ function receipt(method: 'card' | 'cash', seller: Partial<Receipt['seller']> = {
       pendingPayment: null,
       status: 'paid',
     },
-    seller: { address: null, name: 'Épicerie Checkoff', taxId: null, ...seller },
+    seller: { address: '', name: 'Épicerie Checkoff', taxId: '', ...seller },
     type: 'ticket',
   };
 }
