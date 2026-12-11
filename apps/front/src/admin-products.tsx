@@ -6,6 +6,7 @@ import { articleCreate, articleFields, gencod, gencodVariants } from '@checkoff/
 
 import type { checkoutApi } from './api.js';
 import { ApiError } from './api.js';
+import { useBarcodeScanner } from './barcode-scanner.js';
 import { CameraScanner } from './camera-scanner.js';
 import {
   CloseButton,
@@ -187,6 +188,27 @@ export function ArticlesPage({
       );
     });
   }
+
+  /**
+   * Douchette hors d'un champ, sur la liste ou l'ajout Open Food Facts : un article déjà en base
+   * s'ouvre, un nouveau GENCOD lance la recherche. Une fiche en cours de saisie n'est jamais
+   * remplacée par un scan.
+   */
+  function scanned(value: string): void {
+    const code = productCode(value);
+    const [, alternate] = code ? gencodVariants(code) : [];
+    const existing = code
+      ? (articles.find((item) => item.gencod === code) ??
+        articles.find((item) => item.gencod === alternate))
+      : undefined;
+    if (existing) {
+      open({ article: existing });
+      return;
+    }
+    setEditor('lookup');
+    void lookup(code);
+  }
+  useBarcodeScanner(scanned, !busy && (editor === null || editor === 'lookup'));
 
   function submitLookup(event: SubmitEvent<HTMLFormElement>): void {
     event.preventDefault();

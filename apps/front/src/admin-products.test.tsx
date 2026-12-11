@@ -8,6 +8,11 @@ import { ArticlesPage } from './admin-products.js';
 const createBarcodeReader = vi.hoisted(() => vi.fn());
 vi.mock('./barcode-reader.js', () => ({ createBarcodeReader }));
 
+/** Caractères tapés un à un par la douchette. */
+function characters(text: string): string[] {
+  return [...new Intl.Segmenter().segment(text)].map(({ segment }) => segment);
+}
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -451,4 +456,41 @@ it('affiche la photo de chaque article dans la liste de la base', () => {
   expect(rows[0]?.querySelector('.row-photo img')?.getAttribute('src')).toBe(photo);
   expect(rows[1]?.querySelector('.row-photo img')).toBeNull();
   expect(rows[1]?.querySelector('.row-photo')?.textContent).toBe('▦');
+});
+
+/** Douchette : touches tapées très vite sur la page, puis Entrée. */
+function scanWithScanner(code: string): void {
+  for (const [index, key] of [...characters(code), 'Enter'].entries()) {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
+    Object.defineProperty(event, 'timeStamp', { value: 1000 + index * 5 });
+    document.body.dispatchEvent(event);
+  }
+}
+
+it('ouvre un article déjà en base ou recherche un nouveau GENCOD lu à la douchette', async () => {
+  const known: Article = { ...article, gencod: '3760123456789', name: 'Pommes', source: null };
+  const api = {
+    createArticle: vi.fn(),
+    deleteArticle: vi.fn(),
+    previewArticle: vi.fn().mockResolvedValue({ article, quantity: null }),
+    updateArticle: vi.fn(),
+  };
+  render(
+    <ArticlesPage
+      api={api}
+      articles={[known]}
+      onDeleted={vi.fn()}
+      onExpired={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+
+  scanWithScanner(known.gencod);
+  expect(await screen.findByRole('heading', { name: 'Pommes' })).toBeTruthy();
+  expect(api.previewArticle).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Fermer' }));
+  scanWithScanner(article.gencod);
+  await screen.findByText(/Fiche préremplie/u);
+  expect(api.previewArticle).toHaveBeenCalledWith(article.gencod);
 });
