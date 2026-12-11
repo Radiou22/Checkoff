@@ -28,7 +28,11 @@
   --banner-danger: #f6a3ad;
   --banner-warning: #f5c76b;
   --loading: #ccccd3;
-  --radius: 0.875rem;
+  /*
+   * Rayon de tout ce qui peut se loger dans le coin d'un conteneur : boutons, champs, bandeaux,
+   * photos. Les conteneurs en déduisent le leur (retrait réel + ce rayon) : arcs concentriques.
+   */
+  --control-radius: 0.65rem;
   --panel-padding: clamp(1rem, 1.5vw, 1.5rem);
   --page-gutter: clamp(1rem, 3vw, 2.5rem);
 }
@@ -84,7 +88,7 @@ input::file-selector-button {
   color: var(--accent-ink);
   background-color: var(--control);
   border: 0;
-  border-radius: 0.65rem;
+  border-radius: var(--control-radius);
   padding: 0.55rem 0.9rem;
   font-weight: 650;
   cursor: pointer;
@@ -127,7 +131,7 @@ input,
 textarea {
   padding: 0.65rem 0.85rem;
   border: 1px solid var(--field-border);
-  border-radius: 0.55rem;
+  border-radius: var(--control-radius);
   color: var(--ink);
   background: var(--surface);
   caret-color: var(--accent-ink);
@@ -136,7 +140,7 @@ textarea {
 
 input[type='file'] {
   --file-padding: 0.25rem;
-  --file-radius: 0.75rem;
+  --file-radius: var(--control-radius);
 
   padding: var(--file-padding);
   border-radius: var(--file-radius);
@@ -221,7 +225,8 @@ ul {
 .panel {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  /* Retrait réel : la marge plus la bordure de 1 px. */
+  border-radius: calc(var(--panel-padding) + 1px + var(--control-radius));
   padding: var(--panel-padding);
   min-width: 0;
 }
@@ -335,10 +340,16 @@ ul {
   background: transparent;
 }
 
+/*
+ * Toute la hauteur de la carte : la photo garde le même retrait sur les deux axes dans les coins de
+ * la carte, quelle que soit la longueur du nom affiché à côté.
+ */
 .article-visual {
+  align-self: stretch;
   width: 6rem;
-  max-height: 6rem;
-  border-radius: 0;
+  min-height: 6rem;
+  aspect-ratio: auto;
+  border-radius: var(--control-radius);
   font-size: 2rem;
 }
 
@@ -402,8 +413,8 @@ ul {
   align-items: center;
   width: 2rem;
   height: 1.15rem;
-  padding: 0 0.17rem;
-  border-radius: 1rem;
+  padding: 0 0.175rem;
+  border-radius: 0.575rem;
   background: var(--muted);
   transition: background-color 150ms ease;
 }
@@ -423,7 +434,7 @@ ul {
   width: 100%;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  border-radius: 0.65rem;
+  border-radius: var(--control-radius);
   background: #222;
 }
 .camera-preview video {
@@ -541,7 +552,7 @@ ul {
   align-items: center;
 }
 .command-bar {
-  padding: 1rem;
+  --panel-padding: 1rem;
 }
 .command-end {
   justify-content: flex-end;
@@ -550,7 +561,7 @@ ul {
 }
 .customer-badge {
   --badge-padding: 0.5rem;
-  --badge-radius: 0.65rem;
+  --badge-radius: var(--control-radius);
 
   display: inline-flex;
   align-items: center;
@@ -598,7 +609,7 @@ ul {
 }
 /* Messages de réussite, d'erreur et d'avertissement de toutes les pages, en bandeau. */
 :is(.message, .management-notice, .management-warning, .management-error, .camera-error) {
-  border-radius: 0.65rem;
+  border-radius: var(--control-radius);
   padding: 0.7rem 1rem;
   background: var(--banner-success);
   color: var(--banner-ink);
@@ -616,7 +627,7 @@ ul {
   gap: 1rem;
   width: min(92vw, 27rem);
   margin: 7vh auto;
-  padding: 1.6rem;
+  --panel-padding: 1.6rem;
 }
 .login h1 {
   font-size: 1.55rem;
@@ -685,12 +696,12 @@ ul {
   flex: none;
   display: grid;
   place-items: center;
-  /* Carré de la hauteur minimale des boutons : le survol dessine un cercle. */
+  /* Carré de la hauteur minimale des boutons. */
   width: 2.75rem;
   height: 2.75rem;
   aspect-ratio: 1;
   padding: 0;
-  border-radius: 50%;
+  border-radius: var(--control-radius);
   background: transparent;
   color: var(--danger);
 }
@@ -894,7 +905,7 @@ ul {
 
 .segmented {
   --segment-padding: 0.25rem;
-  --segment-radius: 0.875rem;
+  --segment-radius: var(--control-radius);
 
   display: inline-flex;
   flex-wrap: wrap;
@@ -977,7 +988,7 @@ button[aria-busy='true'] {
   justify-items: center;
   gap: 0.25rem;
   padding: 1rem;
-  border-radius: 0.65rem;
+  border-radius: var(--control-radius);
   background: var(--surface-subtle);
   text-align: center;
 }
@@ -1028,11 +1039,8 @@ button[aria-busy='true'] {
 }
 .step-dialog {
   --dialog-padding: 1.25rem;
-  /*
-   * Arcs concentriques : le rayon de la fenêtre vaut son retrait réel (marge et bordure de 1 px)
-   * plus le rayon des boutons (0,65 rem) logés dans ses coins, actions en bas et croix en haut.
-   */
-  --dialog-radius: calc(var(--dialog-padding) + 1px + 0.65rem);
+  /* Retrait réel (marge et bordure de 1 px) plus le rayon des contrôles logés dans les coins. */
+  --dialog-radius: calc(var(--dialog-padding) + 1px + var(--control-radius));
 
   display: flex;
   flex-direction: column;
@@ -1065,17 +1073,12 @@ button[aria-busy='true'] {
 }
 .step-dialog-header {
   display: flex;
-  gap: 1rem;
-  align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   min-height: 2.75rem;
-}
-.step-dialog-header .editor-close {
-  margin-left: auto;
-  border-radius: 0.65rem;
 }
 .step-dialog-steps {
   display: flex;
+  justify-content: center;
   gap: 0.4rem;
   align-items: center;
   margin: 0;
@@ -1111,8 +1114,7 @@ button[aria-busy='true'] {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 1.25rem;
-  padding-top: 1.5rem;
+  gap: 1.5rem;
 }
 .step-dialog-content {
   display: flex;
@@ -1120,10 +1122,12 @@ button[aria-busy='true'] {
   flex-direction: column;
   gap: 1.25rem;
 }
-:is(.step-dialog-heading, .step-dialog-content) {
+:is(.step-dialog-heading > :not(.step-dialog-steps), .step-dialog-content) {
   animation: step-dialog-step 180ms ease-out;
 }
 .step-dialog-heading {
+  display: grid;
+  gap: 0.9rem;
   text-align: center;
 }
 .step-dialog-heading h2 {
@@ -1132,7 +1136,7 @@ button[aria-busy='true'] {
   letter-spacing: -0.02em;
 }
 .step-dialog-heading p {
-  margin: 0.4rem 0 0;
+  margin: 0;
   overflow-wrap: anywhere;
 }
 .step-dialog-form {
@@ -1160,7 +1164,7 @@ button[aria-busy='true'] {
   gap: 0.15rem;
   justify-items: start;
   padding: 1rem 1.25rem;
-  border-radius: 0.9rem;
+  border-radius: var(--control-radius);
   text-align: start;
 }
 .step-dialog-choice span {
@@ -1197,7 +1201,7 @@ button[aria-busy='true'] {
 }
 @media (prefers-reduced-motion: reduce) {
   .step-dialog,
-  .step-dialog-heading,
+  .step-dialog-heading > *,
   .step-dialog-content,
   .step-dialog-overlay,
   .step-dialog-steps li {
@@ -1217,7 +1221,7 @@ button[aria-busy='true'] {
   display: grid;
   gap: 0.2rem;
   padding: 0.75rem 1rem;
-  border-radius: 0.75rem;
+  border-radius: var(--control-radius);
   background: var(--control);
   text-align: center;
 }

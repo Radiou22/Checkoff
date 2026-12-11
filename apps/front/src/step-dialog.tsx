@@ -27,9 +27,9 @@ function focusStep(container: HTMLElement): void {
 }
 
 /**
- * Fenêtre modale découpée en étapes, sur le modèle de l'assistant de configuration de macOS : un
- * petit rond par étape en haut à gauche (l'étape en cours allongée), croix de fermeture en haut à
- * droite, actions en bas à droite. Le fond assombri bloque la page : le focus ne quitte pas la
+ * Fenêtre modale découpée en étapes, sur le modèle de l'assistant de configuration de macOS : croix
+ * de fermeture en haut à droite, titre centré suivi d'un petit rond par étape (l'étape en cours
+ * allongée), actions en bas à droite. Le fond assombri bloque la page : le focus ne quitte pas la
  * fenêtre tant qu'elle est ouverte.
  */
 export function StepDialog({
@@ -116,28 +116,34 @@ export function StepDialog({
         tabIndex={-1}
       >
         <div className="step-dialog-header">
-          <ol
-            aria-label={`Étape ${String(step + 1)} sur ${String(steps.length)}`}
-            className="step-dialog-steps"
-          >
-            {steps.map((name, index) => (
-              <li
-                aria-current={index === step ? 'step' : undefined}
-                data-state={stepState(index, step)}
-                key={name}
-                title={name}
-              >
-                <span className="visually-hidden">{name}</span>
-              </li>
-            ))}
-          </ol>
           {onClose && <CloseButton disabled={busy} onClose={close} />}
         </div>
         <div className="step-dialog-body">
-          <div className="step-dialog-heading" key={`heading:${String(step)}`}>
-            <h2 id={titleId}>{title}</h2>
+          <div className="step-dialog-heading">
+            <h2 id={titleId} key={`title:${String(step)}`}>
+              {title}
+            </h2>
+            <ol
+              aria-label={`Étape ${String(step + 1)} sur ${String(steps.length)}`}
+              className="step-dialog-steps"
+            >
+              {steps.map((name, index) => (
+                <li
+                  aria-current={index === step ? 'step' : undefined}
+                  data-state={stepState(index, step)}
+                  key={name}
+                  title={name}
+                >
+                  <span className="visually-hidden">{name}</span>
+                </li>
+              ))}
+            </ol>
             {description && (
-              <p className="muted" id={`${titleId}-description`}>
+              <p
+                className="muted"
+                id={`${titleId}-description`}
+                key={`description:${String(step)}`}
+              >
                 {description}
               </p>
             )}
